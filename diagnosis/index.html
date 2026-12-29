@@ -16,7 +16,7 @@
   <div id="diagDivider" role="separator" aria-label="Resize chart and terminal panes" aria-orientation="horizontal" aria-valuemin="20" aria-valuemax="80" aria-valuenow="60" tabindex="0" hidden></div>
   <section id="diagTerminal" aria-label="Terminal">
     <pre id="diagOutput" role="log" aria-live="polite" tabindex="0"></pre>
-    <div class="diag-input"><span class="diag-prompt" aria-hidden="true">CC:\&gt;</span><textarea id="diagInput" aria-label="Commands" rows="3" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="help diagnosis"></textarea><button id="diagRun" type="button">Run</button><button id="diagStop" type="button" hidden>Stop</button></div>
+    <div id="diagPromptLine" class="diag-prompt-line"><span class="diag-prompt" aria-hidden="true">CC:\&gt;</span><span id="diagInput" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="Commands" enterkeyhint="send" spellcheck="false" autocapitalize="none"></span></div>
   </section>
 </main>
 </body>

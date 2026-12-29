@@ -8,8 +8,8 @@ from serve import Handler, ROUTE
 
 def batch(page, lines):
     page.locator("#diagInput").fill("\n".join(lines))
-    page.locator("#diagInput").press("Control+Enter")
-    expect(page.locator("#diagRun")).to_be_enabled()
+    page.locator("#diagInput").press("Enter")
+    expect(page.locator("#diagPromptLine")).not_to_have_attribute("aria-busy", "true")
 
 
 def verify(browser, origin, width):
@@ -21,7 +21,19 @@ def verify(browser, origin, width):
     expect(page.locator("#diagCharts")).to_be_hidden()
     expect(page.locator("#diagDivider")).to_be_hidden()
     assert page.evaluate("Math.abs(document.querySelector('#diagTerminal').clientHeight - document.querySelector('#diagnosis').clientHeight) < 3")
-    batch(page,["help diagnosis chart","Get-Help diagnosis chart window create -Examples"])
+    assert page.locator("textarea, #diagRun, #diagStop").count()==0
+    expect(page.locator("#diagInput")).to_be_editable()
+    # A composed Enter must not execute; then Shift+Enter inserts a newline.
+    editor=page.locator("#diagInput")
+    editor.fill("help diagnosis chart")
+    editor.evaluate("el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}))")
+    assert "NAME" not in page.locator("#diagOutput").inner_text()
+    editor.press("End")
+    editor.press("Shift+Enter")
+    editor.type("Get-Help diagnosis chart window create -Examples")
+    assert "\n" in editor.evaluate("el=>el.textContent")
+    editor.press("Enter")
+    expect(page.locator("#diagPromptLine")).not_to_have_attribute("aria-busy", "true")
     expect(page.locator("#diagOutput")).to_contain_text("EXAMPLES")
     batch(page,["diagnosis chart window create -Id 1","diagnosis chart axis set -Id 1 -X time -Y database.capacity","diagnosis chart window create -Id 2"])
     expect(page.locator(".diag-card")).to_have_count(2)
@@ -52,7 +64,20 @@ def verify(browser, origin, width):
     expect(page.locator("#diagDivider")).to_be_hidden()
     page.locator("#diagInput").fill("diagnosis chart win")
     page.locator("#diagInput").press("Tab")
-    expect(page.locator("#diagInput")).to_have_value("diagnosis chart window ")
+    assert page.locator("#diagInput").evaluate("el=>el.textContent")=="diagnosis chart window "
+    # Multiline paste stays editable until Enter and never inserts HTML.
+    editor.fill("")
+    editor.evaluate("""el=>{
+      const data=new DataTransfer();data.setData('text/plain','help diagnosis chart\\nhelp diagnosis data');
+      data.setData('text/html','<b>unsafe</b>');
+      el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+    }""")
+    assert editor.evaluate("el=>el.textContent")=="help diagnosis chart\nhelp diagnosis data"
+    assert editor.locator("b").count()==0
+    editor.press("Enter")
+    expect(page.locator("#diagOutput")).to_contain_text("help diagnosis data")
+    editor.press("ArrowUp")
+    assert editor.evaluate("el=>el.textContent")=="help diagnosis chart\nhelp diagnosis data"
     batch(page,["cls"])
     expect(page.locator("#diagOutput")).to_have_text("")
     assert not errors,errors
