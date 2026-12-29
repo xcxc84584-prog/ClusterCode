@@ -11,6 +11,9 @@ def build():
         shutil.rmtree(OUT)
     (OUT / "ui").mkdir(parents=True)
     shutil.copyfile(ROOT / "index.html", OUT / "index.html")
+    for route in ("log", "supplier"):
+        (OUT / route).mkdir()
+        shutil.copyfile(ROOT / route / "index.html", OUT / route / "index.html")
     for path in sorted((ROOT / "ui").iterdir()):
         if path.is_file() and not path.is_symlink() and path.suffix in {".mjs", ".css"}:
             shutil.copyfile(path, OUT / "ui" / path.name)

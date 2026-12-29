@@ -310,3 +310,21 @@ test('ZIP rejects excess size before reading and bounds duplicate-name work', as
     assert.fail('cancelled export should not read');
   }, {signal:controller.signal}), {name:'AbortError'});
 });
+
+test('admin contract bounds data, preserves missing samples and excludes ineligible switches',async()=>{
+  const {PAGE_SIZE,MAX_POINTS,pageResult,catalogResult,seriesResult,selectCandidates,queryRange}=await import('./ui/admin-data.mjs');
+  const {chartMarkup}=await import('./ui/admin-chart.mjs');
+  assert.equal(pageResult({rows:Array.from({length:1000},(_,i)=>({id:i})),nextCursor:'next'}).rows.length,PAGE_SIZE);
+  assert.equal(pageResult({rows:null,nextCursor:34}).nextCursor,null);
+  assert.equal(catalogResult({items:[{id:'x',label:'X',metrics:[{id:'m',label:'M'},null]}]})[0].metrics.length,1);
+  const now=Date.now(),range=queryRange('last5',now);
+  const ts=new Date(now-1000).toISOString();
+  const points=seriesResult({points:[{ts,value:null},{ts,value:0},{ts,value:Infinity},{ts:'bad',value:12}]},range);
+  assert.deepEqual(points.map(p=>p.value),[null,0]);
+  assert.equal(seriesResult({points:Array.from({length:1000},()=>({ts,value:1}))},range).length,MAX_POINTS);
+  assert.deepEqual(selectCandidates({activeProviderId:'a',candidates:[{id:'a',label:'A',eligible:true},{id:'b',label:'B',eligible:false},{id:'c',label:'C',eligible:true}]}).map(c=>c.id),['c']);
+  assert.match(chartMarkup([],range,'line','','en','No data'),/No data/);
+  assert.match(chartMarkup(points,range,'bar','ms','en','No data'),/class="bar"/);
+  assert.doesNotMatch(chartMarkup(points,range,'line','<script>','en','No data'),/<script>/);
+  for(const lang of locales)for(const k of ['log','supplier','item','metric','average','lastMonth','noChange'])assert.notEqual(translations(lang).t('admin.'+k),'admin.'+k);
+});

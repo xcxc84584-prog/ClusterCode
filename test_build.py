@@ -6,7 +6,7 @@ from build import build, ROOT, OUT
 class PagesTest(unittest.TestCase):
     def test_assets(self):
         build()
-        expected = {"index.html", ".nojekyll"}
+        expected = {"index.html", "log/index.html", "supplier/index.html", ".nojekyll"}
         expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "ui").iterdir()
                         if p.is_file() and p.suffix in {".mjs", ".css"})
         actual = {p.relative_to(OUT).as_posix() for p in OUT.rglob("*") if p.is_file()}
