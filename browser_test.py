@@ -372,7 +372,10 @@ def verify_agent_cards(browser, width, height, dpr):
     page.locator('#historyRenameInput').fill('Renamed history')
     page.locator('#historyRenameForm button[type=submit]').click()
     assert page.locator('#results [data-history-room]').filter(has_text='Renamed history').count()==1
-    assert page.locator('.pending [data-agent^="room"]').inner_text().startswith('Renamed history')
+    page.locator('[data-act="close"]').click()
+    if width<900: page.locator('#sideToggle').click()
+    renamed=page.locator('.pending [data-agent^="room"] .grow')
+    assert renamed.is_visible() and renamed.inner_text()=='Renamed history', renamed.text_content()
     assert not errors,errors
     context.close()
     print(f"{width}x{height}: cascading modes, sidebar gestures, rename/delete and task transitions passed")
