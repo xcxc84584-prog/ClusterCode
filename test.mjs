@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {locales,translations} from './ui/locale.mjs';
 import {balancedRows} from './ui/message-ui.mjs';
 import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting} from './ui/work-mode.mjs';
+import { mountFixture } from './tests/fixture.mjs';
 import { defaultAgentName } from './ui/agent-name.mjs';
 import { palette, normalizeAppearance, contrast, makeStars, particleCount, createStarField } from './ui/starlight.mjs';
 
@@ -76,7 +77,7 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   globalThis.cancelAnimationFrame=()=>{};
   const click=dataset=>events.click.forEach(fn=>fn({target:{closest:selector=>
     selector==='button'||dataset.act?{dataset}:null}}));
-  await import('./ui/app.mjs');
+  mountFixture((await import('./ui/app.mjs')).mountApp);
   assert.match(get('#workspace').innerHTML,/Main Agent/);
   assert.match(get('#workspace').innerHTML,/ai-message-head[\s\S]*ID main/);
   assert.doesNotMatch(get('#sideBody').innerHTML,/data-config/);
@@ -86,7 +87,7 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   get('#toolbarToggle').onclick();assert.ok(!get('#sidebar').inert);
   click({work:'editor'});assert.equal(get('#workspace').innerHTML,'');
   click({work:'module'});assert.equal(get('#workspace').innerHTML,'');
-  click({agent:'a12'});assert.match(get('#workspace').innerHTML,/Sub Agent 01.2/);
+  click({agent:'a12'});assert.match(get('#sideBody').innerHTML,/node active.*Sub Agent 01.2/);
   click({act:'tools'});assert.equal(get('#tools').inert,false);assert.doesNotMatch(get('#tools').innerHTML,/data-act="reference"/);
   const previous=get('#tools').innerHTML;get('#draft').value='typing';get('#draft').oninput();
   assert.equal(get('#tools').innerHTML,previous);
@@ -152,7 +153,7 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'chatView:documents'});assert.equal(get('#librarySearch').value,'');
   click({act:'chatView:favorites'});assert.equal(get('#librarySearch').value,'no match');
   click({act:'chatBack'});assert.ok(!get('.composer').hidden);assert.equal(get('#librarySearch').hidden,true);
-  click({binding:''});assert.match(get('#settingsDialog').innerHTML,/readonly/);
+  click({binding:''});assert.doesNotMatch(get('#settingsDialog').innerHTML,/bindValue|example\.invalid/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);
   await new Promise(resolve=>setTimeout(resolve,1850));

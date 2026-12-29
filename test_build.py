@@ -1,5 +1,4 @@
 """Ensure the independent Pages artifact contains only public static assets."""
-from pathlib import Path
 import unittest
 from build import build, ROOT, OUT
 
@@ -13,7 +12,10 @@ class PagesTest(unittest.TestCase):
         actual = {p.relative_to(OUT).as_posix() for p in OUT.rglob("*") if p.is_file()}
         self.assertEqual(actual, expected)
         for path in expected - {".nojekyll"}:
-            self.assertEqual((OUT / path).read_bytes(), (ROOT / path).read_bytes())
+            artifact = (OUT / path).read_bytes()
+            self.assertEqual(artifact, (ROOT / path).read_bytes())
+            for fixture_marker in (b"mountFixture", b"Sub Agent 01", b"example.invalid", b"nextMessage(),role:'assistant',stopped"):
+                self.assertNotIn(fixture_marker, artifact)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,55 @@
 """Optional Chromium regression for the standalone UI; no Cluster server needed."""
 from http.server import ThreadingHTTPServer
 from threading import Thread
+from pathlib import Path
+import os
 
 from playwright.sync_api import sync_playwright
 
 from serve import Handler, ROUTE
+
+
+def load_fixture(page):
+    fixture = Path(__file__).with_name("tests") / "fixture.mjs"
+    page.route("**/ui/fixture.mjs", lambda route: route.fulfill(
+        content_type="text/javascript", body=fixture.read_text()))
+    page.route("**/ui/main.mjs", lambda route: route.fulfill(
+        content_type="text/javascript",
+        body="import {mountApp} from './app.mjs'; import {mountFixture} from './fixture.mjs'; mountFixture(mountApp);"))
+    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+
+
+def verify_production(browser):
+    context = browser.new_context()
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.clock.install()
+    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    page.locator("#draft").wait_for()
+    assert page.locator("#sideBody [data-agent]").count() == 0
+    assert page.locator("#sideBody .count").all_inner_texts() == ["0", "0/0"]
+    page.locator('[data-act="past"]').click()
+    assert page.locator("#results [data-history-room]").count() == 0
+    page.keyboard.press("Escape")
+    page.locator("[data-binding]").click()
+    page.locator("#bindList").click()
+    assert page.locator(".bindingrow").count() == 0
+    page.locator("#bindNew").click()
+    assert page.locator("#bindValue").count() == 0
+    page.keyboard.press("Escape")
+    page.locator("#draft").fill("Local message")
+    page.locator('[data-act="submit"]').click()
+    page.clock.fast_forward(16000)
+    assert page.locator(".message-entry.user").count() == 1
+    assert page.locator(".message-entry.assistant, .composer.busy").count() == 0
+    assert page.locator(".execution-status").inner_text() == "尚未連接執行器。訊息僅保留於本頁。"
+    for work in ("editor", "module", "chat"):
+        page.locator(f'[data-work="{work}"]').click()
+    assert page.locator(".message-entry.user").count() == 1
+    assert not errors, errors
+    context.close()
+    print("Production entry: empty startup, empty bindings and local-only send passed")
 
 
 def verify(browser, width, height, dpr):
@@ -13,7 +58,7 @@ def verify(browser, width, height, dpr):
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
-    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    load_fixture(page)
     page.locator(".composer").wait_for()
     footer = page.locator(".composerwrap")
     messages = page.locator(".messages")
@@ -294,7 +339,7 @@ def verify_agent_cards(browser, width, height, dpr):
     errors=[]
     page.on("pageerror",lambda err:errors.append(str(err)))
     page.clock.install()
-    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    load_fixture(page)
     page.locator('.composer').wait_for()
     if width<900: page.locator('#sideToggle').click()
     page.locator('#sheetHead').click()
@@ -461,7 +506,8 @@ if __name__ == "__main__":
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+            verify_production(browser)
             for size in [(1280, 800, 1), (390, 844, 2), (320, 640, 2)]:
                 verify(browser, *size)
                 verify_agent_cards(browser, *size)

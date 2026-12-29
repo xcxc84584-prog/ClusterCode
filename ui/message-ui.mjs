@@ -13,7 +13,7 @@ export function balancedRows(items, max=5) {
   });
 }
 export function messageText(message,t,L) {
-  return message.text ?? (message.label ? t(message.label) : L(25)+' · '+L(message.stopped?22:21));
+  return message.text ?? '';
 }
 const attachmentNames=m=>m.files?.map(f=>f.name)||[];
 const exportText=(m,t,L)=>[messageText(m,t,L),...attachmentNames(m).map(name=>'＋ '+name)].filter(Boolean).join('\n');
