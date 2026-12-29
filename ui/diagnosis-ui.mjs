@@ -111,7 +111,11 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     walk(root);
     return text.replace(/\u200b/g,'').replace(/\r\n?/g,'\n');
   }
-  function readInput(){return plainText(input);}
+  function readInput(){
+    // Native deletion can leave a single placeholder BR in an otherwise empty editor.
+    if(!input.textContent&&input.querySelectorAll('br').length<=1)return '';
+    return plainText(input);
+  }
   function focusInput(){
     input.focus({preventScroll:true});
     terminal.scrollTop=terminal.scrollHeight;
@@ -137,6 +141,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   }
   function replaceSelection(text){
     const raw=readInput(),pos=selection()||{start:raw.length,end:raw.length};
+    pos.start=Math.min(pos.start,raw.length);pos.end=Math.min(pos.end,raw.length);
     const next=raw.slice(0,pos.start)+text+raw.slice(pos.end);
     if(next.length>MAX_BATCH_CHARS){append('BATCH_LIMIT: 32768 characters.','diag-error');return;}
     writeInput(next,pos.start+text.length);

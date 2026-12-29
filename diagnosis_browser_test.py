@@ -72,7 +72,8 @@ def verify(browser, origin, width):
       data.setData('text/html','<b>unsafe</b>');
       el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
     }""")
-    assert editor.evaluate("el=>el.textContent")=="help diagnosis chart\nhelp diagnosis data"
+    actual=editor.evaluate("el=>el.textContent")
+    assert actual=="help diagnosis chart\nhelp diagnosis data",repr(actual)
     assert editor.locator("b").count()==0
     editor.press("Enter")
     expect(page.locator("#diagOutput")).to_contain_text("help diagnosis data")
