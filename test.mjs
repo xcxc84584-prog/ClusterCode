@@ -3,7 +3,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {locales,translations} from './ui/locale.mjs';
 import {balancedRows} from './ui/message-ui.mjs';
-import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent} from './ui/work-mode.mjs';
+import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting} from './ui/work-mode.mjs';
 import { defaultAgentName } from './ui/agent-name.mjs';
 import { palette, normalizeAppearance, contrast, makeStars, particleCount, createStarField } from './ui/starlight.mjs';
 
@@ -26,6 +26,7 @@ test('self-contained UI with no network transport',()=>{
     assert.notEqual(translations(lang).t('renameAgent'),'renameAgent');
     assert.notEqual(translations(lang).t('agentName'),'agentName');
     assert.notEqual(translations(lang).t('historyManage'),'historyManage');
+    for(const key of ['waitingTasks','toGeneral','deleteAgentConfirm'])assert.notEqual(translations(lang).t(key),key);
     assert.match(translations(lang).t('historyDeleteText'),/\{n\}/);
   }
 });
@@ -42,9 +43,15 @@ test('work mode survives background completion until a completed chat is visited
   enterConversation(a);beginTask(a);leaveConversation(a);assert.equal(a.workMode,true);
   finishTask(a,false);enterConversation(a);leaveConversation(a);assert.equal(a.workMode,false);
   setWorkMode(a,true);finishTask(a,true);enterConversation(a);leaveConversation(a);assert.equal(a.workMode,true);
-  const child={id:'child',parent:'room',workMode:true};setWorkMode(a,false);
-  assert.equal(visibleParent(child,[a,child]),null);
-  setWorkMode(a,true);assert.equal(visibleParent(child,[a,child]),'room');
+  const child={id:'child',parent:'room',workMode:true,status:'running'};
+  const grandchild={id:'grand',parent:'child',workMode:true,status:'waiting'};
+  const unrelated={id:'other',workMode:true,status:'idle'};const agents=[a,child,grandchild,unrelated];
+  setWorkMode(a,false,agents);assert.equal(child.workMode,false);assert.equal(grandchild.workMode,false);assert.equal(unrelated.workMode,true);
+  assert.equal(visibleParent(child,agents),null);
+  setWorkMode(a,true,agents);assert.equal(child.workMode,false);beginTask(a);
+  setWorkMode(child,true,agents);assert.equal(visibleParent(child,agents),'room');
+  finishTask(a,false);assert.equal(visibleParent(child,agents),null);assert.equal(isWaiting(a),true);assert.equal(isWorking(child),true);
+  enterConversation(a);leaveConversation(a,agents);assert.equal(child.workMode,false);assert.equal(child.status,'running');
 });
 test('message operation rows are balanced with a maximum of five buttons',()=>{
   for(const [n,lengths] of [[5,[5]],[6,[3,3]],[7,[4,3]],[9,[5,4]],[11,[4,4,3]]]){

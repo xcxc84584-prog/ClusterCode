@@ -5,8 +5,9 @@ import { createAppearance } from './theme.mjs';
 import { createBindings } from './bindings.mjs';
 import { createHistoryUI } from './history.mjs';
 import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
-import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent} from './work-mode.mjs';
+import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting} from './work-mode.mjs';
 import {createMessageUI,messageMarkup,messageText,downloadLocal,downloadMessages} from './message-ui.mjs';
+import { createAgentCardUI } from './agent-card.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 const store = {
   get(k, d) {
@@ -147,22 +148,45 @@ function renderToolbar() {
   $('#settings').title = t('settings');
   layout.localize();
 }
+function card(a, reason='') {
+  const active=work==='chat'&&agentId===a.id;
+  return '<button class="node '+(active?'active':'')+'" data-agent="'+esc(a.id)+'" aria-pressed="'+active+
+    '" aria-haspopup="true" aria-expanded="'+cardUI.visible(a.id)+'" aria-keyshortcuts="Shift+F10" title="'+esc(a.name+(reason?' · '+reason:''))+'">'+
+    icon(a.parent?'subagent':'agent')+'<span class="grow ellipsis">'+esc(a.name)+'</span>'+
+    (reason?'<span class="reason ellipsis">'+esc(reason)+'</span>':'')+nodeDot(a)+'</button>';
+}
 function tree(parent = null, depth = 0) {
-  return agents.filter(a => a.workMode && visibleParent(a,agents) === parent).map(a => {
-    let children = agents.some(n => n.workMode && visibleParent(n,agents) === a.id);
-    return '<div class="branch">' + '<span class="indent"></span>'.repeat(depth) + (children ? '<button class="chev" data-expand="' + a.id + '" aria-expanded="' + expanded.has(a.id) + '">' + (expanded.has(a.id) ? '⌄' : '›') + '</button>' : '<span class="chev"></span>') + '<button class="node ' + (work === 'chat' && agentId === a.id ? 'active' : '') + '" data-agent="' + a.id + '" aria-pressed="' + (work === 'chat' && agentId === a.id) + '" title="' + esc(a.name) + '">' + icon(a.parent ? 'subagent' : 'agent') + '<span class="ellipsis grow">' + esc(a.name) + '</span>' + nodeDot(a) + '</button></div>' + (children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
+  return agents.filter(a => isWorking(a) && visibleParent(a,agents) === parent).map(a => {
+    const children = agents.some(n => isWorking(n) && visibleParent(n,agents) === a.id);
+    return '<div class="branch">' + '<span class="indent"></span>'.repeat(depth) +
+      (children ? '<button class="chev" data-expand="' + esc(a.id) + '" aria-expanded="' + expanded.has(a.id) + '">' +
+      (expanded.has(a.id) ? '⌄' : '›') + '</button>' : '<span class="chev"></span>') + card(a)+'</div>'+
+      cardUI.markup(a)+(children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
   }).join('');
 }
 function renderSide() {
-  let prev = $('.tree')?.scrollTop || 0;
-  let a = agents.filter(a => a.workMode && ['waiting', 'error'].includes(a.status));
+  const prev=$('.tree')?.scrollTop||0, pendingTop=$('.pending')?.scrollTop||0;
+  const focused=document.activeElement;
+  const editingFocus=focused?.closest?.('.agent-inline-form') ? [focused.selectionStart,focused.selectionEnd] : null;
+  const waiting=agents.filter(isWaiting), running=agents.filter(isWorking);
+  cardUI.afterRender();
   if (side === 'agent') {
-    $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') + '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') + '</button><span class="grow"></span></div><div class="pending"><div class="sectionhead"><span class="grow">' + t('pending') + '</span><span class="count">' + a.length + '</span></div>' + (!a.length ? '<div class="small" style="padding:6px">' + t('noPending') + '</div>' : a.map(n => '<button class="node ' + (work === 'chat' && agentId === n.id ? 'active' : '') + '" data-agent="' + n.id + '" aria-pressed="' + (work === 'chat' && agentId === n.id) + '" title="' + esc(n.name) + ' · ' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '">' + icon(n.parent ? 'subagent' : 'agent') + '<span class="grow ellipsis">' + esc(n.name) + '</span><span class="reason ellipsis">' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '</span>' + nodeDot(n) + '</button>').join('')) + '</div><section class="sheet' + (opened ? ' expanded' : '') + '" id="sheet" style="--sheet-height:' + sheetHeight + 'px"><button class="sheethead" id="sheetHead" aria-controls="agentTree" aria-expanded="' + opened + '"><span class="handle"></span><span class="dot running"></span><span class="grow ellipsis" style="text-align:left">' + t('working') + '</span><span class="count">' + agents.filter(x => x.workMode&&x.status === 'running').length + '/' + agents.filter(a => a.workMode).length + '</span><span class="sheet-arrow">⌃</span></button><div class="tree" id="agentTree" ' + (opened ? '' : 'inert') + '>' + tree() + '</div></section>';
-    if ($('.tree')) $('.tree').scrollTop = prev;
+    $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') +
+      '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') +
+      '</button><span class="grow"></span></div><div class="pending"><div class="sectionhead"><span class="grow">' +
+      t('waitingTasks')+'</span><span class="count">'+waiting.length+'</span></div>'+
+      (waiting.length?waiting.map(a=>card(a,t(a.status==='waiting'?'authorization':a.status==='error'?'connection':'idle'))+cardUI.markup(a)).join(''):
+      '<div class="small" style="padding:6px">'+t('noWaitingTasks')+'</div>')+
+      '</div><section class="sheet'+(opened?' expanded':'')+'" id="sheet" style="--sheet-height:'+sheetHeight+
+      'px"><button class="sheethead" id="sheetHead" aria-controls="agentTree" aria-expanded="'+opened+
+      '"><span class="handle"></span><span class="dot running"></span><span class="grow ellipsis" style="text-align:left">'+
+      t('working')+'</span><span class="count">'+running.length+'/'+(running.length+waiting.length)+
+      '</span><span class="sheet-arrow">⌃</span></button><div class="tree" id="agentTree" '+(opened?'':'inert')+'>'+tree()+'</div></section>';
+    if ($('.tree')) $('.tree').scrollTop=prev;
+    if ($('.pending')) $('.pending').scrollTop=pendingTop;
     bindSheet();
-  } else {
-    $('#sideBody').innerHTML = '';
-  }
+    if(editingFocus){const input=$('.agent-inline-form input');input?.focus({preventScroll:true});input?.setSelectionRange?.(...editingFocus)}
+  } else $('#sideBody').innerHTML='';
 }
 function remember() {
   if (work === 'chat') {
@@ -175,7 +199,8 @@ function navigate(w, id) {
   if (w === work && (!id || id === agentId)) { if (id && compact.matches) layout.hide(); return; }
   remember();
   selection=null;
-  if(work==='chat')leaveConversation(current());
+  if(work==='chat')leaveConversation(current(),agents);
+  cardUI.close();
   if (w !== work || id) {toolsOpen = false;toolMenu='main';}
   work = w;
   if (w === 'chat') {
@@ -256,10 +281,11 @@ document.addEventListener('click', e => {
   if (!b) return;
   let d = b.dataset;
   if (d.work) navigate(d.work);else if (d.side) {
+    cardUI.close();
     side = d.side;
     renderToolbar();
     renderSide();
-  } else if (d.agent) navigate('chat', d.agent);else if (d.expand) {
+  } else if (d.agent && agents.some(a=>a.id===d.agent)) {cardUI.close();navigate('chat', d.agent);}else if (d.expand) {
     expanded.has(d.expand) ? expanded.delete(d.expand) : expanded.add(d.expand);
     renderSide();
   } else if ('binding' in d) binding();
@@ -282,7 +308,7 @@ function newRoom() {
       parent: null,
       status: 'idle',
       workMode:false,
-      model: current().model
+      model: current()?.model || 'GPT-6.2 Sol'
     };
     agents.push(a);
   }
@@ -296,36 +322,46 @@ function historyRooms(ref) {
     (!clearedHistory.has(a.id) || history[a.id]?.length))
     .sort((a,b)=>(b.at||0)-(a.at||0)||(b.order||0)-(a.order||0));
 }
-function deleteHistory(ids) {
-  const removed = new Set(ids);
-  const activeRemoved = removed.has(agentId);
-  for (const id of removed) {
-    const a = agents.find(a => a.id === id);
-    if (!a) continue;
-    clearTimeout(jobs.get(id));
-    jobs.delete(id);
-    delete history[id];
-    delete drafts[id];
-    delete scrolls[id];
-    delete attachments[id];delete samples[id];delete views[id];for(const view of ['images','documents','favorites'])libraryQueries.delete(libraryKey(id,view));
-    // Demo chats may be removed; the configured Agent tree remains independent.
-    if (id.startsWith('room')) agents.splice(agents.indexOf(a), 1);
-    else { clearedHistory.add(id); delete a.at; }
+function clearRoom(id) {
+  clearTimeout(jobs.get(id));jobs.delete(id);
+  delete history[id];delete drafts[id];delete scrolls[id];
+  delete attachments[id];delete samples[id];delete views[id];
+  for(const view of ['images','documents','favorites'])libraryQueries.delete(libraryKey(id,view));
+}
+function removeAgent(id) {
+  const a=agents.find(item=>item.id===id);if(!a)return;
+  clearRoom(id);clearedHistory.delete(id);expanded.delete(id);
+  for(const child of agents)if(child.parent===id)child.parent=a.parent;
+  agents.splice(agents.indexOf(a),1);
+}
+function restoreCurrent() {
+  selection=null;toolsOpen=false;toolMenu='main';
+  if(!current()){
+    if(agents.length)agentId=agents[0].id;
+    else {const a={id:'room'+(++roomSequence),name:defaultAgentName(),parent:null,status:'idle',workMode:false,model:'GPT-6.2 Sol'};agents.push(a);agentId=a.id}
   }
-  if (activeRemoved) {
-    selection=null;
-    if (!current()) agentId = 'main';
-    toolsOpen = false;toolMenu='main';
-    render();
-  } else renderSide();
+  render();
+}
+function deleteHistory(ids) {
+  const removed=new Set(ids),activeRemoved=removed.has(agentId);
+  for(const id of removed){
+    const a=agents.find(item=>item.id===id);if(!a)continue;
+    if(id.startsWith('room'))removeAgent(id);
+    else {const wasRunning=jobs.has(id);clearRoom(id);if(wasRunning)finishTask(a,true);clearedHistory.add(id);delete a.at;}
+  }
+  if(activeRemoved)restoreCurrent();else renderSide();
   toast(t('historyDeleted'));
 }
-const roomHistory = createHistoryUI({ rooms:historyRooms, L, t, dot:nodeDot, remove:deleteHistory });
-const roomList = ref => roomHistory.open(ref);
-createAgentNameUI({t,getAgent:id=>work==='chat'&&agentId===id?current():null,rename:(id,name)=>{
+function renameAgent(id,name) {
   const a=agents.find(item=>item.id===id);if(!a)return;
-  remember();a.name=name;a.manualName=true;render();
-}});
+  if(work==='chat')remember();
+  a.name=name;a.manualName=true;render();
+}
+const cardUI=createAgentCardUI({t,getAgent:id=>agents.find(a=>a.id===id),refresh:renderSide,rename:renameAgent,
+  makeGeneral:id=>{setWorkMode(agents.find(a=>a.id===id),false,agents);renderSide();if(work==='chat')composer()}});
+const roomHistory = createHistoryUI({rooms:historyRooms,L,t,dot:nodeDot,remove:deleteHistory,rename:renameAgent});
+const roomList = ref => roomHistory.open(ref);
+createAgentNameUI({t,getAgent:id=>work==='chat'&&agentId===id?current():null,rename:renameAgent});
 function records(a){
   if(!samples[a.id]&&!a.id.startsWith('room')&&!clearedHistory.has(a.id)){
     samples[a.id]=[];
@@ -471,6 +507,8 @@ function menu() {
 }
 const actions = {
   close: UI.close,
+  agentCard: cardUI.action,
+  agentDelete:id=>{if(!agents.some(a=>a.id===id))return;UI.close();removeAgent(id);restoreCurrent();},
   pickMessage:id=>{if(!selection||selectionBusy||!selectable().some(m=>m.id===id))return;selection.ids.has(id)?selection.ids.delete(id):selection.ids.add(id);refreshSelection()},
   cancelMessages:()=>{if(selection&&!selectionBusy)endSelection()},
   allMessages:()=>{if(!selection||selectionBusy)return;const ids=selectable().map(m=>m.id);selection.ids=ids.every(id=>selection.ids.has(id))?new Set():new Set(ids);refreshSelection()},
@@ -490,7 +528,7 @@ const actions = {
   chatMenu:()=>{toolMenu='chat';toolsOpen=true;composer()},
   chatBack:()=>{selection=null;remember();views[agentId]='chat';toolMenu='main';toolsOpen=true;chat()},
   chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;selection=null;remember();views[agentId]=value;toolMenu='chat';toolsOpen=true;chat()},
-  workMode:()=>{const a=current();setWorkMode(a,!a.workMode);if(a.workMode)opened=true;renderSide();composer()},
+  workMode:()=>{const a=current();setWorkMode(a,!a.workMode,agents);if(a.workMode)opened=true;renderSide();composer()},
   downloadFile:index=>{const view=viewOf(agentId);if(!['images','documents'].includes(view))return;
     const files=libraryFiles(current(),view);
     const f=files[Number(index)];if(f)downloadLocal(f.file,f.name);

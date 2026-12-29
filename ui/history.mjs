@@ -1,8 +1,8 @@
 import { $, esc, icon, UI } from './components.mjs';
 
 // A standalone history panel: normal tap, hold to manage, select, confirm.
-export function createHistoryUI({ rooms, L, t, dot, remove }) {
-  let ref = false, query = '', managing = false, target = null, press = null, suppress = false;
+export function createHistoryUI({ rooms, L, t, dot, remove, rename }) {
+  let ref = false, query = '', managing = false, target = null, press = null, suppress = false, editing = null;
   const selected = new Set();
   const text = key => t(key).replace('{n}', String(selected.size));
   const matches = () => rooms(ref).filter(a => a.name.toLowerCase().includes(query.toLowerCase()));
@@ -65,6 +65,9 @@ export function createHistoryUI({ rooms, L, t, dot, remove }) {
     const arr = matches();
     $('#results').innerHTML = arr.map(a => {
       const active = selected.has(a.id);
+      if(editing===a.id)return '<form id="historyRenameForm" class="agent-inline-form"><input id="historyRenameInput" aria-label="'+esc(t('agentName'))+
+        '" required maxlength="120" autocomplete="off" value="'+esc(a.name)+'"><button type="submit" class="iconbtn" aria-label="'+esc(t('save'))+'">'+icon('check')+
+        '</button><button type="button" class="iconbtn" data-act="historyRenameCancel" aria-label="'+esc(t('cancel'))+'">'+icon('close')+'</button></form>';
       return '<button type="button" class="item history-row' + (managing && active ? ' selected' : '') +
         '" data-act="' + (ref ? 'ref:' : managing ? 'historySelect:' : 'go:') + esc(a.id) + '"' +
         (!ref && !managing ? ' data-history-room="' + esc(a.id) + '" aria-keyshortcuts="Shift+F10 Delete"' : '') +
@@ -72,6 +75,15 @@ export function createHistoryUI({ rooms, L, t, dot, remove }) {
         (managing ? '<span class="history-circle" aria-hidden="true">' + (active ? '✓' : '') + '</span>' : icon('◫')) +
         '<span class="grow ellipsis">' + esc(a.name) + '</span>' + dot(a) + '</button>';
     }).join('') || '<p class="small">' + esc(t('empty')) + '</p>';
+    if(editing&&matches().some(a=>a.id===editing)){
+      const input=$('#historyRenameInput'),id=editing;
+      $('#historyRenameForm').onsubmit=e=>{
+        e.preventDefault();const name=input.value.trim();
+        if(!name||editing!==id||!matches().some(a=>a.id===id))return;
+        editing=null;rename(id,Array.from(name).slice(0,120).join(''));target=null;update();
+      };
+      input.focus({preventScroll:true});input.select?.();
+    }
     if (managing) {
       $('#historyCount').textContent = text('historyCount');
       $('#historyAll').textContent = t(arr.length && arr.every(a => selected.has(a.id)) ? 'historyDeselectAll' : 'historySelectAll');
@@ -93,13 +105,14 @@ export function createHistoryUI({ rooms, L, t, dot, remove }) {
     update();
   }
   function open(reference = false) {
-    ref = reference; query = ''; managing = false; target = null; selected.clear();
+    ref = reference; query = ''; managing = false; target = null; editing=null; selected.clear();
     list();
   }
   function manage(id) {
     if (!matches().some(a => a.id === id)) return;
-    target = id;
+    editing=null;target = id;
     UI.modal(UI.title(t('historyManage'), '', 'historyBack') +
+      UI.item('rename', t('renameAgent'), 'historyRename') +
       UI.item('trash', t('historyDelete'), 'historyBegin') +
       UI.choice(t('cancel'), 'historyBack'));
   }
@@ -118,6 +131,11 @@ export function createHistoryUI({ rooms, L, t, dot, remove }) {
   }
   const actions = {
     historyBegin: begin,
+    historyRename() {
+      if(!matches().some(a=>a.id===target))return;
+      editing=target;list();
+    },
+    historyRenameCancel(){editing=null;update();},
     historyBack: list,
     historySelect(id) {
       if (!managing || !matches().some(a => a.id === id)) return;
