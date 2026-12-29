@@ -257,3 +257,14 @@ body.toolbar-collapsed #toolbarHost {height:0}
 #librarySearch::placeholder{color:var(--muted);opacity:1}
 #librarySearch:focus{border-color:var(--accent)}
 @media(max-width:360px){.toolbar.library-toolbar{grid-template-columns:36px minmax(0,1fr) 36px}}
+
+/* Agent management stays inside the sidebar, including inline rename. */
+.node[data-agent]{touch-action:pan-y;user-select:none;-webkit-touch-callout:none}
+.agent-card-menu{margin:2px 4px 5px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--panel);animation:agent-menu-in 150ms ease-out}
+.agent-card-menu .item{min-height:32px;padding:5px 7px;font-size:12px;gap:7px}
+.agent-card-menu .icon,.agent-card-menu .icon svg{width:17px;height:17px}
+.agent-inline-form{display:flex;align-items:center;gap:3px;min-width:0;margin:2px 4px 5px}
+.agent-inline-form input{flex:1;min-width:0;width:0;height:32px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;color:var(--text);background:var(--bg);font-size:16px}
+.agent-inline-form .iconbtn{width:28px;height:32px;flex:none}
+.agent-inline-form .icon svg{width:17px;height:17px}
+@keyframes agent-menu-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}

@@ -52,10 +52,19 @@ const chatToolWords={
  hi:['वापस','चित्र','फ़ाइलें','पसंदीदा','संदर्भ','कार्य मोड','सामान्य','ID','संदेश क्रियाएँ','संपादित','डाउनलोड','पसंदीदा','कॉपी','यह संदेश हटाएँ?','संदेश कॉपी हुआ','कॉपी विफल','कीवर्ड खोजें','कोई मिलान नहीं','बैच कार्रवाई विफल']
 };
 const historyKeys = ['historyManage','historyDelete','historyCancelSelection','historySelectAll','historyDeselectAll','historyCount','historyConfirm','historyDeleteText','historyDeleted','historyHint'];
+const cardKeys = ['waitingTasks','noWaitingTasks','toGeneral','deleteAgentConfirm'];
+const cardWords = {
+ 'zh-TW':['等待指示','沒有等待中的 Agent','轉為一般模式','確定刪除此 Agent 與其聊天室？下屬 Agent 將保留。'],
+ en:['Awaiting instructions','No agents waiting','Switch to general mode','Delete this agent and its chat? Subagents will be kept.'],
+ fr:['En attente d’instructions','Aucun agent en attente','Passer en mode général','Supprimer cet agent et son chat ? Les sous-agents seront conservés.'],
+ ja:['指示待ち','待機中のエージェントなし','通常モードに切替','このエージェントとチャットを削除しますか？子エージェントは保持されます。'],
+ es:['Esperando instrucciones','Ningún agente en espera','Cambiar a modo general','¿Eliminar este agente y su chat? Se conservarán los subagentes.'],
+ hi:['निर्देश की प्रतीक्षा','कोई एजेंट प्रतीक्षा में नहीं','सामान्य मोड में बदलें','यह एजेंट और चैट हटाएँ? उप-एजेंट सुरक्षित रहेंगे।']
+};
 export function translations(locale) {
   const index = Object.keys(langs).indexOf(locale);
   return {
-    t: key => (chatToolWords[locale] || chatToolWords.en)[chatToolKeys.indexOf(key)] || (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
+    t: key => (cardWords[locale] || cardWords.en)[cardKeys.indexOf(key)] || (chatToolWords[locale] || chatToolWords.en)[chatToolKeys.indexOf(key)] || (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
     label: i => lex[index < 0 ? 1 : index][i],
     binding: i => (bwords[locale] || bwords.en)[i],
     layout: i => (layoutLabels[locale] || layoutLabels.en)[i]

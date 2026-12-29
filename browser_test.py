@@ -46,11 +46,7 @@ def verify(browser, width, height, dpr):
     assert tools.locator("button").first.evaluate("el => getComputedStyle(el).flexDirection") == "column"
     mode=page.locator('[data-act="workMode"]')
     assert mode.get_attribute('aria-pressed')=='true'
-    mode.click()
-    assert mode.get_attribute('aria-pressed')=='false'
-    assert page.locator('#agentTree [data-agent="main"]').count()==0
-    mode.click()
-    assert page.locator('#agentTree [data-agent="main"]').count()==1
+    # Cascading mode transitions have their own fresh-session suite below.
     # The five-entry Chat submenu retains the same row geometry.
     page.locator('[data-act="chatMenu"]').click()
     assert tools.locator("button").count()==5
@@ -291,6 +287,97 @@ def verify(browser, width, height, dpr):
     print(f"{width}x{height}: compact footer {initial:.0f}px, tools and starlight passed")
 
 
+def verify_agent_cards(browser, width, height, dpr):
+    context=browser.new_context(viewport={"width":width,"height":height},device_scale_factor=dpr,
+                                reduced_motion="reduce",has_touch=width<900)
+    page=context.new_page()
+    errors=[]
+    page.on("pageerror",lambda err:errors.append(str(err)))
+    page.clock.install()
+    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    page.locator('.composer').wait_for()
+    if width<900: page.locator('#sideToggle').click()
+    page.locator('#sheetHead').click()
+    assert page.locator('#agentTree [data-agent]').count()==5
+    assert page.locator('.pending [data-agent]').count()==2
+    assert page.locator('#agentTree [data-agent="a12"]').count()==0
+    assert page.locator('.pending [data-agent="a12"]').count()==1
+
+    def open_menu(row):
+        row.scroll_into_view_if_needed()
+        if width<900:
+            box=row.bounding_box()
+            cdp=context.new_cdp_session(page)
+            cdp.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":box["x"]+box["width"]/2,"y":box["y"]+box["height"]/2}]})
+            page.wait_for_timeout(650)
+            assert page.locator('.agent-card-menu').count()==0
+            cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+            cdp.detach()
+        else: row.click(button="right")
+        page.locator('.agent-card-menu').wait_for()
+
+    open_menu(page.locator('.pending [data-agent="a12"]'))
+    # Same gesture and the first 150 ms cannot accidentally select menu actions.
+    page.locator('[data-act="agentCard:general"]').evaluate("el=>el.click()")
+    assert page.locator('.pending [data-agent="a12"]').count()==1
+    page.wait_for_timeout(200)
+    page.locator('[data-act="agentCard:rename"]').click()
+    inline=page.locator('.agent-inline-form input')
+    assert inline.is_visible() and page.locator('#overlay').evaluate("el=>el.inert")
+    inline.fill("Waiting Agent <renamed>")
+    inline.press('Enter')
+    assert page.locator('.pending [data-agent="a12"]').inner_text().startswith("Waiting Agent <renamed>")
+    # Deletion is confirmed; deleting one agent does not remove its descendants.
+    open_menu(page.locator('#agentTree [data-agent="a2"]'))
+    page.wait_for_timeout(200)
+    page.locator('[data-act="agentCard:delete"]').click()
+    assert page.locator('[data-act="agentDelete:a2"]').is_visible()
+    page.locator('[data-act="agentDelete:a2"]').click()
+    assert page.locator('[data-agent="a2"]').count()==0
+    assert page.locator('.pending [data-agent="a21"]').count()==1
+    # Parent conversion cascades even to waiting and deeper descendants.
+    open_menu(page.locator('#agentTree [data-agent="a1"]'))
+    page.wait_for_timeout(200)
+    page.locator('[data-act="agentCard:general"]').click()
+    for aid in ['a1','a11','a12']:
+        assert page.locator(f'[data-agent="{aid}"]').count()==0
+    assert page.locator('#agentTree [data-agent="main"]').count()==1
+    # Parent toggle itself disables every remaining descendant; enabling the
+    # parent again does not silently re-enable descendants.
+    if width<900: page.locator('#sideToggle').click()
+    page.locator('[data-act="tools"]').click()
+    mode=page.locator('[data-act="workMode"]')
+    assert mode.get_attribute('aria-pressed')=='true'
+    mode.click()
+    assert mode.get_attribute('aria-pressed')=='false'
+    assert page.locator('#sideBody [data-agent]').count()==0
+    mode.click()
+    assert mode.get_attribute('aria-pressed')=='true'
+    assert page.locator('#agentTree [data-agent="main"]').count()==1
+    assert page.locator('#sideBody [data-agent]').count()==1
+    page.locator('[data-act="fresh"]').click()
+    page.locator('[data-act="tools"]').click()
+    page.locator('[data-act="workMode"]').click()
+    page.locator('#draft').fill('work lifecycle')
+    page.locator('[data-act="submit"]').click()
+    room=page.locator('#agentTree [data-agent^="room"]')
+    assert room.count()==1 and page.locator('.pending [data-agent^="room"]').count()==0
+    page.clock.fast_forward(15100)
+    assert page.locator('#agentTree [data-agent^="room"]').count()==0
+    assert page.locator('.pending [data-agent^="room"]').count()==1
+    page.locator('[data-act="past"]').click()
+    row=page.locator('#results [data-history-room]').filter(has_text='work lifecycle')
+    row.click(button='right')
+    page.locator('[data-act="historyRename"]').click()
+    page.locator('#historyRenameInput').fill('Renamed history')
+    page.locator('#historyRenameForm button[type=submit]').click()
+    assert page.locator('#results [data-history-room]').filter(has_text='Renamed history').count()==1
+    assert page.locator('.pending [data-agent^="room"]').inner_text().startswith('Renamed history')
+    assert not errors,errors
+    context.close()
+    print(f"{width}x{height}: cascading modes, sidebar gestures, rename/delete and task transitions passed")
+
+
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
@@ -299,6 +386,7 @@ if __name__ == "__main__":
             browser = p.chromium.launch()
             for size in [(1280, 800, 1), (390, 844, 2), (320, 640, 2)]:
                 verify(browser, *size)
+                verify_agent_cards(browser, *size)
             browser.close()
     finally:
         server.shutdown()

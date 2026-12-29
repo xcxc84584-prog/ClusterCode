@@ -43,6 +43,8 @@ Object.entries({
   document: 'M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8m-8 4h8',
   bookmark: 'M6 3h12v18l-6-4-6 4z',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
+  check: 'M4 12l5 5L20 6',
+  rename: 'M4 5h16M12 5v14m-4 0h8M4 5v3m16-3v3',
   edit: 'M4 16 16 4l4 4L8 20H4z M14 6l4 4',
   copy: 'M8 8h12v12H8z M4 16V4h12',
   back: 'M20 12H4m6-6-6 6 6 6'
