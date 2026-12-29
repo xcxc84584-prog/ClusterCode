@@ -411,7 +411,8 @@ def verify(browser, width, height, dpr):
     page.locator('#draft').fill("History test room")
     page.locator('[data-act="submit"]').click()
     assert send.evaluate("el => el.classList.contains('stopping')") and not send.is_disabled()
-    assert page.locator('#sideBody [data-agent^=room]').inner_text().startswith('History test room : New Agent')
+    room_name = page.locator('#sideBody [data-agent^=room] .grow')
+    expect(room_name).to_have_text('History test room : New Agent')
     plus.click();page.locator('[data-act="chatMenu"]').click();page.locator('[data-act="chatView:documents"]').click()
     assert page.locator('.chat-library button').count()==2
     search.fill('LOCAL')
