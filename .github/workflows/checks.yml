@@ -35,3 +35,4 @@ jobs:
       - run: python -m pip install playwright==1.62.0
       - run: python -m playwright install --with-deps chromium
       - run: python browser_test.py
+      - run: python admin_browser_test.py
