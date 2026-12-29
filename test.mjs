@@ -160,6 +160,8 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'chatBack'});assert.ok(!get('.composer').hidden);assert.equal(get('#librarySearch').hidden,true);
   click({binding:''});assert.doesNotMatch(get('#settingsDialog').innerHTML,/bindValue|example\.invalid/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
+  get('#settings').onclick();
+  assert.doesNotMatch(get('#settingsDialog').innerHTML,/data-act="diagnosis"/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);
   await new Promise(resolve=>setTimeout(resolve,1850));
 });

@@ -29,4 +29,4 @@
 
 ## Diagnosis
 
-統一 Web CLI：`/ClusterCode/diagnosis/`（本地 `/diagnosis` 可轉址）。主頁設定選單提供入口。支援多行命令、逐級 Help、可擴充數據註冊表及 1–9 個可配置圖表；初次開啟只顯示命令終端。尚未接入後端，不產生虛構資料。命令與資料來源契約見 [DIAGNOSIS.md](DIAGNOSIS.md)。
+統一 Web CLI：`/ClusterCode/diagnosis/`（本地 `/diagnosis` 可轉址）。一般設定不提供入口，待管理員身份驗證與授權系統接入；目前獨立頁仍可直接開啟。支援多行命令、逐級 Help、可擴充數據註冊表及 1–9 個可配置圖表；初次開啟只顯示命令終端。尚未接入後端，不產生虛構資料。命令與資料來源契約見 [DIAGNOSIS.md](DIAGNOSIS.md)。
