@@ -2,7 +2,7 @@
 
 ## 範圍
 
-回退原 PR #6 的 /log、/supplier 圖形管理頁；統一在 `/diagnosis/`（GitHub Pages: `/ClusterCode/diagnosis/`）運作。主頁設定提供 Diagnosis 入口。本地 /diagnosis 轉址至獨立頁。
+回退原 PR #6 的 /log、/supplier 圖形管理頁；統一在 `/diagnosis/`（GitHub Pages: `/ClusterCode/diagnosis/`）運作。一般設定不提供 Diagnosis 入口，保留獨立診斷頁供後續管理員系統接入。現階段隱藏入口不等於存取控制，後端身份驗證與管理員授權尚未實作。本地 /diagnosis 轉址至獨立頁。
 
 - 沒有圖表時終端使用全部工作區。新增 1–9 個圖表後，上方顯示圖表、下方顯示命令終端。中間只有 1px 分隔線與 9px 透明拖曳區，無光效、動畫。支援滑鼠、觸控拖動和鍵盤方向鍵；比例限制 20–80%，只保存比例偏好。
 - Auto 依數量使用方格、長方形，Custom 使用 3×3 格線並允許跨格，禁止重疊、越界。窄螢幕自動流式排列，保留桌面位置設定。

@@ -189,6 +189,7 @@ def verify_responsive(browser):
     page.set_viewport_size({"width":320,"height":568})
     for language in range(6):
         page.locator("#settings").click()
+        assert page.locator('#settingsDialog [data-act="diagnosis"]').count() == 0
         page.locator('[data-act="language"]').click()
         page.locator(f'[data-act="lang:{language}"]').click()
         assert page.locator("#draft").input_value() == "Draft survives rotation and resizing"
