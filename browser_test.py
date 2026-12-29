@@ -316,19 +316,51 @@ def verify_agent_cards(browser, width, height, dpr):
         else: row.click(button="right")
         page.locator('.agent-card-menu').wait_for()
 
-    open_menu(page.locator('.pending [data-agent="a12"]'))
+    waiting_row=page.locator('.pending [data-agent="a12"]')
+    waiting_neighbor=page.locator('.pending [data-agent="a21"]')
+    waiting_row.scroll_into_view_if_needed()
+    original_row=waiting_row.bounding_box()
+    original_name=waiting_row.locator('.grow').bounding_box()
+    neighbor_box=waiting_neighbor.bounding_box()
+    pending_height=page.locator('.pending').evaluate("el=>el.scrollHeight")
+    open_menu(waiting_row)
+    popup=page.locator('#agentCardPopup .agent-card-menu')
+    assert popup.is_visible()
+    assert popup.evaluate("el=>getComputedStyle(el.parentElement).position")=='fixed'
+    assert waiting_neighbor.bounding_box()==neighbor_box
+    assert page.locator('.pending').evaluate("el=>el.scrollHeight")==pending_height
+    box=popup.bounding_box()
+    assert box['x']>=0 and box['y']>=0 and box['x']+box['width']<=width+1 and box['y']+box['height']<=height+1
+    assert min(abs(box['y']-original_row['y']-original_row['height']),abs(box['y']+box['height']-original_row['y']))<=7
     # Same gesture and the first 150 ms cannot accidentally select menu actions.
     page.locator('[data-act="agentCard:general"]').evaluate("el=>el.click()")
     assert page.locator('.pending [data-agent="a12"]').count()==1
     page.wait_for_timeout(200)
     page.locator('[data-act="agentCard:rename"]').click()
-    inline=page.locator('.agent-inline-form input')
+    editor_row=page.locator('[data-agent-rename="a12"]')
+    inline=editor_row.locator('input')
     assert inline.is_visible() and page.locator('#overlay').evaluate("el=>el.inert")
+    assert page.locator('#agentCardPopup').is_hidden()
+    assert waiting_row.count()==0
+    edited_box=editor_row.bounding_box()
+    assert abs(edited_box['y']-original_row['y'])<=1 and abs(edited_box['height']-original_row['height'])<=1
+    assert abs(inline.bounding_box()['x']-original_name['x'])<=1
+    assert waiting_neighbor.bounding_box()==neighbor_box
+    inline.fill("Unsaved")
+    inline.press("Escape")
+    assert waiting_row.locator('.grow').inner_text()=="Sub Agent 01.2"
+    open_menu(waiting_row)
+    page.wait_for_timeout(200)
+    page.locator('[data-act="agentCard:rename"]').click()
     inline.fill("Waiting Agent <renamed>")
     inline.press('Enter')
     assert page.locator('.pending [data-agent="a12"]').inner_text().startswith("Waiting Agent <renamed>")
     # Deletion is confirmed; deleting one agent does not remove its descendants.
+    tree_height=page.locator('#agentTree').evaluate("el=>el.scrollHeight")
     open_menu(page.locator('#agentTree [data-agent="a2"]'))
+    assert page.locator('#agentTree').evaluate("el=>el.scrollHeight")==tree_height
+    box=page.locator('#agentCardPopup').bounding_box()
+    assert box['x']>=0 and box['y']>=0 and box['y']+box['height']<=height+1
     page.wait_for_timeout(200)
     page.locator('[data-act="agentCard:delete"]').click()
     assert page.locator('[data-act="agentDelete:a2"]').is_visible()

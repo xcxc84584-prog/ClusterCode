@@ -150,6 +150,8 @@ function renderToolbar() {
 }
 function card(a, reason='') {
   const active=work==='chat'&&agentId===a.id;
+  const edit=cardUI.markup(a,active,icon(a.parent?'subagent':'agent'),nodeDot(a));
+  if(edit)return edit;
   return '<button class="node '+(active?'active':'')+'" data-agent="'+esc(a.id)+'" aria-pressed="'+active+
     '" aria-haspopup="true" aria-expanded="'+cardUI.visible(a.id)+'" aria-keyshortcuts="Shift+F10" title="'+esc(a.name+(reason?' · '+reason:''))+'">'+
     icon(a.parent?'subagent':'agent')+'<span class="grow ellipsis">'+esc(a.name)+'</span>'+
@@ -161,21 +163,21 @@ function tree(parent = null, depth = 0) {
     return '<div class="branch">' + '<span class="indent"></span>'.repeat(depth) +
       (children ? '<button class="chev" data-expand="' + esc(a.id) + '" aria-expanded="' + expanded.has(a.id) + '">' +
       (expanded.has(a.id) ? '⌄' : '›') + '</button>' : '<span class="chev"></span>') + card(a)+'</div>'+
-      cardUI.markup(a)+(children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
+      (children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
   }).join('');
 }
 function renderSide() {
   const prev=$('.tree')?.scrollTop||0, pendingTop=$('.pending')?.scrollTop||0;
   const focused=document.activeElement;
-  const editingFocus=focused?.closest?.('.agent-inline-form') ? [focused.selectionStart,focused.selectionEnd] : null;
+  const editingFocus=focused?.closest?.('[data-agent-rename]') ? [focused.selectionStart,focused.selectionEnd] : null;
   const waiting=agents.filter(isWaiting), running=agents.filter(isWorking);
-  cardUI.afterRender();
+  cardUI.beforeRender();
   if (side === 'agent') {
     $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') +
       '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') +
       '</button><span class="grow"></span></div><div class="pending"><div class="sectionhead"><span class="grow">' +
       t('waitingTasks')+'</span><span class="count">'+waiting.length+'</span></div>'+
-      (waiting.length?waiting.map(a=>card(a,t(a.status==='waiting'?'authorization':a.status==='error'?'connection':'idle'))+cardUI.markup(a)).join(''):
+      (waiting.length?waiting.map(a=>card(a,t(a.status==='waiting'?'authorization':a.status==='error'?'connection':'idle'))).join(''):
       '<div class="small" style="padding:6px">'+t('noWaitingTasks')+'</div>')+
       '</div><section class="sheet'+(opened?' expanded':'')+'" id="sheet" style="--sheet-height:'+sheetHeight+
       'px"><button class="sheethead" id="sheetHead" aria-controls="agentTree" aria-expanded="'+opened+
@@ -185,8 +187,9 @@ function renderSide() {
     if ($('.tree')) $('.tree').scrollTop=prev;
     if ($('.pending')) $('.pending').scrollTop=pendingTop;
     bindSheet();
-    if(editingFocus){const input=$('.agent-inline-form input');input?.focus({preventScroll:true});input?.setSelectionRange?.(...editingFocus)}
+    if(editingFocus){const input=$('[data-agent-rename] input');input?.focus({preventScroll:true});input?.setSelectionRange?.(...editingFocus)}
   } else $('#sideBody').innerHTML='';
+  cardUI.afterRender();
 }
 function remember() {
   if (work === 'chat') {
