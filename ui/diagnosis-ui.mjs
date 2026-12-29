@@ -94,9 +94,24 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   }
   function stopBatch(){batch?.abort();}
   // Only the active prompt is editable. Output and old prompts are normal text.
-  function readInput(){
-    return (input.childElementCount?input.innerText:input.textContent).replace(/\r\n?/g,'\n');
+  // Browser editing may create BRs or block wrappers. Preserve actual line breaks
+  // rather than reading layout-dependent innerText; ignore the internal caret anchor.
+  function plainText(root){
+    let text='';
+    const walk=node=>{
+      for(const child of node.childNodes){
+        if(child.nodeType===3){text+=child.nodeValue;continue;}
+        if(child.nodeName==='BR'){text+='\n';continue;}
+        const block=child.nodeName==='DIV'||child.nodeName==='P';
+        if(block&&text&&!text.endsWith('\n'))text+='\n';
+        walk(child);
+        if(block&&child.nextSibling&&!text.endsWith('\n'))text+='\n';
+      }
+    };
+    walk(root);
+    return text.replace(/\u200b/g,'').replace(/\r\n?/g,'\n');
   }
+  function readInput(){return plainText(input);}
   function focusInput(){
     input.focus({preventScroll:true});
     terminal.scrollTop=terminal.scrollHeight;
@@ -107,11 +122,13 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     const range=sel.getRangeAt(0);
     if(!input.contains(range.startContainer)||!input.contains(range.endContainer))return null;
     const before=range.cloneRange();before.selectNodeContents(input);before.setEnd(range.startContainer,range.startOffset);
-    const start=before.toString().length;
-    return {start,end:start+range.toString().length};
+    const start=plainText(before.cloneContents()).length;
+    return {start,end:start+plainText(range.cloneContents()).length};
   }
   function writeInput(text,at=text.length){
-    input.textContent=text;
+    // Keep a real caret position on a new blank line. Without an anchor,
+    // Chromium can collapse a final LF during the next native text insertion.
+    input.textContent=text.endsWith('\n')?text+'\u200b':text;
     const sel=window.getSelection(),range=document.createRange();
     if(input.firstChild)range.setStart(input.firstChild,Math.min(at,text.length));
     else range.setStart(input,0);
