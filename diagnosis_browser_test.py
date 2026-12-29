@@ -1,0 +1,89 @@
+"""Diagnosis layout and terminal interaction in a real browser (fixture only in tests)."""
+from http.server import ThreadingHTTPServer
+from threading import Thread
+import os
+from playwright.sync_api import expect, sync_playwright
+from serve import Handler, ROUTE
+
+
+def batch(page, lines):
+    page.locator("#diagInput").fill("\n".join(lines))
+    page.locator("#diagInput").press("Control+Enter")
+    expect(page.locator("#diagRun")).to_be_enabled()
+
+
+def verify(browser, origin, width):
+    page=browser.new_page(viewport={"width":width,"height":820}, reduced_motion="reduce")
+    errors=[]
+    page.on("pageerror",lambda err:errors.append(str(err)))
+    response=page.goto(origin+ROUTE+"diagnosis/")
+    assert response.status==200
+    expect(page.locator("#diagCharts")).to_be_hidden()
+    expect(page.locator("#diagDivider")).to_be_hidden()
+    assert page.evaluate("Math.abs(document.querySelector('#diagTerminal').clientHeight - document.querySelector('#diagnosis').clientHeight) < 3")
+    batch(page,["help diagnosis chart","Get-Help diagnosis chart window create -Examples"])
+    expect(page.locator("#diagOutput")).to_contain_text("EXAMPLES")
+    batch(page,["diagnosis chart window create -Id 1","diagnosis chart axis set -Id 1 -X time -Y database.capacity","diagnosis chart window create -Id 2"])
+    expect(page.locator(".diag-card")).to_have_count(2)
+    expect(page.locator(".diag-card[data-id='1']")).to_contain_text("尚未連接數據來源")
+    expect(page.locator("#diagDivider")).to_be_visible()
+    divider=page.locator("#diagDivider")
+    before=int(divider.get_attribute("aria-valuenow"))
+    box=divider.bounding_box()
+    page.mouse.move(box["x"]+box["width"]/2,box["y"]+box["height"]/2)
+    page.mouse.down()
+    page.mouse.move(box["x"]+box["width"]/2,box["y"]-70,steps=5)
+    page.mouse.up()
+    assert int(divider.get_attribute("aria-valuenow"))<before
+    divider.focus()
+    before=int(divider.get_attribute("aria-valuenow"))
+    divider.press("ArrowDown")
+    assert int(divider.get_attribute("aria-valuenow"))>before
+    batch(page,["diagnosis chart window create"]*7)
+    expect(page.locator(".diag-card")).to_have_count(9)
+    batch(page,["diagnosis chart window create"])
+    expect(page.locator("#diagOutput")).to_contain_text("WINDOW_LIMIT")
+    batch(page,["diagnosis chart layout set -Mode custom","diagnosis chart window delete -Id 2","diagnosis chart window resize -Id 1 -Rows 1 -Columns 2"])
+    expect(page.locator("#diagCharts")).to_have_class("custom")
+    assert page.locator(".diag-card[data-id='1']").evaluate("el=>el.style.gridArea.includes('span 2')")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    batch(page,["diagnosis chart window clear"])
+    expect(page.locator("#diagCharts")).to_be_hidden()
+    expect(page.locator("#diagDivider")).to_be_hidden()
+    page.locator("#diagInput").fill("diagnosis chart win")
+    page.locator("#diagInput").press("Tab")
+    expect(page.locator("#diagInput")).to_have_value("diagnosis chart window ")
+    batch(page,["cls"])
+    expect(page.locator("#diagOutput")).to_have_text("")
+    assert not errors,errors
+    page.close()
+
+
+def verify_source(browser,origin):
+    page=browser.new_page(viewport={"width":1280,"height":820})
+    page.route("**/ui/diagnosis-main.mjs",lambda route:route.fulfill(content_type="text/javascript",body="""
+      import {mountDiagnosis} from './diagnosis-ui.mjs';
+      const source={query:async()=>({points:[{x:1700000000000,y:10},{x:1700003600000,y:20}]})};
+      mountDiagnosis({source});
+    """))
+    page.goto(origin+ROUTE+"diagnosis/")
+    batch(page,["diagnosis chart window create","diagnosis chart axis set -Id 1 -X time -Y database.capacity"])
+    expect(page.locator(".diag-card svg circle")).to_have_count(2)
+    batch(page,["diagnosis chart type set -Id 1 -Type bar"])
+    expect(page.locator(".diag-card svg rect")).to_have_count(2)
+    page.close()
+
+
+if __name__=="__main__":
+    server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    Thread(target=server.serve_forever,daemon=True).start()
+    try:
+        with sync_playwright() as p:
+            browser=p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+            origin=f"http://127.0.0.1:{server.server_port}"
+            for width in (1280,390,320):
+                verify(browser,origin,width)
+            verify_source(browser,origin)
+            browser.close()
+    finally:
+        server.shutdown()

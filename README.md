@@ -26,3 +26,7 @@
 正式入口由 ui/main.mjs 掛載空白工作區。Node 與瀏覽器測試可由 tests/fixture.mjs 注入 Agent、訊息和執行狀態。建置與本地預覽僅提供正式資產。
 
 結構化日誌的介接方式見 [LOGGING.md](LOGGING.md)。PRD V1.1 的實作與驗收進度見 [UI_REFINEMENT.md](UI_REFINEMENT.md)。
+
+## Diagnosis
+
+統一 Web CLI：`/ClusterCode/diagnosis/`（本地 `/diagnosis` 可轉址）。主頁設定選單提供入口。支援多行命令、逐級 Help、可擴充數據註冊表及 1–9 個可配置圖表；初次開啟只顯示命令終端。尚未接入後端，不產生虛構資料。命令與資料來源契約見 [DIAGNOSIS.md](DIAGNOSIS.md)。

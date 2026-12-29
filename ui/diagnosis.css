@@ -1,0 +1,28 @@
+body.diagnosis{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);font-size:13px}
+.diagnosis [hidden]{display:none!important}
+.diag-head{height:42px;flex:none;display:flex;align-items:center;gap:12px;padding:0 14px;border-bottom:1px solid var(--line);color:var(--muted)}
+.diag-head a{color:var(--text);text-decoration:none}
+.diag-shell{flex:1;min-height:0;display:grid;grid-template-rows:minmax(0,1fr);--diag-split:60%}
+.diag-shell.has-charts{grid-template-rows:minmax(0,var(--diag-split)) 9px minmax(0,1fr)}
+#diagCharts{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:minmax(128px,1fr);gap:6px;padding:6px;min-height:0;min-width:0;overflow:auto;align-content:stretch}
+#diagCharts.custom{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(110px,1fr))}
+.diag-card{min-width:0;min-height:0;border:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;overflow:hidden;border-radius:4px}
+.diag-card header{padding:7px 8px;display:flex;gap:8px;align-items:center;min-width:0;border-bottom:1px solid var(--line);font-size:12px}
+.diag-card header span{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.diag-plot{position:relative;flex:1;min-height:85px;display:grid;place-items:center;overflow:hidden}
+.diag-plot svg{width:100%;height:100%;max-width:100%;max-height:100%;display:block}
+.diag-chart-status{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:8px;pointer-events:none;color:var(--muted);font-size:12px}
+#diagDivider{position:relative;cursor:row-resize;touch-action:none;background:var(--bg);min-height:9px}
+#diagDivider::before{content:"";position:absolute;top:4px;left:0;right:0;height:1px;background:var(--line)}
+#diagTerminal{min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--bg);font-family:Consolas,"Cascadia Mono",ui-monospace,SFMono-Regular,monospace}
+#diagOutput{flex:1;margin:0;padding:12px 14px;min-height:0;overflow:auto;font:inherit;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);overscroll-behavior:contain}
+.diag-command{color:var(--accent)}
+.diag-error{color:var(--red)}
+.diag-input{display:flex;align-items:flex-start;gap:8px;padding:9px 12px;border-top:1px solid var(--line);background:var(--bg);min-width:0}
+.diag-prompt{padding-top:5px;color:var(--accent);white-space:nowrap}
+#diagInput{font:inherit;line-height:1.5;padding:3px 5px;min-width:0;flex:1;resize:vertical;min-height:30px;max-height:24dvh;background:var(--bg);border:0;outline-offset:0}
+#diagRun,#diagStop{height:30px;padding:0 10px;border:1px solid var(--line);border-radius:4px;font:inherit;background:var(--panel)}
+#diagRun:disabled{opacity:.45}
+@media(max-width:650px){#diagCharts,#diagCharts.custom{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:minmax(138px,1fr)}#diagCharts .diag-card{grid-area:auto!important;grid-column:span 1!important}#diagCharts .diag-card:only-child{grid-column:1/-1!important}}
+@media(max-width:380px){#diagCharts,#diagCharts.custom{grid-template-columns:minmax(0,1fr)}.diag-input{gap:5px;padding:8px}.diag-head{padding-inline:10px}#diagOutput{padding:10px}}
+.diag-svg{width:100%;height:100%;min-height:0}
