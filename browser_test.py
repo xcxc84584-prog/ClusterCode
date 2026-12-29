@@ -362,6 +362,17 @@ def verify_agent_cards(browser, width, height, dpr):
     open_menu(waiting_row)
     page.wait_for_timeout(200)
     page.locator('[data-act="agentCard:rename"]').click()
+    inline.fill("Dismiss without saving")
+    inline.click()
+    assert inline.is_visible()
+    # A click outside the editor cancels without changing the associated name.
+    page.locator('.pending .sectionhead').click()
+    waiting_row.wait_for()
+    assert waiting_row.locator('.grow').inner_text()=="Sub Agent 01.2"
+    assert inline.count()==0
+    open_menu(waiting_row)
+    page.wait_for_timeout(200)
+    page.locator('[data-act="agentCard:rename"]').click()
     inline.fill("Waiting Agent <renamed>")
     inline.press('Enter')
     assert page.locator('.pending [data-agent="a12"]').inner_text().startswith("Waiting Agent <renamed>")
@@ -424,6 +435,15 @@ def verify_agent_cards(browser, width, height, dpr):
         b=control.bounding_box()
         assert b['x']>=input_box['x']+input_box['width']-1
         assert b['x']+b['width']<=form_box['x']+form_box['width']+1
+    history_input.fill('Discard this history edit')
+    history_input.click()
+    assert history_input.is_visible()
+    page.locator('#filter').click()
+    row.wait_for()
+    assert history_input.count()==0 and row.locator('.grow').inner_text()=='work lifecycle : New Agent'
+    assert page.locator('#filter').evaluate("el=>document.activeElement===el")
+    row.click(button='right')
+    page.locator('[data-act="historyRename"]').click()
     history_input.fill('Renamed history')
     page.locator('#historyRenameForm button[type=submit]').click()
     assert page.locator('#results [data-history-room]').filter(has_text='Renamed history').count()==1

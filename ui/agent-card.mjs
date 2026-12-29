@@ -111,6 +111,12 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
   document.addEventListener('click',e=>{
     if(e.target.closest('[data-card-action="cancel"]'))close();
     else if(menuId&&!e.target.closest('[data-card-menu]')&&!e.target.closest('[data-agent]'))close();
+    else if(editing&&!e.target.closest('[data-agent-rename] input,[data-agent-rename] button')){
+      // Let the original click finish (navigation, toolbar or another card)
+      // before replacing its DOM. Never cancel a newly opened edit session.
+      const session=editing;
+      setTimeout(()=>{if(editing===session)close()},0);
+    }
   });
   document.addEventListener('input',e=>{
     if(editing&&e.target.closest('[data-agent-rename]'))editing.name=e.target.value;

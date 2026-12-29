@@ -41,6 +41,15 @@ export function createHistoryUI({ rooms, L, t, dot, remove, rename }) {
       e.stopImmediatePropagation();
     }
   }, true);
+  document.addEventListener('click', e => {
+    if(!editing||e.target.closest('#historyRenameForm input,#historyRenameForm button'))return;
+    const id=editing, form=$('#historyRenameForm');
+    setTimeout(()=>{
+      if(editing!==id||$('#historyRenameForm')!==form)return;
+      editing=null;
+      if($('#overlay').classList.contains('show')&&form?.isConnected)update();
+    },0);
+  });
   document.addEventListener('contextmenu', e => {
     if (press?.fired) { e.preventDefault(); return; }
     const row = e.target.closest('[data-history-room]');
@@ -102,7 +111,7 @@ export function createHistoryUI({ rooms, L, t, dot, remove, rename }) {
         '<button class="choice history-danger" id="historyCommit" data-act="historyConfirm">' + esc(t('historyDelete')) + '</button></div></div>' :
         ref ? '' : '<p class="history-hint">' + esc(t('historyHint')) + '</p>'));
     $('#filter').value = query;
-    $('#filter').oninput = e => { query = e.target.value; update(); };
+    $('#filter').oninput = e => { editing=null;query = e.target.value; update(); };
     update();
   }
   function open(reference = false) {
