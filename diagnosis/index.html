@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';connect-src 'none';base-uri 'none';form-action 'none'">
+<title>Cluster Code · Diagnosis</title>
+<link rel="stylesheet" href="../ui/core.css">
+<link rel="stylesheet" href="../ui/diagnosis.css">
+<script type="module" src="../ui/diagnosis-main.mjs"></script>
+</head>
+<body class="diagnosis">
+<header class="diag-head"><a href="../" class="brand">Cluster Code</a><span>Diagnosis</span></header>
+<main class="diag-shell" id="diagnosis">
+  <section id="diagCharts" aria-label="Charts" hidden></section>
+  <div id="diagDivider" role="separator" aria-label="Resize chart and terminal panes" aria-orientation="horizontal" aria-valuemin="20" aria-valuemax="80" aria-valuenow="60" tabindex="0" hidden></div>
+  <section id="diagTerminal" aria-label="Terminal">
+    <pre id="diagOutput" role="log" aria-live="polite" tabindex="0"></pre>
+    <div class="diag-input"><span class="diag-prompt" aria-hidden="true">CC:\&gt;</span><textarea id="diagInput" aria-label="Commands" rows="3" spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="help diagnosis"></textarea><button id="diagRun" type="button">Run</button><button id="diagStop" type="button" hidden>Stop</button></div>
+  </section>
+</main>
+</body>
+</html>

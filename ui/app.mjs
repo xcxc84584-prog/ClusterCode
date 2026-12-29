@@ -721,10 +721,11 @@ export function mountApp({
   }
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
-      UI.item('palette', L(7), 'palette') + '<p class="small">'+esc(t('executionUnavailable'))+'</p>', true);
+      UI.item('palette', L(7), 'palette') + UI.item('terminal', 'Diagnosis', 'diagnosis') + '<p class="small">'+esc(t('executionUnavailable'))+'</p>', true);
   }
   const actions = {
     close: UI.close,
+    diagnosis: () => { location.href = './diagnosis/'; },
     agentCard: cardUI.action,
     agentDelete:id=>{if(!agents.get(id))return;UI.close();removeAgent(id);restoreCurrent();},
     pickMessage:id=>{if(!selection||selectionBusy||!selectable().some(m=>m.id===id))return;selection.ids.has(id)?selection.ids.delete(id):selection.ids.add(id);refreshSelection()},
