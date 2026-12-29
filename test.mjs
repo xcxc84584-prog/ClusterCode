@@ -20,6 +20,7 @@ test('self-contained UI with no network transport',()=>{
     }
   }
   assert.equal(locales.length,6);
+  assert.equal(translations('zh-TW').t('toGeneral'),'移出工作區');
   for(const lang of locales) {
     assert.ok(translations(lang).label(34));
     assert.notEqual(translations(lang).t('removeAttachment'),'removeAttachment');

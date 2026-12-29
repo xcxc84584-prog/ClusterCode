@@ -12,3 +12,8 @@
 .history-actions .choice { white-space:normal; overflow-wrap:anywhere; min-height:42px; }
 .history-danger { border-color:var(--red); }
 .history-confirm-text { line-height:1.5; }
+
+/* History rename uses the same row geometry, icon and status as a history card. */
+#results .history-rename-row{margin:0;min-width:0;gap:7px;padding:12px 9px;min-height:50px}
+#results .history-rename-row input{height:24px}
+#results .history-rename-row .iconbtn{width:24px;height:26px}

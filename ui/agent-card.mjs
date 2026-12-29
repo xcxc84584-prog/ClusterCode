@@ -16,7 +16,7 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
   function markup(a, active, avatar, dot) {
     if (editing?.id !== a.id) return '';
     return '<form class="node agent-inline-form agent-card-rename'+(active?' active':'')+'" data-agent-rename="'+esc(a.id)+'">'+
-      avatar+'<input name="name" aria-label="'+esc(t('renameAgent'))+'" maxlength="120" required autocomplete="off" value="'+esc(editing.name)+
+      avatar+'<input type="text" name="name" aria-label="'+esc(t('renameAgent'))+'" maxlength="120" required autocomplete="off" value="'+esc(editing.name)+
       '"><button type="submit" class="iconbtn" title="'+esc(t('save'))+'" aria-label="'+esc(t('save'))+'">'+icon('check')+
       '</button><button type="button" class="iconbtn" data-card-action="cancel" aria-label="'+esc(t('cancel'))+'">'+icon('close')+'</button>'+dot+'</form>';
   }
@@ -64,7 +64,7 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
     menuId=null;
     if(key==='rename'){
       editing={id,name:a.name};refresh();
-      const input=$('.agent-inline-form input');input?.focus();input?.select?.();
+      const input=$('[data-agent-rename] input');input?.focus({preventScroll:true});input?.select?.();
     } else if(key==='general'){makeGeneral(id)}
     else if(key==='delete'){
       refresh();

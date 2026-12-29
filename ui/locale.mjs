@@ -54,12 +54,12 @@ const chatToolWords={
 const historyKeys = ['historyManage','historyDelete','historyCancelSelection','historySelectAll','historyDeselectAll','historyCount','historyConfirm','historyDeleteText','historyDeleted','historyHint'];
 const cardKeys = ['waitingTasks','noWaitingTasks','toGeneral','deleteAgentConfirm'];
 const cardWords = {
- 'zh-TW':['等待指示','沒有等待中的 Agent','轉為一般模式','確定刪除此 Agent 與其聊天室？下屬 Agent 將保留。'],
- en:['Awaiting instructions','No agents waiting','Switch to general mode','Delete this agent and its chat? Subagents will be kept.'],
- fr:['En attente d’instructions','Aucun agent en attente','Passer en mode général','Supprimer cet agent et son chat ? Les sous-agents seront conservés.'],
- ja:['指示待ち','待機中のエージェントなし','通常モードに切替','このエージェントとチャットを削除しますか？子エージェントは保持されます。'],
- es:['Esperando instrucciones','Ningún agente en espera','Cambiar a modo general','¿Eliminar este agente y su chat? Se conservarán los subagentes.'],
- hi:['निर्देश की प्रतीक्षा','कोई एजेंट प्रतीक्षा में नहीं','सामान्य मोड में बदलें','यह एजेंट और चैट हटाएँ? उप-एजेंट सुरक्षित रहेंगे।']
+ 'zh-TW':['等待指示','沒有等待中的 Agent','移出工作區','確定刪除此 Agent 與其聊天室？下屬 Agent 將保留。'],
+ en:['Awaiting instructions','No agents waiting','Remove from workspace','Delete this agent and its chat? Subagents will be kept.'],
+ fr:['En attente d’instructions','Aucun agent en attente','Retirer de l’espace de travail','Supprimer cet agent et son chat ? Les sous-agents seront conservés.'],
+ ja:['指示待ち','待機中のエージェントなし','ワークスペースから外す','このエージェントとチャットを削除しますか？子エージェントは保持されます。'],
+ es:['Esperando instrucciones','Ningún agente en espera','Quitar del espacio de trabajo','¿Eliminar este agente y su chat? Se conservarán los subagentes.'],
+ hi:['निर्देश की प्रतीक्षा','कोई एजेंट प्रतीक्षा में नहीं','कार्यस्थल से हटाएँ','यह एजेंट और चैट हटाएँ? उप-एजेंट सुरक्षित रहेंगे।']
 };
 export function translations(locale) {
   const index = Object.keys(langs).indexOf(locale);

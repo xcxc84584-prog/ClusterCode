@@ -326,6 +326,7 @@ def verify_agent_cards(browser, width, height, dpr):
     open_menu(waiting_row)
     popup=page.locator('#agentCardPopup .agent-card-menu')
     assert popup.is_visible()
+    assert popup.locator('[data-act="agentCard:general"]').inner_text()=='移出工作區'
     assert popup.evaluate("el=>getComputedStyle(el.parentElement).position")=='fixed'
     assert waiting_neighbor.bounding_box()==neighbor_box
     assert page.locator('.pending').evaluate("el=>el.scrollHeight")==pending_height
@@ -345,6 +346,15 @@ def verify_agent_cards(browser, width, height, dpr):
     edited_box=editor_row.bounding_box()
     assert abs(edited_box['y']-original_row['y'])<=1 and abs(edited_box['height']-original_row['height'])<=1
     assert abs(inline.bounding_box()['x']-original_name['x'])<=1
+    assert inline.input_value()=='Sub Agent 01.2'
+    input_box=inline.bounding_box()
+    assert input_box['height']<=original_row['height']-4
+    assert inline.evaluate("el=>getComputedStyle(el).fontSize")=='12px'
+    assert inline.evaluate("el=>getComputedStyle(el).outlineStyle")=='none'
+    for control in editor_row.locator('button,.dot').all():
+        b=control.bounding_box()
+        assert b['x']>=input_box['x']+input_box['width']-1
+        assert b['x']+b['width']<=edited_box['x']+edited_box['width']+1
     assert waiting_neighbor.bounding_box()==neighbor_box
     inline.fill("Unsaved")
     inline.press("Escape")
@@ -399,9 +409,22 @@ def verify_agent_cards(browser, width, height, dpr):
     assert page.locator('.pending [data-agent^="room"]').count()==1
     page.locator('[data-act="past"]').click()
     row=page.locator('#results [data-history-room]').filter(has_text='work lifecycle')
+    original_history=row.bounding_box()
     row.click(button='right')
     page.locator('[data-act="historyRename"]').click()
-    page.locator('#historyRenameInput').fill('Renamed history')
+    history_input=page.locator('#historyRenameInput')
+    assert history_input.input_value()=='work lifecycle : New Agent'
+    history_form=page.locator('#historyRenameForm')
+    form_box=history_form.bounding_box()
+    input_box=history_input.bounding_box()
+    assert abs(form_box['height']-original_history['height'])<=1
+    assert input_box['height']<=24 and history_input.evaluate("el=>getComputedStyle(el).fontSize")=='13px'
+    assert history_input.evaluate("el=>getComputedStyle(el).outlineStyle")=='none'
+    for control in history_form.locator('button,.dot').all():
+        b=control.bounding_box()
+        assert b['x']>=input_box['x']+input_box['width']-1
+        assert b['x']+b['width']<=form_box['x']+form_box['width']+1
+    history_input.fill('Renamed history')
     page.locator('#historyRenameForm button[type=submit]').click()
     assert page.locator('#results [data-history-room]').filter(has_text='Renamed history').count()==1
     page.locator('[data-act="close"]').click()
