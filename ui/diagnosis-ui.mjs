@@ -7,24 +7,24 @@ const set=(key,value)=>{try{localStorage.setItem('cluster-code.ui.'+key,JSON.str
 const MAX_COMMANDS=100,MAX_BATCH_CHARS=32768,MAX_OUTPUT=140000,MAX_ENTRIES=400;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const strings={
- 'zh-TW':['執行','停止','輸入 help diagnosis 逐級檢索命令。Ctrl+Enter 執行，Enter 換行。','尚未連接數據來源','請設定 X、Y 軸','載入中…','沒有觀測資料','數據查詢失敗','數據配對已失效','圖表窗口','已停止批次','讀取命令'],
- en:['Run','Stop','Type help diagnosis to explore commands. Ctrl+Enter to execute; Enter for a new line.','Data source not connected','Set X and Y axes','Loading…','No observations','Data query failed','Data pairing invalid','Chart','Batch stopped','Commands'],
- fr:['Exécuter','Arrêter','Tapez help diagnosis. Ctrl+Entrée pour exécuter.','Source non connectée','Définissez X et Y','Chargement…','Aucune observation','Échec de la requête','Axes incompatibles','Graphique','Lot arrêté','Commandes'],
- ja:['実行','停止','help diagnosis で検索。Ctrl+Enter で実行。','データソース未接続','X、Y 軸を設定','読み込み中…','観測データなし','取得失敗','軸の組み合わせが無効','グラフ','バッチ停止','コマンド'],
- es:['Ejecutar','Detener','Escribe help diagnosis. Ctrl+Enter para ejecutar.','Fuente no conectada','Define los ejes X e Y','Cargando…','Sin observaciones','Error de consulta','Ejes incompatibles','Gráfico','Lote detenido','Comandos'],
- hi:['चलाएँ','रोकें','help diagnosis लिखें। Ctrl+Enter से चलाएँ।','डेटा स्रोत कनेक्ट नहीं है','X और Y अक्ष सेट करें','लोड हो रहा है…','कोई अवलोकन नहीं','डेटा क्वेरी विफल','अक्ष असंगत','चार्ट','बैच रुका','कमांड']
+ 'zh-TW':['執行','停止','輸入 help diagnosis 逐級檢索命令。Enter 執行，Shift+Enter 換行。','尚未連接數據來源','請設定 X、Y 軸','載入中…','沒有觀測資料','數據查詢失敗','數據配對已失效','圖表窗口','已停止批次','讀取命令'],
+ en:['Run','Stop','Type help diagnosis to explore commands. Enter to execute; Shift+Enter for a new line.','Data source not connected','Set X and Y axes','Loading…','No observations','Data query failed','Data pairing invalid','Chart','Batch stopped','Commands'],
+ fr:['Exécuter','Arrêter','Tapez help diagnosis. Entrée pour exécuter, Maj+Entrée pour une nouvelle ligne.','Source non connectée','Définissez X et Y','Chargement…','Aucune observation','Échec de la requête','Axes incompatibles','Graphique','Lot arrêté','Commandes'],
+ ja:['実行','停止','help diagnosis で検索。Enter で実行、Shift+Enter で改行。','データソース未接続','X、Y 軸を設定','読み込み中…','観測データなし','取得失敗','軸の組み合わせが無効','グラフ','バッチ停止','コマンド'],
+ es:['Ejecutar','Detener','Escribe help diagnosis. Enter para ejecutar, Mayús+Enter para nueva línea.','Fuente no conectada','Define los ejes X e Y','Cargando…','Sin observaciones','Error de consulta','Ejes incompatibles','Gráfico','Lote detenido','Comandos'],
+ hi:['चलाएँ','रोकें','help diagnosis लिखें। Enter से चलाएँ, Shift+Enter से नई पंक्ति।','डेटा स्रोत कनेक्ट नहीं है','X और Y अक्ष सेट करें','लोड हो रहा है…','कोई अवलोकन नहीं','डेटा क्वेरी विफल','अक्ष असंगत','चार्ट','बैच रुका','कमांड']
 };
 const statusIndex={offline:3,unconfigured:4,loading:5,empty:6,error:7,incompatible:8};
 
 export function mountDiagnosis({source=null,dataDefinitions,root=document.querySelector('#diagnosis')}={}){
-  const $=id=>root.querySelector('#'+id),charts=$('diagCharts'),divider=$('diagDivider'),output=$('diagOutput'),input=$('diagInput'),run=$('diagRun'),stop=$('diagStop');
+  const $=id=>root.querySelector('#'+id),charts=$('diagCharts'),divider=$('diagDivider'),terminal=$('diagTerminal'),output=$('diagOutput'),input=$('diagInput'),prompt=$('diagPromptLine');
   const lang=get('lang','zh-TW'),t=strings[lang]||strings['zh-TW'];
   document.documentElement.lang=strings[lang]?lang:'zh-TW';
   const pref=normalizeAppearance(get('appearance4',{}),[35,22,50,5,40],'#141414');
   const appearance=palette(pref);
   for(const [k,v] of Object.entries(appearance.values))document.documentElement.style.setProperty('--'+k,v);
   document.documentElement.style.colorScheme=appearance.light?'light':'dark';
-  run.textContent=t[0];stop.textContent=t[1];input.setAttribute('aria-label',t[11]);
+  input.setAttribute('aria-label',t[11]);
   let split=clamp(Number(get('diagnosis.split',60))||60,20,80),drag=null,batch=null,total=0,history=[],historyIndex=0,draft='',state={mode:'auto',windows:[]},disposed=false;
   const panels=new Map(),entries=[];
   const applySplit=(value,persist=false)=>{split=clamp(Math.round(value),20,80);root.style.setProperty('--diag-split',split+'%');divider.setAttribute('aria-valuenow',String(split));if(persist)set('diagnosis.split',split);};
@@ -36,7 +36,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     const node=document.createElement('span');if(kind)node.className=kind;
     node.textContent=text+'\n';output.append(node);entries.push({node,size:text.length+1});total+=text.length+1;
     while(entries.length>MAX_ENTRIES||total>MAX_OUTPUT){const old=entries.shift();old.node.remove();total-=old.size;}
-    output.scrollTop=output.scrollHeight;
+    terminal.scrollTop=terminal.scrollHeight;
   }
   function clear(){output.replaceChildren();entries.length=0;total=0;}
   function draw(panel,w){
@@ -71,13 +71,13 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   const core=createDiagnosis({source,dataDefinitions,onChartChange:updateChart});
   async function executeBatch(){
     if(batch||disposed)return;
-    const raw=input.value;
+    const raw=readInput();
     if(!raw.trim())return;
     if(raw.length>MAX_BATCH_CHARS){append('BATCH_LIMIT: 32768 characters.','diag-error');return;}
     const lines=raw.split(/\r?\n/).map(s=>s.trim()).filter(s=>s&&!s.startsWith('#'));
     if(lines.length>MAX_COMMANDS){append('BATCH_LIMIT: 100 commands.','diag-error');return;}
     history.push(raw);if(history.length>100)history.shift();historyIndex=history.length;draft='';
-    input.value='';run.disabled=true;stop.hidden=false;input.readOnly=true;
+    writeInput('');prompt.setAttribute('aria-busy','true');
     const controller=batch=new AbortController();
     try{
       for(const line of lines){
@@ -90,27 +90,114 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
         }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}
       }
       if(controller.signal.aborted)append(t[10]);
-    }finally{batch=null;run.disabled=false;stop.hidden=true;input.readOnly=false;if(!disposed)input.focus();}
+    }finally{batch=null;prompt.removeAttribute('aria-busy');if(!disposed)focusInput();}
   }
   function stopBatch(){batch?.abort();}
+  // Only the active prompt is editable. Output and old prompts are normal text.
+  // Browser editing may create BRs or block wrappers. Preserve actual line breaks
+  // rather than reading layout-dependent innerText; ignore the internal caret anchor.
+  function plainText(root){
+    let text='';
+    const walk=node=>{
+      for(const child of node.childNodes){
+        if(child.nodeType===3){text+=child.nodeValue;continue;}
+        if(child.nodeName==='BR'){text+='\n';continue;}
+        const block=child.nodeName==='DIV'||child.nodeName==='P';
+        if(block&&text&&!text.endsWith('\n'))text+='\n';
+        walk(child);
+        if(block&&child.nextSibling&&!text.endsWith('\n'))text+='\n';
+      }
+    };
+    walk(root);
+    return text.replace(/\u200b/g,'').replace(/\r\n?/g,'\n');
+  }
+  function readInput(){
+    // Native deletion can leave a single placeholder BR in an otherwise empty editor.
+    if(!input.textContent&&input.querySelectorAll('br').length<=1)return '';
+    return plainText(input);
+  }
+  function focusInput(){
+    input.focus({preventScroll:true});
+    terminal.scrollTop=terminal.scrollHeight;
+  }
+  function selection(){
+    const sel=window.getSelection();
+    if(!sel?.rangeCount)return null;
+    const range=sel.getRangeAt(0);
+    if(!input.contains(range.startContainer)||!input.contains(range.endContainer))return null;
+    const before=range.cloneRange();before.selectNodeContents(input);before.setEnd(range.startContainer,range.startOffset);
+    const start=plainText(before.cloneContents()).length;
+    return {start,end:start+plainText(range.cloneContents()).length};
+  }
+  function writeInput(text,at=text.length){
+    // Keep a real caret position on a new blank line. Without an anchor,
+    // Chromium can collapse a final LF during the next native text insertion.
+    input.textContent=text.endsWith('\n')?text+'\u200b':text;
+    const sel=window.getSelection(),range=document.createRange();
+    if(input.firstChild)range.setStart(input.firstChild,Math.min(at,text.length));
+    else range.setStart(input,0);
+    range.collapse(true);sel.removeAllRanges();sel.addRange(range);
+    terminal.scrollTop=terminal.scrollHeight;
+  }
+  function replaceSelection(text){
+    const raw=readInput(),pos=selection()||{start:raw.length,end:raw.length};
+    pos.start=Math.min(pos.start,raw.length);pos.end=Math.min(pos.end,raw.length);
+    const next=raw.slice(0,pos.start)+text+raw.slice(pos.end);
+    if(next.length>MAX_BATCH_CHARS){append('BATCH_LIMIT: 32768 characters.','diag-error');return;}
+    writeInput(next,pos.start+text.length);
+  }
   function inputKey(e){
-    if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();void executeBatch();return;}
-    if(e.key==='Escape'&&batch){e.preventDefault();stopBatch();return;}
-    if(batch)return;
+    // An IME confirmation Enter is not a command submission.
+    if(e.isComposing||e.keyCode===229)return;
+    const ctrlC=(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c';
+    if(batch){
+      if(e.key==='Escape'||(ctrlC&&window.getSelection()?.isCollapsed)){e.preventDefault();stopBatch();}
+      else if(e.key==='Enter')e.preventDefault();
+      return;
+    }
+    if(e.key==='Enter'){
+      e.preventDefault();
+      if(e.shiftKey){replaceSelection('\n');}else void executeBatch();
+      return;
+    }
+    if(e.key==='Escape'){e.preventDefault();writeInput('');return;}
     if(e.key==='Tab'&&!e.shiftKey){
-      const at=input.selectionStart;if(input.selectionEnd!==at||input.value.slice(at).split('\n')[0].trim())return;
-      const start=input.value.lastIndexOf('\n',at-1)+1,line=input.value.slice(start,at),matches=core.complete(line);
+      const pos=selection(),raw=readInput();
+      if(!pos||pos.start!==pos.end||raw.slice(pos.start).split('\n')[0].trim())return;
+      const at=pos.start,start=raw.lastIndexOf('\n',at-1)+1,line=raw.slice(start,at),matches=core.complete(line);
       if(!matches.length)return;
       e.preventDefault();
-      if(matches.length===1){const from=at-(line.match(/\S*$/)?.[0].length||0);input.setRangeText(matches[0]+' ',from,at,'end');}
+      if(matches.length===1){const from=at-(line.match(/\S*$/)?.[0].length||0),insert=matches[0]+' ';writeInput(raw.slice(0,from)+insert+raw.slice(at),from+insert.length);}
       else append(matches.join('  '));
+      return;
     }
-    if(e.altKey&&['ArrowUp','ArrowDown'].includes(e.key)){
+    if(['ArrowUp','ArrowDown'].includes(e.key)){
+      const raw=readInput();
+      if(raw.includes('\n')&&!e.altKey)return;
       e.preventDefault();if(!history.length)return;
-      if(historyIndex===history.length)draft=input.value;
+      if(historyIndex===history.length)draft=raw;
       historyIndex=clamp(historyIndex+(e.key==='ArrowUp'?-1:1),0,history.length);
-      input.value=historyIndex===history.length?draft:history[historyIndex];input.setSelectionRange(input.value.length,input.value.length);
+      writeInput(historyIndex===history.length?draft:history[historyIndex]);
     }
+  }
+  function beforeInput(e){
+    if(batch){e.preventDefault();return;}
+    // Mobile virtual keyboards may only emit beforeinput, not keydown.
+    if(!e.isComposing&&['insertParagraph','insertLineBreak'].includes(e.inputType)){
+      e.preventDefault();void executeBatch();
+    }
+  }
+  function paste(e){
+    e.preventDefault();if(batch)return;
+    const plain=e.clipboardData?.getData('text/plain')||'';
+    replaceSelection(plain.replace(/\r\n?/g,'\n'));
+  }
+  function clickedTerminal(e){
+    if(input.contains(e.target)||!window.getSelection()?.isCollapsed)return;
+    focusInput();writeInput(readInput());
+  }
+  function scrolledInput(){
+    terminal.scrollTop=terminal.scrollHeight;
   }
   function down(e){if(e.button!==0&&e.pointerType==='mouse')return;drag=e.pointerId;divider.setPointerCapture(e.pointerId);e.preventDefault();}
   function move(e){if(drag!==e.pointerId)return;const rect=root.getBoundingClientRect();if(rect.height>0)applySplit((e.clientY-rect.top)/rect.height*100);}
@@ -119,8 +206,8 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;e.preventDefault();
     applySplit(e.key==='Home'?20:e.key==='End'?80:split+(e.key==='ArrowUp'?-2:2),true);
   }
-  run.addEventListener('click',executeBatch);stop.addEventListener('click',stopBatch);input.addEventListener('keydown',inputKey);
+  input.addEventListener('keydown',inputKey);input.addEventListener('beforeinput',beforeInput);input.addEventListener('paste',paste);input.addEventListener('input',scrolledInput);terminal.addEventListener('click',clickedTerminal);
   divider.addEventListener('pointerdown',down);divider.addEventListener('pointermove',move);divider.addEventListener('pointerup',end);divider.addEventListener('pointercancel',end);divider.addEventListener('lostpointercapture',end);divider.addEventListener('keydown',dividerKey);
-  append(t[2]);input.focus();
-  return {...core,executeBatch,dispose(){disposed=true;stopBatch();core.dispose();observer?.disconnect();run.removeEventListener('click',executeBatch);stop.removeEventListener('click',stopBatch);input.removeEventListener('keydown',inputKey);divider.removeEventListener('pointerdown',down);divider.removeEventListener('pointermove',move);divider.removeEventListener('pointerup',end);divider.removeEventListener('pointercancel',end);divider.removeEventListener('lostpointercapture',end);divider.removeEventListener('keydown',dividerKey);}};
+  append(t[2]);focusInput();
+  return {...core,executeBatch,dispose(){disposed=true;stopBatch();core.dispose();observer?.disconnect();input.removeEventListener('keydown',inputKey);input.removeEventListener('beforeinput',beforeInput);input.removeEventListener('paste',paste);input.removeEventListener('input',scrolledInput);terminal.removeEventListener('click',clickedTerminal);divider.removeEventListener('pointerdown',down);divider.removeEventListener('pointermove',move);divider.removeEventListener('pointerup',end);divider.removeEventListener('pointercancel',end);divider.removeEventListener('lostpointercapture',end);divider.removeEventListener('keydown',dividerKey);}};
 }
