@@ -1,9 +1,8 @@
 import { $, esc, icon, UI } from './components.mjs';
 
-const guardMs = 150, holdMs = 520;
-export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
-  let menuId = null, editing = null, press = null, unlockAt = 0, swallowUntil = 0;
-  const cancelPress = () => { press = null; };
+const guardMs = 150;
+export function createAgentCardUI({t,interactions,viewportBounds,getAgent,refresh,rename,makeGeneral}) {
+  let menuId = null, editing = null, unlockAt = 0, swallowUntil = 0;
   const close = () => {
     if (!menuId && !editing) return;
     menuId = null; editing = null; refresh();
@@ -30,14 +29,18 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
     const host=$('#agentCardPopup'), menu=host.querySelector('.agent-card-menu');
     if(!row||!menu||row.closest('[inert]')||!row.getClientRects().length){close();return}
     const r=row.getBoundingClientRect(),clip=row.closest('.pending,.tree')?.getBoundingClientRect();
-    const viewport=document.documentElement;
-    const w=viewport.clientWidth,h=viewport.clientHeight;
-    if(r.bottom<=Math.max(0,clip?.top??0)||r.top>=Math.min(h,clip?.bottom??h)||r.right<=0||r.left>=w){close();return}
-    const gap=5, edge=6;
-    host.style.left=Math.max(edge,Math.min(r.left,w-menu.offsetWidth-edge))+'px';
-    const below=h-r.bottom-gap-edge,above=r.top-gap-edge;
-    const y=below>=menu.offsetHeight||below>=above?r.bottom+gap:r.top-menu.offsetHeight-gap;
-    host.style.top=Math.max(edge,Math.min(y,h-menu.offsetHeight-edge))+'px';
+    const {left, top, width, height} = viewportBounds();
+    const right = left + width, bottom = top + height;
+    if (r.bottom <= Math.max(top,clip?.top??top) || r.top >= Math.min(bottom,clip?.bottom??bottom) ||
+        r.right <= left || r.left >= right) {
+      close();
+      return;
+    }
+    const gap = 5, edge = 6;
+    host.style.left = Math.max(left + edge, Math.min(r.left, right - menu.offsetWidth - edge)) + 'px';
+    const below = bottom - r.bottom - gap - edge, above = r.top - top - gap - edge;
+    const y = below >= menu.offsetHeight || below >= above ? r.bottom + gap : r.top - menu.offsetHeight - gap;
+    host.style.top = Math.max(top + edge, Math.min(y, bottom - menu.offsetHeight - edge)) + 'px';
   }
   function beforeRender() {
     if(editing&&!getAgent(editing.id)?.workMode)editing=null;
@@ -53,10 +56,12 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
     if(host.innerHTML!==html)host.innerHTML=html;
     host.hidden=false;host.inert=false;placePopup();
   }
+  let positionFrame = 0;
   document.addEventListener('scroll',e=>{
-    if(!e.target.closest?.('#agentCardPopup'))placePopup();
+    if (!e.target.closest?.('#agentCardPopup') && menuId && !positionFrame) {
+      positionFrame = requestAnimationFrame(() => { positionFrame = 0; placePopup(); });
+    }
   },true);
-  window.addEventListener('resize',placePopup);
   function action(key) {
     if (!menuId || performance.now() < unlockAt) return;
     const id=menuId, a=getAgent(id);
@@ -75,32 +80,26 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
   }
   document.addEventListener('pointerdown',e=>{
     swallowUntil=0;
-    if(e.target.closest('[data-card-menu]')&&performance.now()<unlockAt){swallowUntil=performance.now()+800;e.preventDefault();return}
-    if(press && !e.isPrimary){cancelPress();return}
-    cancelPress();
-    const row=e.target.closest('[data-agent]');
-    if (!row?.dataset.agent || e.button!==0 || !e.isPrimary || !getAgent(row.dataset.agent)?.workMode) return;
-    press={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),row,type:e.pointerType};
+    if(e.target.closest('[data-card-menu]')&&performance.now()<unlockAt){
+      swallowUntil=performance.now()+800;
+      e.preventDefault();
+    }
   },true);
-  document.addEventListener('pointermove',e=>{
-    if(press?.id===e.pointerId&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>9)cancelPress();
-  },true);
-  document.addEventListener('pointerup',e=>{
-    if(press?.id!==e.pointerId)return;
-    const state=press;cancelPress();
-    if(performance.now()-state.at<holdMs||!state.row.isConnected||!state.row.contains(e.target))return;
-    e.preventDefault();swallowUntil=performance.now()+800;
-    open(state.row.dataset.agent);
-  },true);
-  document.addEventListener('pointercancel',cancelPress,true);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelPress()});
-  window.addEventListener('blur',cancelPress);
+  const press = interactions.trackPress('[data-agent]', {
+    start: row => getAgent(row.dataset.agent)?.workMode,
+    release(state, e) {
+      if (performance.now() - state.at < interactions.holdMs) return;
+      e.preventDefault();
+      swallowUntil = performance.now() + 800;
+      open(state.node.dataset.agent);
+    }
+  });
   document.addEventListener('contextmenu',e=>{
     const row=e.target.closest('[data-agent]');
     if(!row?.dataset.agent)return;
     e.preventDefault();
-    if(press?.type==='touch'||e.pointerType==='touch')return;
-    if(e.button===2||e.pointerType==='mouse'){cancelPress();swallowUntil=performance.now()+800;open(row.dataset.agent)}
+    if(press.type()==='touch'||e.pointerType==='touch')return;
+    if(e.button===2||e.pointerType==='mouse'){press.cancel();swallowUntil=performance.now()+800;open(row.dataset.agent)}
   });
   document.addEventListener('click',e=>{
     if(e.detail!==0&&performance.now()<swallowUntil){
@@ -115,7 +114,7 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
       // Let the original click finish (navigation, toolbar or another card)
       // before replacing its DOM. Never cancel a newly opened edit session.
       const session=editing;
-      setTimeout(()=>{if(editing===session)close()},0);
+      interactions.cancelRenameAfterClick(session, () => editing, close);
     }
   });
   document.addEventListener('input',e=>{
@@ -125,15 +124,15 @@ export function createAgentCardUI({t,getAgent,refresh,rename,makeGeneral}) {
     const id=e.target.dataset.agentRename;
     if(!id||editing?.id!==id)return;
     e.preventDefault();
-    const name=e.target.elements.name.value.trim();
+    const name=interactions.normalizeRename(e.target.elements.name.value);
     if(!name)return;
-    editing=null;rename(id,Array.from(name).slice(0,120).join(''));
+    editing=null;rename(id,name);
   });
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&(menuId||editing)){e.preventDefault();e.stopImmediatePropagation();close();return}
     const row=e.target.closest('[data-agent]');
     if(!row?.dataset.agent)return;
-    if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();cancelPress();open(row.dataset.agent)}
+    if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();press.cancel();open(row.dataset.agent)}
   },true);
-  return { markup, action, visible, beforeRender, afterRender, close };
+  return { markup, action, visible, beforeRender, afterRender, close, reposition:placePopup };
 }

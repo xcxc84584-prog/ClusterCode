@@ -13,7 +13,7 @@ export function balancedRows(items, max=5) {
   });
 }
 export function messageText(message,t,L) {
-  return message.text ?? (message.label ? t(message.label) : L(25)+' · '+L(message.stopped?22:21));
+  return message.text ?? '';
 }
 const attachmentNames=m=>m.files?.map(f=>f.name)||[];
 const exportText=(m,t,L)=>[messageText(m,t,L),...attachmentNames(m).map(name=>'＋ '+name)].filter(Boolean).join('\n');
@@ -33,9 +33,8 @@ export function downloadLocal(blob,name) {
   const url=URL.createObjectURL(blob), a=document.createElement('a');
   a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-export function createMessageUI({t,L,getMessage,changed,beginSelection,isSelecting,pick,toast}) {
-  let press=null, releaseUntil=0;
-  const cancel=()=>{press=null};
+export function createMessageUI({t,L,interactions,getMessage,changed,beginSelection,isSelecting,pick,toast}) {
+  let releaseUntil=0;
   const item=(glyph,label,action,disabled=false,pressed=null)=>'<button type="button" data-message-action="'+action+'" title="'+esc(label)+'"'+
     (disabled?' disabled':'')+(pressed!==null?' aria-pressed="'+pressed+'"':'')+'>'+icon(glyph)+'<span>'+esc(label)+'</span></button>';
   let target=null;
@@ -53,29 +52,23 @@ export function createMessageUI({t,L,getMessage,changed,beginSelection,isSelecti
       item('bookmark',t('favorite'),'favorite',false,!!m.favorite),item('copy',t('copyMessage'),'copy')];
     UI.modal('<div class="message-ops">'+UI.title(esc(t('messageActions')))+'<div class="message-op-rows">'+balancedRows(options).map(row=>'<div class="message-op-row" style="--op-count:'+row.length+'">'+row.join('')+'</div>').join('')+'</div></div>');
   }
-  document.addEventListener('pointerdown',e=>{
-    releaseUntil=0;
-    if(press&&!e.isPrimary){cancel();return}cancel();
-    const node=e.target.closest('[data-message-id]');if(!node||isSelecting()||!e.isPrimary||e.button!==0)return;
-    press={id:e.pointerId,node,x:e.clientX,y:e.clientY,at:performance.now(),type:e.pointerType};
-  },true);
-  document.addEventListener('pointermove',e=>{if(press?.id===e.pointerId&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>9)cancel()},true);
-  document.addEventListener('pointerup',e=>{
-    if(press?.id!==e.pointerId)return;const state=press;cancel();
-    if(!state.node.isConnected||!state.node.contains(e.target)||(state.type!=='mouse'&&performance.now()-state.at<520))return;
-    e.preventDefault();releaseUntil=performance.now()+800;
-    setTimeout(()=>{if(state.node.isConnected)open(state.node.dataset.messageId)},0);
-  },true);
+  const press = interactions.trackPress('[data-message-id]', {
+    onDown() { releaseUntil = 0; },
+    start: () => !isSelecting(),
+    release(state,e) {
+      if (state.type !== 'mouse' && performance.now() - state.at < interactions.holdMs) return;
+      e.preventDefault();
+      releaseUntil = performance.now() + 800;
+      setTimeout(() => { if (state.node.isConnected) open(state.node.dataset.messageId); }, 0);
+    }
+  });
   document.addEventListener('click',e=>{
     if(releaseUntil>performance.now()&&(e.detail!==0||e.pointerType==='touch')){releaseUntil=0;e.preventDefault();e.stopImmediatePropagation()}
   },true);
-  document.addEventListener('pointercancel',cancel,true);
-  window.addEventListener('blur',cancel);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancel()});
   document.addEventListener('contextmenu',e=>{
     const node=e.target.closest('[data-message-id]');if(!node)return;e.preventDefault();
-    if(press?.type==='touch'||e.pointerType==='touch')return;
-    if(e.button===2||e.pointerType==='mouse'){cancel();open(node.dataset.messageId)}
+    if(press.type()==='touch'||e.pointerType==='touch')return;
+    if(e.button===2||e.pointerType==='mouse'){press.cancel();open(node.dataset.messageId)}
   });
   document.addEventListener('keydown',e=>{
     const node=e.target.closest('[data-message-id]');if(!node?.dataset.messageId)return;
@@ -99,15 +92,23 @@ export function createMessageUI({t,L,getMessage,changed,beginSelection,isSelecti
 
 // Same native-file semantics as Chat: one file retains its original type;
 // multiple files (including text-only messages) form one collision-safe ZIP.
-export async function downloadMessages(messages,t,L) {
+export async function downloadMessages(messages,t,L,{signal} = {}) {
   const files=[];
+  let size = 22;
   for(const m of messages){
+    signal?.throwIfAborted();
+    const start = files.length;
     const native=(m.files||[]).filter(f=>f.file);
     if(native.length)for(const f of native)files.push({name:f.name,blob:f.file});
     else if(messageText(m,t,L))files.push({name:'message-'+m.id+'.md',blob:new Blob([messageText(m,t,L)],{type:'text/markdown;charset=utf-8'})});
+    for (let i = start; i < files.length; i++) size += files[i].blob.size + 76;
+    // A single file downloads directly even if it exceeds the archive limit.
+    if (files.length > 10_000 || (files.length > 1 && size > 100 * 1024 * 1024)) {
+      throw new RangeError('CHAT_HISTORY_ZIP_TOO_LARGE');
+    }
   }
   if(!files.length)return;
   if(files.length===1){downloadLocal(files[0].blob,files[0].name);return;}
-  const zip=await buildNativeFilesZip(files.map(f=>({...f,size:f.blob.size})), f=>f.blob.stream());
+  const zip=await buildNativeFilesZip(files.map(f=>({...f,size:f.blob.size})), f=>f.blob.stream(), {signal});
   downloadLocal(zip,'Cluster-Code-Files.zip');
 }

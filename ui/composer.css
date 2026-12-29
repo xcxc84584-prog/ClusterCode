@@ -22,7 +22,7 @@
 }
 .composer textarea {
   display:block; width:100%; min-width:0; min-height:var(--composer-control);
-  max-height:min(28dvh,180px); height:var(--composer-control);
+  max-height:min(calc(var(--visible-height,100dvh) * .28),180px); height:var(--composer-control);
   border:0; outline:none; resize:none; background:transparent;
   line-height:20px; font-size:16px; padding:calc((var(--composer-control) - 20px) / 2) 8px;
   overflow-y:auto; scrollbar-width:thin; margin:0;

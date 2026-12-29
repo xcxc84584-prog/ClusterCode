@@ -20,8 +20,8 @@
 .message-op-row .icon,.message-op-row svg { width:21px; height:21px; }
 .message-op-row button[aria-pressed=true] { background:var(--pressed); color:var(--text); }
 #messageEditText { min-height:110px; width:100%; resize:vertical; background:var(--bg); border:1px solid var(--line); border-radius:9px; padding:8px; user-select:text; }
-.chat-library { display:grid; gap:8px; }
-.chat-library.images { grid-template-columns:repeat(auto-fill,minmax(min(100%,100px),1fr)); }
+.gallery-row { display:grid; grid-template-columns:repeat(var(--gallery-columns,1),minmax(0,1fr)); gap:8px; padding-block-end:8px; }
+.chat-library img:not([src]) { visibility:hidden; }
 .chat-library button { display:flex; align-items:center; gap:6px; min-width:0; min-height:44px; padding:6px; border:1px solid var(--line); border-radius:8px; background:var(--raised); }
 .chat-library button span:not(.icon) { min-width:0; flex:1; }
 .chat-library.images button { flex-direction:column; }

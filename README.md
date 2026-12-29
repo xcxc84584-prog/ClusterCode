@@ -6,8 +6,8 @@
 正式入口：[Cluster Code](https://xcxc84584-prog.github.io/ClusterCode/)。
 原始開發歷史保留在 [Cluster-New-o2](https://github.com/xcxc84584-prog/Cluster-New-o2)。
 
-- app 管理畫面狀態，layout 與 components 封裝版面和控制項，locale、theme、starlight、bindings 分別管理語言、著色盤、星空及綁定示例。composer 封裝緊湊輸入區，motion.css 封裝控制項動效。
-- 聊天、Agent 工作狀態與綁定只供展示，重載後重設。附件保留於當前頁面記憶體，能在聊天室圖片／文件庫內瀏覽名稱、圖片及下載；不會上傳。訊息編輯、刪除、收藏與工作模式僅影響本頁會話。請勿輸入真實憑證。介面偏好可留在瀏覽器。
+- app 管理畫面狀態，layout 與 components 封裝版面和控制項，locale、theme、starlight、bindings 分別管理語言、著色盤、星空及本地綁定配置。composer 封裝緊湊輸入區，motion.css 封裝控制項動效。
+- 首次開啟時 Agent、聊天歷史及綁定皆為空。使用者可提交本地訊息及新增綁定名稱與類型，重載後重設。附件保留於當前頁面記憶體，能在聊天室圖片／文件庫內瀏覽名稱、圖片及下載；不會上傳。訊息編輯、刪除、收藏與工作模式僅影響本頁會話。綁定表單只接收配置名稱與類型。介面偏好可留在瀏覽器。
 - 沒有登入、資料庫、模型、工具執行或上傳服務。文件和擴充工作區保留空白。
 
 使用 Node.js 22 執行 `node --test test.mjs` 檢查依賴與模擬 DOM 互動。
@@ -22,3 +22,7 @@
 以上作為設計參考，沒有安裝或引入其程式套件。
 `node --test test.mjs` 檢查色階對比、Canvas 生命週期、控制狀態和 UI 依賴。
 如已安裝 Playwright 與 Chromium，可執行 `python3 browser_test.py` 驗證 1280、390、320 px 工作區、工具列占位、收合及星空。
+
+正式入口由 ui/main.mjs 掛載空白工作區。Node 與瀏覽器測試可由 tests/fixture.mjs 注入 Agent、訊息和執行狀態。建置與本地預覽僅提供正式資產。
+
+結構化日誌的介接方式見 [LOGGING.md](LOGGING.md)。PRD V1.1 的實作與驗收進度見 [UI_REFINEMENT.md](UI_REFINEMENT.md)。

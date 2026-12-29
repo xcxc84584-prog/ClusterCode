@@ -3,9 +3,14 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {locales,translations} from './ui/locale.mjs';
 import {balancedRows} from './ui/message-ui.mjs';
-import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting} from './ui/work-mode.mjs';
+import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting,projectWork,flattenWork} from './ui/work-mode.mjs';
+import { mountFixture } from './tests/fixture.mjs';
 import { defaultAgentName } from './ui/agent-name.mjs';
 import { palette, normalizeAppearance, contrast, makeStars, particleCount, createStarField } from './ui/starlight.mjs';
+
+import { createAgentIndex } from './ui/agent-index.mjs';
+import { createLogger } from './ui/logger.mjs';
+import { nativeFileNames, buildNativeFilesZip } from './ui/native-zip.mjs';
 
 test('self-contained UI with no network transport',()=>{
   const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
@@ -74,19 +79,20 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   globalThis.window=get('win');
   globalThis.matchMedia=()=>({matches:false});
   globalThis.cancelAnimationFrame=()=>{};
+  globalThis.requestAnimationFrame=callback=>{callback();return 0};
   const click=dataset=>events.click.forEach(fn=>fn({target:{closest:selector=>
     selector==='button'||dataset.act?{dataset}:null}}));
-  await import('./ui/app.mjs');
-  assert.match(get('#workspace').innerHTML,/Main Agent/);
-  assert.match(get('#workspace').innerHTML,/ai-message-head[\s\S]*ID main/);
-  assert.doesNotMatch(get('#sideBody').innerHTML,/data-config/);
-  assert.match(get('#workspace').innerHTML,/ai-message-head[\s\S]*M11 2/);assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
+  mountFixture((await import('./ui/app.mjs')).mountApp);
+  assert.match(get('#messageList').innerHTML,/Main Agent/);
+  assert.match(get('#messageList').innerHTML,/ai-message-head[\s\S]*ID main/);
+  assert.doesNotMatch(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/data-config/);
+  assert.match(get('#messageList').innerHTML,/ai-message-head[\s\S]*M11 2/);assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
   assert.equal(get('[data-act=submit]').disabled,true);
   get('#toolbarToggle').onclick();assert.ok(get('#toolbarClip').inert&&get('#sidebar').inert);
   get('#toolbarToggle').onclick();assert.ok(!get('#sidebar').inert);
   click({work:'editor'});assert.equal(get('#workspace').innerHTML,'');
   click({work:'module'});assert.equal(get('#workspace').innerHTML,'');
-  click({agent:'a12'});assert.match(get('#workspace').innerHTML,/Sub Agent 01.2/);
+  click({agent:'a12'});assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/node active.*Sub Agent 01.2/);
   click({act:'tools'});assert.equal(get('#tools').inert,false);assert.doesNotMatch(get('#tools').innerHTML,/data-act="reference"/);
   const previous=get('#tools').innerHTML;get('#draft').value='typing';get('#draft').oninput();
   assert.equal(get('#tools').innerHTML,previous);
@@ -96,16 +102,16 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'tools'});assert.ok(get('#tools').inert);
   click({act:'fresh'});
   assert.match(get('#tools').innerHTML,/一般模式/);
-  assert.doesNotMatch(get('#sideBody').innerHTML,/data-agent="room1"/);
-  click({act:'workMode'});assert.match(get('#sideBody').innerHTML,/data-agent="room1"/);
+  assert.doesNotMatch(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/data-agent="room1"/);
+  click({act:'workMode'});assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/data-agent="room1"/);
   get('#draft').value='test <hello>';click({act:'submit'});
-  assert.match(get('#sideBody').innerHTML,/test &lt;hello&gt;/);
+  assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/test &lt;hello&gt;/);
   assert.ok(get('[data-act=submit]').classList.contains('stopping'));
-  click({act:'submit'});assert.match(get('#workspace').innerHTML,/ID room1/);click({act:'past'});assert.match(get('#results').innerHTML,/test &lt;hello&gt;/);
+  click({act:'submit'});assert.match(get('#messageList').innerHTML,/ID room1/);click({act:'past'});assert.match(get('#historyRows').innerHTML,/test &lt;hello&gt;/);
   // A running demo room can be removed through the history selection flow.
   click({act:'fresh'});get('#draft').value='pending history';click({act:'submit'});
   click({act:'past'});
-  const roomIds=[...get('#results').innerHTML.matchAll(/data-history-room="(room\d+)"/g)].map(m=>m[1]);
+  const roomIds=[...get('#historyRows').innerHTML.matchAll(/data-history-room="(room\d+)"/g)].map(m=>m[1]);
   assert.equal(roomIds.length,2);
   assert.equal(new Set(roomIds).size,2);
   click({act:'historyBegin'}); // no target: this is a no-op
@@ -114,36 +120,36 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   events.keydown.forEach(fn=>fn({key:'Delete',target:{closest:()=>row},preventDefault(){}}));
   assert.match(get('#settingsDialog').innerHTML,/historyBegin/);
   click({act:'historyBegin'});
-  assert.match(get('#results').innerHTML,/historySelect:/);
+  assert.match(get('#historyRows').innerHTML,/historySelect:/);
   click({act:'historyConfirm'});
   assert.match(get('#settingsDialog').innerHTML,/historyDelete/);
-  click({act:'historyBack'});assert.match(get('#results').innerHTML,/pending history/);
+  click({act:'historyBack'});assert.match(get('#historyRows').innerHTML,/pending history/);
   click({act:'historyConfirm'});click({act:'historyDelete'});
-  assert.doesNotMatch(get('#results').innerHTML,/pending history/);
-  assert.doesNotMatch(get('#sideBody').innerHTML,/pending history/);
-  assert.match(get('#results').innerHTML,/Main Agent/);
+  assert.doesNotMatch(get('#historyRows').innerHTML,/pending history/);
+  assert.doesNotMatch(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/pending history/);
+  assert.match(get('#historyRows').innerHTML,/Main Agent/);
   // Fixture Agent identity remains available after deleting its demo chat.
   const mainRow={dataset:{historyRoom:'main'}};
   events.keydown.forEach(fn=>fn({key:'Delete',target:{closest:()=>mainRow},preventDefault(){}}));
   click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});
-  assert.doesNotMatch(get('#results').innerHTML,/Main Agent/);
-  assert.match(get('#sideBody').innerHTML,/Main Agent/);
+  assert.doesNotMatch(get('#historyRows').innerHTML,/Main Agent/);
+  assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/Main Agent/);
   assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
   assert.doesNotMatch(get('#workspace').innerHTML,/檢查資料庫模組/);
   // A manually renamed fresh agent is visible in history and not overwritten on first send.
   click({act:'fresh'});assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);get('#draft').value='new room';click({act:'submit'});click({act:'submit'});
-  const freshId=get('#workspace').innerHTML.match(/data-agent-name="([^"]+)"/)[1];
+  const freshId=get('#messageList').innerHTML.match(/data-agent-name="([^"]+)"/)[1];
   const renameButton={dataset:{agentName:freshId}};
   events.keydown.forEach(fn=>fn({key:'Enter',target:{closest:sel=>sel==='[data-agent-name]'?renameButton:null},preventDefault(){}}));
   assert.match(get('#settingsDialog').innerHTML,/agentRenameForm/);
   get('#agentRenameInput').value='Custom <Agent>';
   get('#agentRenameForm').onsubmit({preventDefault(){}});
-  assert.match(get('#workspace').innerHTML,/Custom &lt;Agent&gt;/);
+  assert.match(get('#messageList').innerHTML,/Custom &lt;Agent&gt;/);
   get('#draft').value='first message';
   click({act:'submit'});
-  assert.match(get('#workspace').innerHTML,/Custom &lt;Agent&gt;/);
+  assert.match(get('#messageList').innerHTML,/Custom &lt;Agent&gt;/);
   click({act:'submit'}); // stop the demo timer before ending the mock-DOM test
-  click({act:'past'});assert.match(get('#results').innerHTML,/Custom &lt;Agent&gt;/);
+  click({act:'past'});assert.match(get('#historyRows').innerHTML,/Custom &lt;Agent&gt;/);
   click({act:'close'});
   click({act:'tools'});click({act:'chatMenu'});assert.match(get('#tools').innerHTML,/圖片庫/);assert.match(get('#tools').innerHTML,/收藏庫/);
   click({act:'chatView:favorites'});assert.ok(get('.composer').hidden);assert.equal(get('#librarySearch').hidden,false);
@@ -152,7 +158,7 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'chatView:documents'});assert.equal(get('#librarySearch').value,'');
   click({act:'chatView:favorites'});assert.equal(get('#librarySearch').value,'no match');
   click({act:'chatBack'});assert.ok(!get('.composer').hidden);assert.equal(get('#librarySearch').hidden,true);
-  click({binding:''});assert.match(get('#settingsDialog').innerHTML,/readonly/);
+  click({binding:''});assert.doesNotMatch(get('#settingsDialog').innerHTML,/bindValue|example\.invalid/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);
   await new Promise(resolve=>setTimeout(resolve,1850));
@@ -228,4 +234,79 @@ test('batch native ZIP preserves exact bytes and collision-safe filenames',async
   offset=start+size;
  }
  assert.equal(dv.getUint32(offset,true),0x02014b50);
+});
+
+test('Agent index preserves order through skipped parents, deep branches and batch deletion', () => {
+  const seed = Array.from({length:10_000}, (_, i) => ({
+    id:'n'+i, parent:i ? 'n'+(i-1) : null, status:i % 10 ? 'idle' : 'running', workMode:true
+  }));
+  seed.push({id:'orphan', parent:'absent', status:'running', workMode:true},
+            {id:'cycleA', parent:'cycleB', status:'running', workMode:true},
+            {id:'cycleB', parent:'cycleA', status:'running', workMode:true},
+            {id:'n0', parent:null, status:'idle', workMode:false});
+  const index = createAgentIndex(seed);
+  const work = projectWork(index);
+  assert.equal(work.waiting.length,9000);
+  assert.equal(work.working.length,1003);
+  const rows = flattenWork(work.branches, new Set(work.working.map(a => a.id)));
+  assert.equal(rows[999].depth,999);
+  assert.equal(rows[1000].agent.id,'orphan');
+  index.remove(new Set(['n1', 'n2', 'n3']));
+  assert.equal(index.get('n4').parent,'n0');
+  setWorkMode(index.get('n0'),false,index);
+  assert.equal(index.get('n9999').workMode,false);
+});
+
+test('logger bounds records and filters private fields before handing batches to a sink', async () => {
+  const log = createLogger({capacity:4,batchSize:2});
+  log.emit('ui.init');
+  assert.equal(log.stats().queued,0);
+  const batches = [];
+  const detach = log.setSink({write:() => assert.fail('stale sink')});
+  log.setSink({write:batch => batches.push(batch)});
+  detach();
+  for (let i = 0; i < 1000; i++) log.emit('binding.created', {
+    bindingType:'secret-token', name:'private name', token:'secret-token', url:'https://private.invalid'
+  });
+  log.emit('ui.runtime.error', {source:'error', error:'private stack'});
+  assert.equal(log.stats().queued,4);
+  assert.equal((await log.flush()).delivered,4);
+  assert.equal(log.stats().dropped,998);
+  assert.deepEqual(batches.map(batch=>batch.length), [2,2]);
+  const output = batches.flat();
+  assert.equal(output.at(-1).event,'ui.runtime.error');
+  assert.deepEqual(output.at(-1).data,{source:'error'});
+  assert.ok(output.every(record => record.schemaVersion === 1 && Object.isFrozen(record)));
+  assert.doesNotMatch(JSON.stringify(output),/secret-token|private\.invalid|private name|private stack/);
+  log.dispose();
+});
+
+test('logger isolates throwing and stalled sinks and accepts a replacement', async () => {
+  const log = createLogger({timeoutMs:10});
+  log.setSink({write() { throw new Error('private stack'); }});
+  log.emit('ui.init');
+  assert.equal((await log.flush()).sinkErrors,1);
+  const stalled = {write:() => new Promise(()=>{})};
+  log.setSink(stalled);
+  log.emit('ui.init');
+  assert.equal((await log.flush()).sinkErrors,1);
+  assert.throws(() => log.setSink(stalled), TypeError);
+  log.setSink({write() {}});
+  log.emit('ui.init');
+  assert.equal((await log.flush()).delivered,1);
+  log.dispose();
+});
+
+test('ZIP rejects excess size before reading and bounds duplicate-name work', async () => {
+  const names = nativeFileNames(Array(10_000).fill('資料.txt'));
+  assert.equal(new Set(names).size,10_000);
+  assert.equal(names.at(-1),'資料 (10000).txt');
+  await assert.rejects(buildNativeFilesZip([{name:'large',size:100*1024*1024}], () => {
+    assert.fail('preflight should reject before reading');
+  }), {code:'CHAT_HISTORY_ZIP_TOO_LARGE'});
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(buildNativeFilesZip([{name:'x',size:0}], () => {
+    assert.fail('cancelled export should not read');
+  }, {signal:controller.signal}), {name:'AbortError'});
 });

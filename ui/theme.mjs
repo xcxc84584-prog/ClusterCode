@@ -4,7 +4,8 @@ export function createAppearance({
   store,
   L,
   t,
-  language
+  language,
+  onChanged
 }) {
   const colors = ['#141414', '#f6f6f6', '#d7dcdf', '#d6e6eb', '#dce6d3', '#e9e1f0', '#f7f3e7', '#f0dcde', '#170e20'];
   const defaults = [35, 22, 50, 5, 40],
@@ -113,7 +114,7 @@ export function createAppearance({
       const pv = palette({ ...pref, params, star: true }).values;
       const demo = $('#demo');
       demo.style.cssText = 'background:radial-gradient(ellipse at 78% 17%,' + pv['sky-a'] + ',transparent 70%),' + pv.bg + ';color:' + pv.text + ';box-shadow:inset 0 0 22px ' + pv.glow;
-      demo.innerHTML = '<b>✦　Agent</b><div>' + t('pending') + '　·　' + t('working') + '</div><div style="background:' + pv.panel + ';padding:5px;border-radius:7px">Main Agent　●</div><div class="row" style="margin-top:10px">' + ['bg', 'panel', 'surface-hi', 'raised', 'pressed', 'accent'].map(k => '<i class="grow" style="height:20px;border-radius:4px;background:' + pv[k] + '"></i>').join('') + '</div>';
+      demo.innerHTML = '<b>✦　Agent</b><div>' + t('pending') + '　·　' + t('working') + '</div><div style="background:' + pv.panel + ';padding:5px;border-radius:7px">' + esc(t('agent')) + '　●</div><div class="row" style="margin-top:10px">' + ['bg', 'panel', 'surface-hi', 'raised', 'pressed', 'accent'].map(k => '<i class="grow" style="height:20px;border-radius:4px;background:' + pv[k] + '"></i>').join('') + '</div>';
       sliders.forEach((e, i) => {
         e.previousElementSibling.value = params[i] + (i ? '%' : '°');
       });
@@ -131,23 +132,28 @@ export function createAppearance({
     tune,
     actions: {
       color: i => {
+        if (!colors[i]) return;
         pref.color = colors[i];
         apply();
+        onChanged('palette', String(i));
         appearance();
       },
       style: i => {
         pref.star = !!+i;
         apply();
+        onChanged('style', String(i));
         appearance(true);
       },
       saveStyle: () => {
         pref.params = params;
         apply();
+        onChanged('style', 'custom');
         appearance(true);
       },
       saveColor: () => {
         pref.color = chosen;
         apply();
+        onChanged('palette', 'custom');
         appearance();
       }
     }

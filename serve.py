@@ -2,7 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-import sys
+import argparse
 
 ROOT = Path(__file__).resolve().parent
 ROUTE = "/ClusterCode/"
@@ -34,5 +34,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", nargs="?", type=int, default=8765)
+    parser.add_argument("--bind", default="127.0.0.1")
+    args = parser.parse_args()
+    ThreadingHTTPServer((args.bind, args.port), Handler).serve_forever()
