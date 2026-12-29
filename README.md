@@ -26,11 +26,3 @@
 正式入口由 ui/main.mjs 掛載空白工作區。Node 與瀏覽器測試可由 tests/fixture.mjs 注入 Agent、訊息和執行狀態。建置與本地預覽僅提供正式資產。
 
 結構化日誌的介接方式見 [LOGGING.md](LOGGING.md)。PRD V1.1 的實作與驗收進度見 [UI_REFINEMENT.md](UI_REFINEMENT.md)。
-
-## 管理頁面（基礎 UI）
-
-- `/ClusterCode/log/`：用戶名單、用戶篩選、日誌查詢、等級及時間區間、游標分頁。
-- `/ClusterCode/supplier/`：服務與供應商映射、已註冊供應商、供應商候選切換、檢驗項目／類型／柱狀或折線圖／時間區間、最近一分鐘平均值列表。
-- 既有設定選單提供兩個入口。介面沿用既有六語系與著色盤偏好。
-- 本階段僅建立 UI 與資料來源契約；尚無登入／後端管理 API，正式入口不接入服務、不生成模擬資料且不執行管理變更。見 [ADMIN_UI.md](ADMIN_UI.md)。
-- 在已安裝 Playwright/Chromium 的環境執行 `python admin_browser_test.py`。

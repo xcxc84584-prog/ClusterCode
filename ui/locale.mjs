@@ -1,4 +1,3 @@
-import { adminCopy } from './admin-copy.mjs';
 const keys = ["agent","files","extensions","chat","editor","module","pending","working","settings","language","palette","custom","reset","active","waiting","error","idle","authorize","retry","config","model","send","placeholder","attach","noPending","save","saved","workspace","mount","guide","stateless","stateful","backup","nodes","branch","clean","task","resolve","cancel","external","externalMsg","empty","authorization","connection","local","online","agentConfig","level","close","fileAdded","noModule"];
 const pack = a => Object.fromEntries(keys.map((k, i) => [k, a[i]]));
 const langs = {
@@ -81,7 +80,7 @@ const executionUnavailable = {
 export function translations(locale) {
   const index = Object.keys(langs).indexOf(locale);
   return {
-    t: key => adminCopy(locale, key) || (key === 'attachmentLimit' ? attachmentLimit[locale] || attachmentLimit.en : null) || (key === 'executionUnavailable' ? executionUnavailable[locale] || executionUnavailable.en : null) || (cardWords[locale] || cardWords.en)[cardKeys.indexOf(key)] || (chatToolWords[locale] || chatToolWords.en)[chatToolKeys.indexOf(key)] || (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
+    t: key => (key === 'attachmentLimit' ? attachmentLimit[locale] || attachmentLimit.en : null) || (key === 'executionUnavailable' ? executionUnavailable[locale] || executionUnavailable.en : null) || (cardWords[locale] || cardWords.en)[cardKeys.indexOf(key)] || (chatToolWords[locale] || chatToolWords.en)[chatToolKeys.indexOf(key)] || (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
     label: i => lex[index < 0 ? 1 : index][i],
     binding: i => (bwords[locale] || bwords.en)[i],
     layout: i => (layoutLabels[locale] || layoutLabels.en)[i]

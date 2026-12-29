@@ -8,8 +8,6 @@ ROOT = Path(__file__).resolve().parent
 ROUTE = "/ClusterCode/"
 TYPES = {".html": "text/html", ".css": "text/css", ".mjs": "text/javascript"}
 ASSETS = {"": ROOT / "index.html", "index.html": ROOT / "index.html"}
-for route in ("log", "supplier"):
-    ASSETS[route + "/"] = ASSETS[route + "/index.html"] = ROOT / route / "index.html"
 ASSETS.update({"ui/" + p.name: p for p in (ROOT / "ui").iterdir()
                if p.suffix in (".css", ".mjs") and not p.is_symlink()})
 
@@ -20,12 +18,6 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/ClusterCode", "/cluster-code", "/cluster-code/", "/cluster%20code", "/cluster%20code/"):
             self.send_response(302)
             self.send_header("Location", ROUTE)
-            self.end_headers()
-            return
-        if path in ("/log", "/supplier", "/log/", "/supplier/", ROUTE + "log", ROUTE + "supplier"):
-            route = path.rstrip("/").rsplit("/", 1)[-1]
-            self.send_response(302)
-            self.send_header("Location", ROUTE + route + "/")
             self.end_headers()
             return
         asset = ASSETS.get(path[len(ROUTE):]) if path.startswith(ROUTE) else None
