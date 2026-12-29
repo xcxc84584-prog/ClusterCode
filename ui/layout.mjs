@@ -2,11 +2,13 @@ import { $, UI } from './components.mjs';
 export function createLayout({
   store,
   layoutText,
-  compact
+  compact,
+  onVisibility = () => {}
 }) {
   let toolbarCollapsed = store.get('toolbarCollapsed', false) === true,
     sidebarBeforeCollapse = !compact.matches;
   let sideHidden = compact.matches;
+  let shown;
   function updateSideVisibility() {
     const show = !sideHidden && !toolbarCollapsed;
     document.body.classList.toggle('sidebar-open', show);
@@ -17,6 +19,8 @@ export function createLayout({
     $('#sideToggle').title = layoutText(show ? 3 : 4);
     $('#sideToggle').setAttribute('aria-label', layoutText(show ? 3 : 4));
     $('#backdrop').classList.toggle('show', show && compact.matches);
+    if (shown !== undefined && show !== shown) onVisibility(show);
+    shown = show;
   }
   let sidePrefs = store.get('sideWidthRatios', {});
   if (!sidePrefs || typeof sidePrefs !== 'object') sidePrefs = {};
@@ -92,11 +96,43 @@ export function createLayout({
     const b = sideBounds();
     setSideWidth(e.key === 'Home' ? b.min : e.key === 'End' ? b.max : sideWidth + (e.key === 'ArrowRight' ? 16 : -16), true);
   });
-  window.addEventListener('resize', () => {
-    finishResize(true);
-    fitSidebar();
-    updateSideVisibility();
-  });
+  const visual = window.visualViewport;
+  let resizeFrame = 0, lastWidth = document.documentElement.clientWidth;
+  let geometryChanged = () => {};
+  function viewportBounds() {
+    const root = document.documentElement;
+    if (visual && Math.abs(visual.scale - 1) < .01) {
+      return {left:visual.offsetLeft, top:visual.offsetTop, width:visual.width, height:visual.height};
+    }
+    return {left:0, top:0, width:root.clientWidth, height:root.clientHeight};
+  }
+  function fitViewport() {
+    const root = document.documentElement;
+    const {top, height} = viewportBounds();
+    const shifted = visual && Math.abs(visual.scale - 1) < .01 &&
+      Math.abs(height - root.clientHeight) > 2;
+    root.style.setProperty('--visible-height', shifted ? Math.floor(height) + 'px' : '100dvh');
+    root.style.setProperty('--visible-top', shifted ? Math.floor(top) + 'px' : '0px');
+  }
+  function queueResize() {
+    if (resizeFrame) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      const width = document.documentElement.clientWidth;
+      if (width !== lastWidth) {
+        finishResize(true);
+        lastWidth = width;
+        fitSidebar();
+        updateSideVisibility();
+      }
+      fitViewport();
+      geometryChanged();
+    });
+  }
+  window.addEventListener('resize', queueResize);
+  visual?.addEventListener('resize', queueResize);
+  visual?.addEventListener('scroll', queueResize);
+  fitViewport();
   window.addEventListener('blur', () => finishResize(true));
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) finishResize(true);
@@ -149,6 +185,8 @@ export function createLayout({
   return {
     hide,
     updateSideVisibility,
-    localize: applyToolbar
+    localize: applyToolbar,
+    viewportBounds,
+    onGeometry: listener => { geometryChanged = listener; }
   };
 }

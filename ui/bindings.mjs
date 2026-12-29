@@ -1,7 +1,9 @@
 import { $, esc, icon, UI } from './components.mjs';
 export function createBindings({
   bt,
-  t
+  t,
+  onCreated,
+  onRemoved
 }) {
   let sequence = 0;
   let bindings = [],
@@ -24,7 +26,12 @@ export function createBindings({
       binding();
     });
     dlg.querySelectorAll('[data-remove]').forEach(b => b.onclick = () => {
-      bindings = bindings.filter(x => x.id !== Number(b.dataset.remove));
+      const id = Number(b.dataset.remove);
+      const removed = bindings.find(x => x.id === id);
+      if (removed) {
+        bindings = bindings.filter(x => x.id !== id);
+        onRemoved(removed.type);
+      }
       binding();
     });
     if ($('#bindAdd')) $('#bindAdd').onclick = () => {
@@ -38,6 +45,7 @@ export function createBindings({
         name,
         type: bindType
       });
+      onCreated(bindType);
       bindTab = 1;
       binding();
     };

@@ -77,7 +77,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 /* Sheet height changes continuously; its contents become inert when closed. */
 .sheet { flex-shrink:0; }
 .sheet .tree {
-  height:var(--sheet-height,190px); max-height:48dvh; opacity:1; visibility:visible;
+  height:var(--sheet-height,190px); max-height:calc(var(--visible-height,100dvh) * .48); opacity:1; visibility:visible;
   transition:height var(--motion-normal) var(--motion-ease), padding var(--motion-normal) var(--motion-ease),opacity var(--motion-fast) ease,visibility 0s;
 }
 .sheet:not(.expanded) .tree {

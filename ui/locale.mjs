@@ -61,6 +61,14 @@ const cardWords = {
  es:['Esperando instrucciones','Ningún agente en espera','Quitar del espacio de trabajo','¿Eliminar este agente y su chat? Se conservarán los subagentes.'],
  hi:['निर्देश की प्रतीक्षा','कोई एजेंट प्रतीक्षा में नहीं','कार्यस्थल से हटाएँ','यह एजेंट और चैट हटाएँ? उप-एजेंट सुरक्षित रहेंगे।']
 };
+const attachmentLimit = {
+  'zh-TW': '附件數量或總大小超過上限。',
+  en: 'The attachments exceed the count or size limit.',
+  fr: 'Les pièces jointes dépassent le nombre ou la taille autorisés.',
+  ja: '添付ファイルの数または合計サイズが上限を超えています。',
+  es: 'Los adjuntos superan el límite de cantidad o tamaño.',
+  hi: 'अटैचमेंट की संख्या या कुल आकार सीमा से अधिक है।'
+};
 const executionUnavailable = {
   'zh-TW': '尚未連接執行器。訊息僅保留於本頁。',
   en: 'No executor connected. Messages stay in this page.',
@@ -72,7 +80,7 @@ const executionUnavailable = {
 export function translations(locale) {
   const index = Object.keys(langs).indexOf(locale);
   return {
-    t: key => (key === 'executionUnavailable' ? executionUnavailable[locale] || executionUnavailable.en : null) || (cardWords[locale] || cardWords.en)[cardKeys.indexOf(key)] || (chatToolWords[locale] || chatToolWords.en)[chatToolKeys.indexOf(key)] || (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
+    t: key => (key === 'attachmentLimit' ? attachmentLimit[locale] || attachmentLimit.en : null) || (key === 'executionUnavailable' ? executionUnavailable[locale] || executionUnavailable.en : null) || (cardWords[locale] || cardWords.en)[cardKeys.indexOf(key)] || (chatToolWords[locale] || chatToolWords.en)[chatToolKeys.indexOf(key)] || (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
     label: i => lex[index < 0 ? 1 : index][i],
     binding: i => (bwords[locale] || bwords.en)[i],
     layout: i => (layoutLabels[locale] || layoutLabels.en)[i]

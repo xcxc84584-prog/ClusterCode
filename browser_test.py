@@ -4,7 +4,7 @@ from threading import Thread
 from pathlib import Path
 import os
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from serve import Handler, ROUTE
 
@@ -17,6 +17,189 @@ def load_fixture(page):
         content_type="text/javascript",
         body="import {mountApp} from './app.mjs'; import {mountFixture} from './fixture.mjs'; mountFixture(mountApp);"))
     page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+
+
+def verify_sidebar_load(browser, width, height):
+    context = browser.new_context(viewport={"width":width,"height":height}, reduced_motion="reduce")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.route("**/ui/main.mjs", lambda route: route.fulfill(
+        content_type="text/javascript",
+        body=r"""import {mountApp} from './app.mjs';
+        const agents = Array.from({length:10000}, (_, i) => ({
+            id:'stress'+i, name:'Agent '+i, parent:null,
+            workMode:true, status:i<1000?'running':'waiting'
+        }));
+        const app = mountApp({agents});
+        document.addEventListener('test-state', event => {
+          for (const [id, status] of event.detail) app.applyExecutionState(id, {status});
+        });"""))
+    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    if width < 900:
+        page.locator("#sideToggle").click()
+    page.locator("#sheetHead").click()
+    tree = page.locator("#agentTree")
+    pending = page.locator(".pending")
+    assert tree.locator("[data-agent]").count() < 150
+    assert pending.locator("[data-agent]").count() < 150
+    for scroller, other, last in ((pending, tree, "stress9999"), (tree, pending, "stress999")):
+        previous = other.evaluate("el=>el.scrollTop")
+        scroller.evaluate("el=>el.scrollTop=el.scrollHeight")
+        scroller.locator(f'[data-agent="{last}"]').wait_for()
+        assert scroller.evaluate("el=>el.scrollTop > 0")
+        assert other.evaluate("el=>el.scrollTop") == previous
+    assert page.locator(".messages").evaluate("el=>el.scrollTop") == 0
+    assert page.evaluate("document.scrollingElement.scrollTop") == 0
+    page.locator("#sheetHead").click()
+    assert tree.locator("[data-agent]").count() == 0
+    page.locator("#sheetHead").click()
+    tree.locator('[data-agent="stress999"]').wait_for()
+    assert pending.locator('[data-agent="stress9999"]').is_visible()
+    if width == 1280:
+        result = page.evaluate("""async () => {
+          const samples = [], long = [];
+          const observer = new PerformanceObserver(list => long.push(...list.getEntries()));
+          observer.observe({type:'longtask'});
+          const dispatch = detail => document.dispatchEvent(new CustomEvent('test-state', {detail}));
+          await new Promise(resolve => {
+            let i = 0;
+            const timer = setInterval(() => {
+              const start = performance.now();
+              dispatch([['stress'+i, 'waiting']]);
+              requestAnimationFrame(() => samples.push(performance.now()-start));
+              if (++i === 100) { clearInterval(timer); requestAnimationFrame(resolve); }
+            }, 10);
+          });
+          const start = performance.now();
+          dispatch(Array.from({length:500}, (_, i) => ['stress'+i,'running']));
+          await new Promise(requestAnimationFrame);
+          observer.disconnect();
+          samples.sort((a,b) => a-b);
+          return {p50: samples[49], p95:samples[94], burstMs:performance.now()-start, longTasks:long.length,
+                  counts:Array.from(document.querySelectorAll('#sideBody .count'), el => el.textContent)};
+        }""")
+        assert result.pop("counts") == ["9000", "1000/10000"], result
+        print(f"10,000 Agent state latency (ms) at 100 events/s with a 500-event burst: {result}")
+    assert not errors, errors
+    print(f"{width}x{height}: independent scroll and bounded Agent DOM passed for 10,000 agents")
+    context.close()
+
+
+def verify_chat_history_load(browser):
+    context = browser.new_context(viewport={"width":1280, "height":720}, reduced_motion="reduce")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.route("**/ui/main.mjs", lambda route: route.fulfill(
+        content_type="text/javascript",
+        body=r"""import {mountApp} from './app.mjs';
+        const agents = Array.from({length:10000}, (_, i) => ({
+            id:'room'+(i+1), name:'Conversation '+i, parent:null, status:'idle',
+            manualName:true, order:i
+        }));
+        const items = Array.from({length:100000}, (_, i) => ({
+            role:'user', text:'Message '+i + (i%11===0 ? '\nLong message.'.repeat(24) : '')
+        }));
+        mountApp({agents, messages:new Map([['room1', items]]), initialRoom:'room1'});"""))
+    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    page.locator('#draft').wait_for(timeout=5000)
+    assert not errors, errors
+    entries = page.locator(".message-entry")
+    page.locator('[data-message-id="100000"]').wait_for()
+    assert entries.count() < 100
+    viewport = page.locator(".messages")
+    viewport.evaluate("el=>el.scrollTop=0")
+    page.locator('[data-message-id="1"]').wait_for()
+    assert entries.count() < 100
+    page.locator("#draft").fill("Keep draft on resize")
+    page.set_viewport_size({"width":600,"height":820})
+    assert page.locator("#draft").input_value() == "Keep draft on resize"
+    page.locator('[data-act="past"]').click()
+    rows = page.locator("#results .history-row")
+    assert 0 < rows.count() < 150
+    page.locator("#filter").fill("Conversation 8248")
+    assert rows.count() == 1
+    rows.first.click(button="right")
+    page.locator('[data-act="historyBegin"]').click()
+    page.locator("#filter").fill("")
+    page.locator("#historyAll").click()
+    assert "10000" in page.locator("#historyCount").inner_text()
+    assert rows.count() < 150
+    assert not errors, errors
+    print("1280x720: 100,000 variable-height messages and 10,000 history rows passed DOM and selection checks")
+    context.close()
+
+
+def verify_attachment_load(browser):
+    context = browser.new_context(viewport={"width":1280,"height":720}, reduced_motion="reduce")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.route("**/ui/main.mjs", lambda route: route.fulfill(
+        content_type="text/javascript",
+        body=r"""import {mountApp} from './app.mjs';
+        const active = new Set();
+        const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+        URL.createObjectURL = file => {
+          const url = create(file); active.add(url);
+          document.body.dataset.liveUrls = active.size;
+          return url;
+        };
+        URL.revokeObjectURL = url => {
+          active.delete(url); document.body.dataset.liveUrls = active.size; revoke(url);
+        };
+        const file = new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>'], {type:'image/svg+xml'});
+        const files = Array.from({length:10000}, (_, i) => ({name:'picture-'+i+'.svg', file}));
+        const agents = [{id:'images',name:'Image test',status:'idle'}];
+        mountApp({agents, initialRoom:'images', messages:new Map([['images',files.map(item => ({role:'user',text:'Image',files:[item]}))]])});"""))
+    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    page.locator('[data-act="tools"]').click()
+    page.locator('[data-act="chatMenu"]').click()
+    page.locator('[data-act="chatView:images"]').click()
+    page.locator("#gallery img[src]").first.wait_for(timeout=5000)
+    assert page.locator("#gallery button").count() < 300
+    assert 0 < int(page.locator("body").get_attribute("data-live-urls")) <= 48
+    page.locator("#librarySearch").fill("picture-9876.svg")
+    assert page.locator("#gallery button").count() == 1
+    with page.expect_download() as download:
+        page.locator("#gallery button").click()
+    assert download.value.suggested_filename == "picture-9876.svg"
+    page.locator('[data-act="chatBack"]').click()
+    expect(page.locator("body")).to_have_attribute("data-live-urls", "0")
+    assert not errors, errors
+    print("10,000 image metadata entries: bounded DOM and URLs, stable filename and URL release passed")
+    context.close()
+
+
+def verify_responsive(browser):
+    context = browser.new_context(viewport={"width":1280,"height":720}, reduced_motion="reduce", has_touch=True)
+    page = context.new_page()
+    page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
+    page.locator("#draft").fill("Draft survives rotation and resizing")
+    sizes = [(320,568),(390,844),(844,390),(600,960),(768,1024),(1024,768),(1280,720),(1920,1080),(2560,1440)]
+    for width, height in sizes:
+        page.set_viewport_size({"width":width,"height":height})
+        assert page.locator("#draft").input_value() == "Draft survives rotation and resizing"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for control in ("#settings", "#draft", '[data-act="tools"]', '[data-act="submit"]'):
+            box = page.locator(control).bounding_box()
+            assert box["x"] >= -1 and box["x"] + box["width"] <= width + 1, (width, control, box)
+            assert box["y"] >= -1 and box["y"] + box["height"] <= height + 1, (height, control, box)
+    page.set_viewport_size({"width":320,"height":568})
+    for language in range(6):
+        page.locator("#settings").click()
+        page.locator('[data-act="language"]').click()
+        page.locator(f'[data-act="lang:{language}"]').click()
+        assert page.locator("#draft").input_value() == "Draft survives rotation and resizing"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    screenshot_dir = os.environ.get("CLUSTER_TEST_SCREENSHOTS")
+    if screenshot_dir:
+        page.screenshot(path=str(Path(screenshot_dir)/"cluster-320.png"))
+        page.set_viewport_size({"width":1280,"height":720})
+        page.screenshot(path=str(Path(screenshot_dir)/"cluster-1280.png"))
+    print("Responsive sweep: nine viewport sizes and six languages passed draft and overflow checks")
+    context.close()
 
 
 def verify_production(browser):
@@ -458,9 +641,11 @@ def verify_agent_cards(browser, width, height, dpr):
     page.locator('[data-act="workMode"]').click()
     page.locator('#draft').fill('work lifecycle')
     page.locator('[data-act="submit"]').click()
+    page.clock.run_for(40)
     room=page.locator('#agentTree [data-agent^="room"]')
     assert room.count()==1 and page.locator('.pending [data-agent^="room"]').count()==0
     page.clock.fast_forward(15100)
+    page.clock.run_for(40)
     assert page.locator('#agentTree [data-agent^="room"]').count()==0
     assert page.locator('.pending [data-agent^="room"]').count()==1
     page.locator('[data-act="past"]').click()
@@ -508,6 +693,11 @@ if __name__ == "__main__":
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
             verify_production(browser)
+            verify_responsive(browser)
+            for viewport in [(1280, 720), (390, 844), (844, 390), (320, 568)]:
+                verify_sidebar_load(browser, *viewport)
+            verify_chat_history_load(browser)
+            verify_attachment_load(browser)
             for size in [(1280, 800, 1), (390, 844, 2), (320, 640, 2)]:
                 verify(browser, *size)
                 verify_agent_cards(browser, *size)

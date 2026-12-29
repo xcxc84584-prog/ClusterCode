@@ -5,12 +5,18 @@ import { createAppearance } from './theme.mjs';
 import { createBindings } from './bindings.mjs';
 import { createHistoryUI } from './history.mjs';
 import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
-import {setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting} from './work-mode.mjs';
+import {setWorkMode,enterConversation,leaveConversation,projectWork,flattenWork} from './work-mode.mjs';
 import {createMessageUI,messageMarkup,messageText,downloadLocal,downloadMessages} from './message-ui.mjs';
 import { createAgentCardUI } from './agent-card.mjs';
+import * as interactions from './interactions.mjs';
+import { createLogger } from './logger.mjs';
+import { createVirtualList } from './virtual-list.mjs';
+import { createRoomStore } from './room-store.mjs';
+import { createAgentIndex } from './agent-index.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 export function mountApp({
-  agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null
+  agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger(),
+  attachmentLimits = {count:64, bytes:100 * 1024 * 1024}
 } = {}) {
   const store = {
     get(k, d) {
@@ -37,7 +43,8 @@ export function mountApp({
   const layout = createLayout({
     store,
     compact,
-    layoutText
+    layoutText,
+    onVisibility: opened => logger.emit('ui.sidebar.toggled', {opened})
   });
   const {
     apply,
@@ -49,36 +56,36 @@ export function mountApp({
     store,
     L,
     t,
-    language: () => lang
+    language: () => lang,
+    onChanged: (kind, option) => logger.emit('ui.theme.changed', {kind, option})
   });
   const binding = createBindings({
     bt,
-    t
+    t,
+    onCreated: bindingType => logger.emit('binding.created', {bindingType}),
+    onRemoved: bindingType => logger.emit('binding.removed', {bindingType})
   });
-  const agents = initialAgents.map(a => ({...a}));
+  const agents = createAgentIndex(initialAgents);
   let side = 'agent',
     work = 'chat',
     agentId = initialRoom,
     opened = false,
     expanded = new Set(expandedIds),
     sheetHeight = 190;
-  const drafts = Object.create(null),
-    history = Object.create(null),
-    scrolls = Object.create(null),
-    attachments = Object.create(null),
-    clearedHistory = new Set(),
-    views = Object.create(null), libraryQueries = new Map();
-  let messageSequence=0,toolMenu='main';
+  const rooms = createRoomStore(), clearedHistory = new Set();
+  let messageSequence=0, fileSequence=0, toolMenu='main';
   const nextMessage=()=>String(++messageSequence);
   for (const [id, items] of messages) {
-    history[id] = items.map(m => ({...m, id:nextMessage()}));
+    for (const message of items) {
+      const files = message.files?.map(file => ({...file, id:String(++fileSequence)}));
+      rooms.append(id, {...message, files, id:nextMessage()});
+    }
   }
-  const viewOf=id=>views[id]||'chat';
-  const libraryKey=(id,view)=>JSON.stringify([id,view]);
-  const queryOf=(id,view)=>libraryQueries.get(libraryKey(id,view))||'';
+  const viewOf = id => rooms.read(id)?.view ?? 'chat';
+  const queryOf = (id, view) => rooms.read(id)?.queries.get(view) ?? '';
   const normalizeQuery=s=>String(s??'').normalize('NFKC').trim().toLowerCase();
   const matchesQuery=(candidate,query)=>normalizeQuery(candidate).includes(normalizeQuery(query));
-  let selection=null, selectionBusy=false;
+  let selection=null, selectionBusy=false, selectionAbort;
   const nodeDot = a => '<span class="dot ' + a.status + '" title="' + esc(t(a.status === 'running' ? 'active' : a.status)) + '"></span>';
   let toolbarLanguage, toolbarWork, toolbarView, toolbarAgent;
   function renderToolbar() {
@@ -119,45 +126,92 @@ export function mountApp({
       icon(a.parent?'subagent':'agent')+'<span class="grow ellipsis">'+esc(a.name)+'</span>'+
       (reason?'<span class="reason ellipsis">'+esc(reason)+'</span>':'')+nodeDot(a)+'</button>';
   }
-  function tree(parent = null, depth = 0) {
-    return agents.filter(a => isWorking(a) && visibleParent(a,agents) === parent).map(a => {
-      const children = agents.some(n => isWorking(n) && visibleParent(n,agents) === a.id);
-      return '<div class="branch">' + '<span class="indent"></span>'.repeat(depth) +
-        (children ? '<button class="chev" data-expand="' + esc(a.id) + '" aria-expanded="' + expanded.has(a.id) + '">' +
-        (expanded.has(a.id) ? '⌄' : '›') + '</button>' : '<span class="chev"></span>') + card(a)+'</div>'+
-        (children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
-    }).join('');
+  function treeMarkup({agent, depth, hasChildren, open}) {
+    return '<div class="branch" style="--depth:'+Math.min(depth, 8)+'">' +
+      (hasChildren ? '<button class="chev" data-expand="'+esc(agent.id)+'" aria-label="'+esc(agent.name)+
+        '" aria-expanded="'+open+'">'+(open?'⌄':'›')+'</button>' : '<span class="chev"></span>') +
+      card(agent)+'</div>';
+  }
+  let mountedSide = null, pendingTop = 0, treeTop = 0, workProjection;
+  let pendingList, treeList;
+  function saveSideScroll() {
+    if (mountedSide !== 'agent') return;
+    pendingTop = $('.pending')?.scrollTop ?? pendingTop;
+    if (opened) treeTop = $('#agentTree')?.scrollTop ?? treeTop;
+  }
+  function renderTree() {
+    const viewport = $('#agentTree');
+    const rows = opened ? flattenWork(workProjection.branches, expanded) : [];
+    treeList.set(rows, row => row.agent.id, treeMarkup);
+    if (opened && viewport.scrollTop === 0 && treeTop) {
+      viewport.scrollTop = treeTop;
+      treeList.render();
+    }
   }
   function renderSide() {
-    const prev=$('.tree')?.scrollTop||0, pendingTop=$('.pending')?.scrollTop||0;
-    const focused=document.activeElement;
-    const editingFocus=focused?.closest?.('[data-agent-rename]') ? [focused.selectionStart,focused.selectionEnd] : null;
-    const waiting=agents.filter(isWaiting), running=agents.filter(isWorking);
+    saveSideScroll();
     cardUI.beforeRender();
-    if (side === 'agent') {
-      $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') +
-        '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') +
-        '</button><span class="grow"></span></div><div class="pending"><div class="sectionhead"><span class="grow">' +
-        t('waitingTasks')+'</span><span class="count">'+waiting.length+'</span></div>'+
-        (waiting.length?waiting.map(a=>card(a,t(a.status==='waiting'?'authorization':a.status==='error'?'connection':'idle'))).join(''):
-        '<div class="small" style="padding:6px">'+t('noWaitingTasks')+'</div>')+
-        '</div><section class="sheet'+(opened?' expanded':'')+'" id="sheet" style="--sheet-height:'+sheetHeight+
-        'px"><button class="sheethead" id="sheetHead" aria-controls="agentTree" aria-expanded="'+opened+
-        '"><span class="handle"></span><span class="dot running"></span><span class="grow ellipsis" style="text-align:left">'+
-        t('working')+'</span><span class="count">'+running.length+'/'+(running.length+waiting.length)+
-        '</span><span class="sheet-arrow">⌃</span></button><div class="tree" id="agentTree" '+(opened?'':'inert')+'>'+tree()+'</div></section>';
-      if ($('.tree')) $('.tree').scrollTop=prev;
-      if ($('.pending')) $('.pending').scrollTop=pendingTop;
+    if (side !== 'agent') {
+      if (mountedSide === 'agent') {
+        pendingList.dispose();
+        treeList.dispose();
+        $('#sideBody').innerHTML = '';
+      }
+      mountedSide = side;
+      cardUI.afterRender();
+      return;
+    }
+    workProjection = projectWork(agents);
+    const {waiting, working} = workProjection;
+    const mounting = mountedSide !== 'agent';
+    if (mounting) {
+      $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis" id="agentLabel"></span>' +
+        '<button class="iconbtn" data-binding>'+icon('link')+'</button><span class="grow"></span></div>' +
+        '<div class="pending" tabindex="0" role="region" aria-labelledby="pendingLabel"><div class="sectionhead">' +
+        '<span class="grow" id="pendingLabel"></span><span class="count" id="pendingCount"></span></div><div id="pendingRows"></div></div>' +
+        '<section class="sheet" id="sheet"><button class="sheethead" id="sheetHead" aria-controls="agentTree">' +
+        '<span class="handle"></span><span class="dot idle" id="workingDot"></span><span class="grow ellipsis" id="workingLabel"></span>' +
+        '<span class="count" id="workingCount"></span><span class="sheet-arrow">⌃</span></button>' +
+        '<div class="tree" id="agentTree" tabindex="0" role="region" aria-labelledby="workingLabel"><div id="treeRows"></div></div></section>';
+      mountedSide = side;
+      pendingList = createVirtualList($('#pendingRows'), $('.pending'), 28);
+      treeList = createVirtualList($('#treeRows'), $('#agentTree'), 24);
       bindSheet();
-      if(editingFocus){const input=$('[data-agent-rename] input');input?.focus({preventScroll:true});input?.setSelectionRange?.(...editingFocus)}
-    } else $('#sideBody').innerHTML='';
+    }
+    const focused = document.activeElement;
+    const editing = focused?.closest?.('[data-agent-rename]');
+    const selectionRange = editing ? [focused.selectionStart, focused.selectionEnd] : null;
+    $('#agentLabel').textContent = t('agent');
+    const bindButton = $('[data-binding]');
+    bindButton.title = bt(0);
+    bindButton.setAttribute('aria-label', bt(0));
+    $('#pendingLabel').textContent = t('waitingTasks');
+    $('#pendingCount').textContent = waiting.length;
+    const empty = {id:null};
+    pendingList.set(waiting.length ? waiting : [empty], a => a.id, a => a === empty
+      ? '<div class="small" style="padding:6px">'+esc(t('noWaitingTasks'))+'</div>'
+      : card(a,t(a.status==='waiting'?'authorization':a.status==='error'?'connection':'idle')));
+    if (mounting) {
+      $('.pending').scrollTop = pendingTop;
+      pendingList.render();
+    }
+    $('#workingLabel').textContent = t('working');
+    $('#workingCount').textContent = working.length+'/'+(working.length+waiting.length);
+    $('#workingDot').classList.toggle('running', working.length > 0);
+    $('#workingDot').classList.toggle('idle', working.length === 0);
+    updateSheet?.();
+    if (selectionRange && !focused.isConnected) {
+      const input = $('[data-agent-rename] input');
+      input?.focus({preventScroll:true});
+      input?.setSelectionRange?.(...selectionRange);
+    }
     cardUI.afterRender();
   }
   function remember() {
     if (work === 'chat') {
       let input = $('#draft');
-      if (input) drafts[agentId] = input.value;
-      if ($('.messages')&&viewOf(agentId)==='chat') scrolls[agentId] = $('.messages').scrollTop;
+      if (input) rooms.state(agentId).draft = input.value;
+      if ($('.messages')&&viewOf(agentId)==='chat') rooms.state(agentId).scrollTop = $('.messages').scrollTop;
     }
   }
   function navigate(w, id) {
@@ -167,6 +221,7 @@ export function mountApp({
     if(work==='chat')leaveConversation(current(),agents);
     cardUI.close();
     if (w !== work || id) {toolsOpen = false;toolMenu='main';}
+    if (work !== w) logger.emit('ui.view.changed', {viewType:w});
     work = w;
     if (w === 'chat') {
       if(id)agentId=id;
@@ -182,56 +237,70 @@ export function mountApp({
     renderToolbar();
     renderSide();
     if (work === 'chat') chat();
-    else { releasePreviews();observeInput(null); $('#workspace').innerHTML = ''; sky(); }
+    else {
+      releasePreviews();
+      observeInput(null);
+      messageList?.dispose();
+      destroyLibrary();
+      messageList = null;
+      $('#workspace').innerHTML = '';
+      sky();
+    }
     layout.updateSideVisibility();
   }
+  let updateSheet;
   function bindSheet() {
     const h = $('#sheetHead'), sheet = $('#sheet'), tree = $('#agentTree');
     let gesture = null, suppressClick = false;
-    function apply() {
+    updateSheet = () => {
+      if (gesture?.moved) return;
       sheet.style.setProperty('--sheet-height', sheetHeight + 'px');
       sheet.classList.toggle('expanded', opened);
       tree.inert = !opened;
       h.setAttribute('aria-expanded', String(opened));
-    }
+      renderTree();
+    };
     h.onpointerdown = e => {
-      if (e.button !== 0) return;
+      if (gesture || e.button !== 0 || e.isPrimary === false) return;
       suppressClick = false;
-      gesture = { y:e.clientY, from:opened ? tree.clientHeight : 0, height:sheetHeight, open:opened, moved:false };
+      saveSideScroll();
+      gesture = { id:e.pointerId, y:e.clientY, from:opened ? tree.clientHeight : 0,
+        max:Math.max(0, $('#sideBody').clientHeight * .65 - h.clientHeight), moved:false };
       h.setPointerCapture(e.pointerId);
     };
     h.onpointermove = e => {
-      if (!gesture) return;
+      if (gesture?.id !== e.pointerId || !gesture) return;
       const delta = gesture.y - e.clientY;
       if (!gesture.moved && Math.abs(delta) < 8) return;
       gesture.moved = true;
       sheet.classList.add('dragging', 'expanded');
-      tree.inert = false;
-      const max = Math.max(90, $('#sideBody').clientHeight * .65);
-      sheet.style.setProperty('--sheet-height', Math.max(0, Math.min(max, gesture.from + delta)) + 'px');
+      sheet.style.setProperty('--sheet-height', Math.max(0, Math.min(gesture.max, gesture.from + delta)) + 'px');
     };
     function end(e, cancel = false) {
-      if (!gesture) return;
-      const g = gesture; gesture = null;
-      if (g.moved || cancel) {
-        suppressClick = true;
-        if (cancel) { opened = g.open; sheetHeight = g.height; }
-        else {
-          const height = g.from + g.y - e.clientY;
-          opened = height >= 60;
-          if (opened) sheetHeight = Math.max(90, Math.min($('#sideBody').clientHeight * .65, height));
-        }
-        sheet.classList.remove('dragging');
-        apply();
+      if (!gesture || gesture.id !== e.pointerId) return;
+      const g = gesture;
+      gesture = null;
+      if (!g.moved && !cancel) return;
+      suppressClick = true;
+      if (!cancel) {
+        const height = Math.min(g.max, g.from + g.y - e.clientY);
+        opened = height >= Math.min(60, g.max * .5) && height > 0;
+        if (opened) sheetHeight = height;
+        logger.emit('ui.sheet.resized', {opened, height:Math.round(Math.max(0, height))});
       }
+      sheet.classList.remove('dragging');
+      updateSheet();
+      cardUI.afterRender();
     }
     h.onpointerup = e => end(e);
     h.onpointercancel = e => end(e, true);
     h.onlostpointercapture = e => end(e, true);
     h.onclick = () => {
       if (suppressClick) { suppressClick = false; return; }
+      saveSideScroll();
       opened = !opened;
-      apply();
+      updateSheet();
+      cardUI.afterRender();
     };
   }
   let timer;
@@ -250,7 +319,7 @@ export function mountApp({
       side = d.side;
       renderToolbar();
       renderSide();
-    } else if (d.agent && agents.some(a=>a.id===d.agent)) {cardUI.close();navigate('chat', d.agent);}else if (d.expand) {
+    } else if (d.agent && agents.get(d.agent)) {cardUI.close();navigate('chat', d.agent);}else if (d.expand) {
       expanded.has(d.expand) ? expanded.delete(d.expand) : expanded.add(d.expand);
       renderSide();
     } else if ('binding' in d) binding();
@@ -258,19 +327,21 @@ export function mountApp({
   let enterSend = store.get('enter4', false),
     toolsOpen = false;
 
-  const current = () => agents.find(a => a.id === agentId);
+  const current = () => agents.get(agentId);
   let roomSequence = 0;
   function emptyRoom() {
-    let a = agents.find(a => a.id.startsWith('room') && !history[a.id]?.length && !drafts[a.id] && !attachments[a.id]?.length && !a.manualName && !a.workMode);
+    let a = [...agents.values()].find(a => a.id.startsWith('room') && !rooms.messages(a.id).length && !rooms.read(a.id)?.draft && !rooms.read(a.id)?.attachments.length && !a.manualName && !a.workMode);
     if (!a) {
+      let id;
+      do { id = 'room' + (++roomSequence); } while (agents.get(id));
       a = {
-        id: 'room' + (++roomSequence),
+        id,
         name: defaultAgentName(),
         parent: null,
         status: 'idle',
         workMode:false
       };
-      agents.push(a);
+      agents.addRoot(a);
     }
     return a;
   }
@@ -281,50 +352,62 @@ export function mountApp({
     $('#draft')?.focus();
   }
   function historyRooms(ref) {
-    return agents.filter(a => (!a.parent || history[a.id]?.length || !a.workMode || a.manualName) &&
-      (!ref || a.id !== agentId) && (!a.id.startsWith('room') || history[a.id]?.length || a.manualName || a.workMode) &&
-      (!clearedHistory.has(a.id) || history[a.id]?.length))
+    return [...agents.values()].filter(a => (!a.parent || rooms.messages(a.id).length || !a.workMode || a.manualName) &&
+      (!ref || a.id !== agentId) && (!a.id.startsWith('room') || rooms.messages(a.id).length || a.manualName || a.workMode) &&
+      (!clearedHistory.has(a.id) || rooms.messages(a.id).length))
       .sort((a,b)=>(b.at||0)-(a.at||0)||(b.order||0)-(a.order||0));
   }
   function clearRoom(id) {
     execution?.remove?.(id);
-    delete history[id];delete drafts[id];delete scrolls[id];
-    delete attachments[id];delete views[id];
-    for(const view of ['images','documents','favorites'])libraryQueries.delete(libraryKey(id,view));
+    if (id === agentId) releasePreviews();
+    rooms.delete(id);
   }
   function removeAgent(id) {
-    const a=agents.find(item=>item.id===id);if(!a)return;
+    const a=agents.get(id);if(!a)return;
     clearRoom(id);clearedHistory.delete(id);expanded.delete(id);
-    for(const child of agents)if(child.parent===id)child.parent=a.parent;
-    agents.splice(agents.indexOf(a),1);
+    agents.remove(new Set([id]));
+    logger.emit('agent.removed', {count:1});
   }
   function restoreCurrent() {
     selection=null;toolsOpen=false;toolMenu='main';
-    if(!current())agentId=agents[0]?.id ?? null;
+    if(!current())agentId=agents.values().next().value?.id ?? null;
     render();
   }
   function deleteHistory(ids) {
     const removed=new Set(ids),activeRemoved=removed.has(agentId);
-    for(const id of removed){
-      const a=agents.find(item=>item.id===id);if(!a)continue;
-      if(id.startsWith('room'))removeAgent(id);
-      else {clearRoom(id);clearedHistory.add(id);delete a.at;}
+    const deletedAgents = new Set();
+    for (const id of removed) {
+      const a = agents.get(id);
+      if (!a) continue;
+      clearRoom(id);
+      if (id.startsWith('room')) {
+        deletedAgents.add(id);
+        clearedHistory.delete(id);
+        expanded.delete(id);
+      } else {
+        clearedHistory.add(id);
+        delete a.at;
+      }
     }
+    if (deletedAgents.size) agents.remove(deletedAgents);
     if(activeRemoved)restoreCurrent();else renderSide();
+    logger.emit('chat.history.deleted', {count:removed.size});
     toast(t('historyDeleted'));
   }
   function renameAgent(id,name) {
-    const a=agents.find(item=>item.id===id);if(!a)return;
+    const a=agents.get(id);if(!a)return;
     if(work==='chat')remember();
     a.name=name;a.manualName=true;render();
+    logger.emit('agent.renamed');
   }
-  const cardUI=createAgentCardUI({t,getAgent:id=>agents.find(a=>a.id===id),refresh:renderSide,rename:renameAgent,
-    makeGeneral:id=>{setWorkMode(agents.find(a=>a.id===id),false,agents);renderSide();if(work==='chat')composer()}});
-  const roomHistory = createHistoryUI({rooms:historyRooms,L,t,dot:nodeDot,remove:deleteHistory,rename:renameAgent});
+  const cardUI=createAgentCardUI({t,interactions,viewportBounds:layout.viewportBounds,getAgent:id=>agents.get(id),refresh:renderSide,rename:renameAgent,
+    makeGeneral:id=>{setWorkMode(agents.get(id),false,agents);renderSide();if(work==='chat')composer()}});
+  layout.onGeometry(cardUI.reposition);
+  const roomHistory = createHistoryUI({interactions,rooms:historyRooms,L,t,dot:nodeDot,remove:deleteHistory,rename:renameAgent});
   const roomList = ref => roomHistory.open(ref);
-  createAgentNameUI({t,getAgent:id=>work==='chat'&&agentId===id?current():null,rename:renameAgent});
-  const records = a => history[a?.id] || [];
-  const getMessage=id=>work==='chat'?records(current()).find(m=>m.id===id):null;
+  createAgentNameUI({t,interactions,getAgent:id=>work==='chat'&&agentId===id?current():null,rename:renameAgent});
+  const records = a => rooms.messages(a?.id ?? null);
+  const getMessage=id=>work==='chat'?rooms.message(agentId,id):null;
   const messageChanged=()=>{remember();chat()};
   function selectable(){const all=records(current());return selection?.view==='favorites'?all.filter(m=>m.favorite&&matchesQuery([messageText(m,t,L),...(m.files||[]).map(f=>f.name)].join(' '),queryOf(agentId,'favorites'))):all}
   function refreshSelection(){const top=$('.messages')?.scrollTop||0;remember();chat();$('.messages').scrollTop=top}
@@ -336,136 +419,304 @@ export function mountApp({
   function selectionLabel(){return t(selection.mode==='delete'?'historyDelete':'downloadMessage')+' ('+selection.ids.size+')'}
   function selectionBar(){
     if(!selection)return '';
-    return '<div class="message-selection-bar" '+(selectionBusy?'inert':'')+'>'+UI.choice(t('cancel'),'cancelMessages')+UI.choice(t('historySelectAll'),'allMessages')+
+    return '<div class="message-selection-bar">'+UI.choice(t('cancel'),'cancelMessages')+
+      (selectionBusy ? '<button class="choice" disabled>'+esc(t('historySelectAll'))+'</button>'
+        : UI.choice(t('historySelectAll'),'allMessages'))+
       '<button class="choice '+(selection.mode==='delete'?'history-danger':'')+'" data-act="confirmMessages" '+(!selection.ids.size||selectionBusy?'disabled':'')+'>'+esc(selectionLabel())+'</button></div>';
   }
   async function commitSelection(snapshot){
     if(selection!==snapshot||selectionBusy||snapshot.room!==agentId)return;
     const items=selectable().filter(m=>snapshot.ids.has(m.id));
     if(!items.length)return;
-    selectionBusy=true;UI.close();refreshSelection();
+    selectionBusy=true;
+    selectionAbort = new AbortController();
+    UI.close();refreshSelection();
+    const downloading = snapshot.mode === 'download';
+    const start = performance.now();
+    if (downloading) logger.emit('chat.download.started', {count:items.length});
     try{
-      if(snapshot.mode==='download')await downloadMessages(items,t,L);
+      if(downloading)await downloadMessages(items,t,L,{signal:selectionAbort.signal});
       else if(snapshot.view==='favorites')for(const m of items)m.favorite=false;
       else {
         const ids=new Set(items.map(m=>m.id)),room=snapshot.room;
-        history[room] = records(current()).filter(message => !ids.has(message.id));
+        rooms.removeMessages(room, ids);
+        releasePreviews();
       }
+      if (downloading) logger.emit('chat.download.finished', {count:items.length}, {outcome:'ok', durationMs:performance.now()-start});
       if(selection===snapshot)endSelection();
-    }catch{toast(t('batchFailed'))}
-    finally{selectionBusy=false;if(selection)refreshSelection()}
+    } catch (error) {
+      if (downloading) logger.emit('chat.download.finished', {count:items.length}, {
+        outcome:error.name === 'AbortError' ? 'cancelled' : 'failed', durationMs:performance.now()-start
+      });
+      if (error.name !== 'AbortError') toast(t('batchFailed'));
+    } finally {
+      selectionAbort = undefined;
+      selectionBusy=false;
+      if(selection)refreshSelection();
+    }
   }
-  createMessageUI({t,L,getMessage,changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast});
-  let previews=[];
-  function releasePreviews(){for(const url of previews)URL.revokeObjectURL(url);previews=[]}
+  createMessageUI({t,L,interactions,getMessage,changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast});
+  const previews = new Map();
+  let previewObserver, previewBytes = 0;
+  function releasePreviews() {
+    previewObserver?.disconnect();
+    previewObserver = null;
+    for (const {url} of previews.values()) URL.revokeObjectURL(url);
+    previews.clear();
+    previewBytes = 0;
+  }
+  function previewURL(file) {
+    const cached = previews.get(file.id);
+    if (cached) {
+      previews.delete(file.id);
+      previews.set(file.id, cached);
+      return cached.url;
+    }
+    const size = file.file.size, budget = 32 * 1024 * 1024;
+    if (size > budget) return null;
+    while (previews.size && (previews.size >= 48 || previewBytes + size > budget)) {
+      const [id, item] = previews.entries().next().value;
+      URL.revokeObjectURL(item.url);
+      previews.delete(id);
+      previewBytes -= item.size;
+    }
+    const url = URL.createObjectURL(file.file);
+    previews.set(file.id, {url, size});
+    previewBytes += size;
+    return url;
+  }
+  function observePreviews(host) {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const room = agentId;
+    previewObserver ??= new IntersectionObserver((entries, observer) => {
+      if (room !== agentId) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !entry.target.isConnected) continue;
+        const img = entry.target;
+        observer.unobserve(img);
+        const file = rooms.file(room, img.dataset.preview);
+        const url = file && previewURL(file);
+        if (url) img.src = url;
+        else img.remove();
+      }
+    }, {root:$('.messages'), rootMargin:'160px'});
+    for (const img of host.querySelectorAll('[data-preview]')) previewObserver.observe(img);
+  }
   const isImage=f=>f.file?.type.startsWith('image/');
   function libraryFiles(a,view){
-    const q=queryOf(a?.id ?? null,view);
-    return records(a).flatMap(m=>m.files||[]).filter(f=>f.file&&(view==='images'?isImage(f):!isImage(f))&&matchesQuery(f.name,q));
+    const q = normalizeQuery(queryOf(a?.id ?? null, view));
+    return rooms.files(a?.id ?? null).filter(f => (view === 'images' ? isImage(f) : !isImage(f)) && normalizeQuery(f.name).includes(q));
   }
-  function libraryMarkup(a,view){
-    const all=records(a),q=queryOf(a?.id ?? null,view);
-    if(view==='favorites'){
-      const favorites=all.filter(m=>m.favorite&&matchesQuery([messageText(m,t,L),...(m.files||[]).map(f=>f.name)].join(' '),q));
-      return favorites.map(m=>messageMarkup(m,a,t,L,selection?.ids)).join('')||'<p class="small">'+esc(t(q?'noSearchResults':'empty'))+'</p>';
+  function favoriteMessages(a) {
+    const query = normalizeQuery(queryOf(a?.id ?? null, 'favorites'));
+    return records(a).filter(m => m.favorite &&
+      normalizeQuery([messageText(m), ...(m.files ?? []).map(f=>f.name)].join(' ')).includes(query));
+  }
+  function fileMarkup(file) {
+    const preview = isImage(file) ? '<img data-preview="'+esc(file.id)+'" alt="">' : icon('document');
+    return '<button type="button" data-act="downloadFile:'+esc(file.id)+'" title="'+esc(file.name)+
+      '" aria-label="'+esc(t('downloadMessage')+': '+file.name)+'">'+preview+
+      '<span class="ellipsis">'+esc(file.name)+'</span></button>';
+  }
+  let libraryList, libraryResize, galleryFiles = [], galleryColumns = 0;
+  function destroyLibrary() {
+    libraryResize?.disconnect();
+    libraryResize = null;
+    libraryList?.dispose();
+    libraryList = null;
+    galleryFiles = [];
+    galleryColumns = 0;
+  }
+  function renderGallery() {
+    const host = $('#gallery');
+    const columns = viewOf(agentId) === 'images' ? Math.max(1, Math.floor((host.clientWidth + 8) / 108)) : 1;
+    galleryColumns = columns;
+    const rows = [];
+    for (let i = 0; i < galleryFiles.length; i += columns) rows.push(galleryFiles.slice(i, i + columns));
+    host.style.setProperty('--gallery-columns', columns);
+    libraryList.set(rows, row => row[0].id, row => '<div class="gallery-row">'+row.map(fileMarkup).join('')+'</div>');
+  }
+  function refreshLibrary({reset = true} = {}) {
+    const view = viewOf(agentId);
+    if (work !== 'chat' || !['images','documents'].includes(view)) return;
+    const host = $('#libraryResults'), viewport = $('.messages');
+    if (!libraryList) {
+      host.innerHTML = '<div class="chat-library '+view+'" id="gallery"></div><p class="small" id="galleryEmpty"></p>';
+      const gallery = $('#gallery');
+      libraryList = createVirtualList(gallery, viewport, 80, {measure:true, threshold:20, onMount:observePreviews,
+        onUnmount: node => {
+          if (previewObserver) for (const img of node.querySelectorAll('[data-preview]')) previewObserver.unobserve(img);
+        }});
+      if (typeof ResizeObserver !== 'undefined') {
+        libraryResize = new ResizeObserver(() => {
+          const columns = view === 'images' ? Math.max(1, Math.floor((gallery.clientWidth + 8) / 108)) : 1;
+          if (columns !== galleryColumns) renderGallery();
+        });
+        libraryResize.observe(gallery);
+      }
     }
-    const files=libraryFiles(a,view);
-    return '<div class="chat-library '+view+'">'+files.map((f,i)=>{
-      let preview=icon(isImage(f)?'image':'document');
-      if(isImage(f)){const url=URL.createObjectURL(f.file);previews.push(url);preview='<img src="'+esc(url)+'" loading="lazy" alt="">'}
-      return '<button type="button" data-act="downloadFile:'+i+'" title="'+esc(f.name)+'" aria-label="'+esc(t('downloadMessage')+': '+f.name)+'">'+preview+'<span class="ellipsis">'+esc(f.name)+'</span></button>';
-    }).join('')+'</div>'+(files.length?'':'<p class="small">'+esc(t(q?'noSearchResults':'empty'))+'</p>');
+    galleryFiles = libraryFiles(current(),view);
+    if (reset) viewport.scrollTop = 0;
+    const empty = $('#galleryEmpty');
+    empty.hidden = !!galleryFiles.length;
+    empty.textContent = empty.hidden ? '' : t(queryOf(agentId,view) ? 'noSearchResults' : 'empty');
+    renderGallery();
   }
-  function refreshLibrary(){
-    if(work!=='chat'||viewOf(agentId)==='chat')return;
-    releasePreviews();
-    const host=$('#libraryResults');if(host){host.innerHTML=libraryMarkup(current(),viewOf(agentId));$('.messages').scrollTop=0;}
-  }
-  function chat() {
-    const a=current(),id=agentId,view=viewOf(id);
+  let messageList, chatLanguage, chatRoom, chatView;
+  function chat({follow = false} = {}) {
+    const a = current(), id = agentId, view = viewOf(id);
     renderToolbar();
-    releasePreviews();
-    const content = view === 'chat'
-      ? (!execution ? '<p class="small execution-status">'+esc(t('executionUnavailable'))+'</p>' : '') +
-        records(a).map(m=>messageMarkup(m,a,t,L,selection?.ids)).join('')
-      : libraryMarkup(a,view);
-    $('#workspace').innerHTML='<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">'+
-      (view==='chat'?content:'<div id="libraryResults">'+content+'</div>')+'</div></div>'+composerMarkup({t,L})+selectionBar()+'</div>';
-    $('.composerwrap').hidden=!!selection;
+    const newShell = !messageList || chatLanguage !== lang;
+    if (newShell) {
+      messageList?.dispose();
+      $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas>' +
+        '<div class="messages"><div class="chatinner"><p class="small execution-status" id="chatStatus"></p>' +
+        '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
+        composerMarkup({t,L})+'<div id="messageControls"></div></div>';
+      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80});
+      chatLanguage = lang;
+    }
+    const changedRoom = newShell || chatRoom !== id;
+    const changedView = newShell || chatView !== view;
+    const viewport = $('.messages');
+    const status = $('#chatStatus');
+    status.hidden = !!execution || view !== 'chat';
+    status.textContent = status.hidden ? '' : t('executionUnavailable');
+    const controls = $('#messageControls');
+    const controlsMarkup = selectionBar();
+    if (controls.innerHTML !== controlsMarkup) controls.innerHTML = controlsMarkup;
+    $('.composerwrap').hidden = !!selection;
+    $('#messageList').hidden = !['chat','favorites'].includes(view);
+    $('#libraryResults').hidden = view === 'chat';
+    if (changedRoom || changedView) {
+      releasePreviews();
+      destroyLibrary();
+      viewport.scrollTop = 0;
+    }
+    if (view === 'chat' || view === 'favorites') {
+      const rows = view === 'chat' ? records(a) : favoriteMessages(a);
+      messageList.set(rows, m => m.id, m => messageMarkup(m,a,t,L,selection?.ids));
+      $('#libraryResults').innerHTML = view === 'favorites' && !rows.length
+        ? '<p class="small">'+esc(t(queryOf(id,view)?'noSearchResults':'empty'))+'</p>' : '';
+      if (follow || changedRoom || changedView) {
+        viewport.scrollTop = view === 'chat'
+          ? (follow ? viewport.scrollHeight : rooms.state(id).scrollTop ?? viewport.scrollHeight) : 0;
+        messageList.render();
+      }
+    } else {
+      messageList.set([], m => m.id, () => '');
+      refreshLibrary({reset:changedRoom || changedView});
+    }
+    chatRoom = id;
+    chatView = view;
     const input = $('#draft');
-    input.value = drafts[id] || '';
+    if (input.value !== rooms.state(id).draft) input.value = rooms.state(id).draft;
     input.oninput = () => {
-      drafts[agentId] = input.value;
+      rooms.state(agentId).draft = input.value;
       fitInput(input);
       composer();
     };
     input.onkeydown = e => {
       if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && (enterSend || e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        if (input.value.trim() || attachments[agentId]?.length) post();
+        if (input.value.trim() || rooms.state(agentId).attachments?.length) post();
       }
     };
     $('#files').onchange = e => {
-      (attachments[agentId] ??= []).push(...Array.from(e.target.files, file => ({name:file.name,file})));
+      const picked = Array.from(e.target.files, file => ({id:String(++fileSequence), name:file.name,file}));
+      const files = rooms.state(agentId).attachments;
+      const bytes = picked.reduce((total, item) => total + item.file.size, 0);
       e.target.value = '';
+      if (files.length + picked.length > attachmentLimits.count ||
+          files.reduce((total, item) => total + item.file.size, bytes) > attachmentLimits.bytes) {
+        toast(t('attachmentLimit'));
+        return;
+      }
+      files.push(...picked);
+      if (picked.length) logger.emit('attachment.added', {
+        count:picked.length, bytes
+      });
       toolsOpen = false;
       composer();
     };
     input.oninput();
-    observeInput(input);
-    $('.messages').scrollTop = view==='chat'?(scrolls[id] ?? $('.messages').scrollHeight):0;
-    sky();
+    if (newShell) {
+      observeInput(input);
+      sky();
+    }
   }
   function composer() {
-    updateComposer({ attachments:attachments[agentId] || [], busy:!!current()?.busy, toolsOpen, enterSend, workMode:!!current()?.workMode, toolMenu, chatView:viewOf(agentId), t, L });
+    updateComposer({ attachments:rooms.state(agentId).attachments || [], busy:!!current()?.busy, toolsOpen, enterSend, workMode:!!current()?.workMode, toolMenu, chatView:viewOf(agentId), t, L });
+  }
+  let stateFrame = 0, changedAgents = 0, lastStateLog = -Infinity;
+  const changedMessages = new Set();
+  function refreshExecution() {
+    stateFrame = 0;
+    renderSide();
+    if (changedAgents && performance.now() - lastStateLog >= 1000) {
+      logger.emit('agent.status.changed', {count:changedAgents});
+      changedAgents = 0;
+      lastStateLog = performance.now();
+    }
+    if (work === 'chat') {
+      if (changedMessages.has(agentId)) {
+        remember();
+        const viewport = $('.messages');
+        chat({follow:viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48});
+      }
+      else composer();
+    }
+    changedMessages.clear();
   }
   // An execution adapter owns execution state and any asynchronous work.
   function applyExecutionState(id, {status, busy = false, completed = false, message}) {
-    const a = agents.find(item => item.id === id);
+    const a = agents.get(id);
     if (!a || !['running','waiting','error','idle'].includes(status)) return;
-    Object.assign(a, {status, busy, completed, reviewedCompletion:false});
+    const changed = a.status !== status || !!a.busy !== busy || !!a.completed !== completed;
+    if (!changed && typeof message !== 'string') return;
+    if (a.status !== status) changedAgents++;
+    if (changed) Object.assign(a, {status, busy, completed, reviewedCompletion:false});
     if (typeof message === 'string') {
-      (history[id] ??= []).push({id:nextMessage(), role:'assistant', text:message});
+      rooms.append(id, {id:nextMessage(), role:'assistant', text:message});
     }
-    renderSide();
-    if (work === 'chat' && id === agentId) {
-      if (message !== undefined) { remember(); chat(); }
-      else composer();
-    }
+    if (message !== undefined) changedMessages.add(id);
+    if (!stateFrame) stateFrame = requestAnimationFrame(refreshExecution);
   }
   function materializeRoom() {
     if (current()) return current();
     const a = emptyRoom();
-    drafts[a.id] = drafts[agentId];
-    attachments[a.id] = attachments[agentId];
-    delete drafts[agentId];
-    delete attachments[agentId];
+    rooms.adoptDraft(a.id);
     agentId = a.id;
     return a;
   }
   function post() {
     if (viewOf(agentId) !== 'chat') return;
-    const text = $('#draft').value.trim(), files = attachments[agentId] || [];
+    const text = $('#draft').value.trim(), files = rooms.state(agentId).attachments || [];
     if (!text && !files.length) {
       if (current()?.busy) execution?.stop?.(agentId);
       return;
     }
     const a = materializeRoom(), id = a.id;
-    if (id.startsWith('room') && !history[id]?.length && !a.manualName) {
+    if (id.startsWith('room') && !rooms.messages(id).length && !a.manualName) {
       a.name = defaultAgentName(text || files[0].name);
     }
     const message = {id:nextMessage(), role:'user', text, files:[...files]};
-    (history[id] ??= []).push(message);
+    const first = !rooms.messages(id).length;
+    rooms.append(id, message);
+    if (first) logger.emit('chat.created');
+    logger.emit('chat.local_message.added', {count:1});
     a.at = Date.now();
     a.order = messageSequence;
-    drafts[id] = '';
-    attachments[id] = [];
-    delete scrolls[id];
+    rooms.state(id).draft = '';
+    rooms.state(id).attachments = [];
+    delete rooms.state(id).scrollTop;
     toolsOpen = false;
     toolMenu = 'main';
     if (a.workMode) opened = true;
-    render();
+    renderSide();
+    chat({follow:true});
     execution?.submit?.(id, message);
+    composer();
     $('#draft')?.focus();
   }
   function menu() {
@@ -475,9 +726,12 @@ export function mountApp({
   const actions = {
     close: UI.close,
     agentCard: cardUI.action,
-    agentDelete:id=>{if(!agents.some(a=>a.id===id))return;UI.close();removeAgent(id);restoreCurrent();},
+    agentDelete:id=>{if(!agents.get(id))return;UI.close();removeAgent(id);restoreCurrent();},
     pickMessage:id=>{if(!selection||selectionBusy||!selectable().some(m=>m.id===id))return;selection.ids.has(id)?selection.ids.delete(id):selection.ids.add(id);refreshSelection()},
-    cancelMessages:()=>{if(selection&&!selectionBusy)endSelection()},
+    cancelMessages: () => {
+      if (selectionBusy) selectionAbort?.abort();
+      else if (selection) endSelection();
+    },
     allMessages:()=>{if(!selection||selectionBusy)return;const ids=selectable().map(m=>m.id);selection.ids=ids.every(id=>selection.ids.has(id))?new Set():new Set(ids);refreshSelection()},
     confirmMessages:()=>{if(!selection||selectionBusy||!selection.ids.size)return;
       const snapshot=selection;
@@ -493,19 +747,21 @@ export function mountApp({
       composer();
     },
     chatMenu:()=>{toolMenu='chat';toolsOpen=true;composer()},
-    chatBack:()=>{selection=null;remember();views[agentId]='chat';toolMenu='main';toolsOpen=true;chat()},
-    chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;selection=null;remember();views[agentId]=value;toolMenu='chat';toolsOpen=true;chat()},
+    chatBack:()=>{selection=null;remember();rooms.state(agentId).view='chat';toolMenu='main';toolsOpen=true;chat()},
+    chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;selection=null;remember();rooms.state(agentId).view=value;toolMenu='chat';toolsOpen=true;chat()},
     workMode: () => {
       remember();
       const a = materializeRoom();
       setWorkMode(a, !a.workMode, agents);
+      logger.emit('agent.mode.changed', {enabled:a.workMode});
       if (a.workMode) opened = true;
       renderSide();
       composer();
     },
-    downloadFile:index=>{const view=viewOf(agentId);if(!['images','documents'].includes(view))return;
-      const files=libraryFiles(current(),view);
-      const f=files[Number(index)];if(f)downloadLocal(f.file,f.name);
+    downloadFile: id => {
+      if (!['images','documents'].includes(viewOf(agentId))) return;
+      const file = rooms.file(agentId, id);
+      if (file) downloadLocal(file.file, file.name);
     },
     file: () => $('#files').click(),
     enter: () => {
@@ -515,7 +771,7 @@ export function mountApp({
     },
     submit: post,
     drop: i => {
-      attachments[agentId].splice(+i, 1);
+      if (rooms.state(agentId).attachments.splice(+i, 1).length) logger.emit('attachment.removed', {count:1});
       composer();
     },
     go: id => {
@@ -526,6 +782,7 @@ export function mountApp({
     lang: i => {
       remember();
       lang = locales[i];
+      logger.emit('ui.language.changed', {language:lang});
       copy = translations(lang);
       apply();
       render();
@@ -557,7 +814,9 @@ export function mountApp({
   $('#librarySearch').oninput=e=>{
     const view=viewOf(agentId);if(work!=='chat'||view==='chat')return;
     if(selection){selection=null;chat()}
-    libraryQueries.set(libraryKey(agentId,view),e.target.value.slice(0,160));refreshLibrary();
+    rooms.state(agentId).queries.set(view,e.target.value.slice(0,160));
+    if (view === 'favorites') chat();
+    else refreshLibrary();
   };
   $('#settings').onclick = ()=>{
     const setting=$('#settings');setting.classList.remove('gear-rotating');
@@ -570,7 +829,7 @@ export function mountApp({
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       if ($('#overlay').classList.contains('show')) UI.close();
-      else if(selection){if(!selectionBusy)endSelection()}
+      else if(selection) actions.cancelMessages();
       else if(work==='chat'&& viewOf(agentId)!=='chat'){actions.chatBack()}
       else if (toolsOpen && work === 'chat') { toolsOpen = false; composer(); $('[data-act=tools]').focus(); }
     }
@@ -579,5 +838,8 @@ export function mountApp({
   document.querySelector('#sideToggle .icon').outerHTML = icon('▥');
   apply();
   render();
+  logger.emit('ui.init');
+  window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}));
+  window.addEventListener('unhandledrejection', () => logger.emit('ui.runtime.error', {source:'unhandledrejection'}));
   return {applyExecutionState};
 }

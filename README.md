@@ -24,3 +24,5 @@
 如已安裝 Playwright 與 Chromium，可執行 `python3 browser_test.py` 驗證 1280、390、320 px 工作區、工具列占位、收合及星空。
 
 正式入口由 ui/main.mjs 掛載空白工作區。Node 與瀏覽器測試可由 tests/fixture.mjs 注入 Agent、訊息和執行狀態。建置與本地預覽僅提供正式資產。
+
+結構化日誌的介接方式見 [LOGGING.md](LOGGING.md)。PRD V1.1 的實作與驗收進度見 [UI_REFINEMENT.md](UI_REFINEMENT.md)。

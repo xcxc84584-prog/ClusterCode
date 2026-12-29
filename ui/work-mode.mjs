@@ -4,7 +4,7 @@
 export function setWorkMode(agent, enabled, agents = [agent]) {
   if (!agent) return;
   const children = new Map();
-  for (const a of agents) {
+  for (const a of typeof agents.children === 'function' ? [] : agents) {
     if (!children.has(a.parent)) children.set(a.parent, []);
     children.get(a.parent).push(a);
   }
@@ -15,7 +15,9 @@ export function setWorkMode(agent, enabled, agents = [agent]) {
     seen.add(a.id);
     a.workMode = Boolean(enabled);
     a.reviewedCompletion = false;
-    if (!enabled) stack.push(...(children.get(a.id) || []));
+    if (!enabled) {
+      for (const child of agents.children?.(a.id) ?? children.get(a.id) ?? []) stack.push(child);
+    }
   }
 }
 export function enterConversation(agent) {
@@ -43,4 +45,41 @@ export function visibleParent(agent, agents) {
     id=parent.parent;
   }
   return null;
+}
+
+
+// Index visible parents once per projection. Insertion order determines the
+// order of siblings, even when non-working ancestors are skipped.
+export function projectWork(index) {
+  const waiting = [], working = [], visibleParents = new Map();
+  const queue = [...index.children(null)];
+  for (let position = 0; position < queue.length; position++) {
+    const agent = queue[position];
+    const parent = index.get(agent.parent);
+    visibleParents.set(agent.id, parent && isWorking(parent) ? parent.id : visibleParents.get(parent?.id) ?? null);
+    for (const child of index.children(agent.id)) queue.push(child);
+  }
+  const branches = new Map();
+  for (const agent of index.values()) {
+    if (isWaiting(agent)) waiting.push(agent);
+    if (!isWorking(agent)) continue;
+    working.push(agent);
+    const parent = visibleParents.get(agent.id);
+    if (!branches.has(parent)) branches.set(parent, []);
+    branches.get(parent).push(agent);
+  }
+  return {waiting, working, branches};
+}
+
+export function flattenWork(branches, expanded) {
+  const rows = [], stack = (branches.get(null) ?? []).map(agent => ({agent, depth:0})).reverse();
+  while (stack.length) {
+    const {agent, depth} = stack.pop();
+    const children = branches.get(agent.id);
+    const open = expanded.has(agent.id);
+    rows.push({agent, depth, hasChildren:!!children?.length, open});
+    if (!open || !children) continue;
+    for (let i = children.length - 1; i >= 0; i--) stack.push({agent:children[i], depth:depth + 1});
+  }
+  return rows;
 }

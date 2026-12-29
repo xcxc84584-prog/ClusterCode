@@ -14,9 +14,8 @@ export function agentNameButton(agent,t) {
 
 // Long-press is measured on the original pointer and only opens on release;
 // movement, multi-touch, cancellation, blur and navigation discard the press.
-export function createAgentNameUI({t, getAgent, rename}) {
-  let press = null, releaseClickUntil = 0;
-  const cancel = () => { press = null; };
+export function createAgentNameUI({t, interactions, getAgent, rename}) {
+  let releaseClickUntil = 0;
   function open(id) {
     const agent = getAgent(id);if (!agent) return;
     UI.modal(UI.title(esc(t('renameAgent'))) +
@@ -29,53 +28,37 @@ export function createAgentNameUI({t, getAgent, rename}) {
     input.value = agent.name;
     form.onsubmit = e => {
       e.preventDefault();
-      const name = input.value.trim();
+      const name = interactions.normalizeRename(input.value);
       if (!name || !getAgent(id)) return;
       UI.close();
-      rename(id, Array.from(name).slice(0, maxName).join(''));
+      rename(id, name);
     };
     input.focus({preventScroll:true});input.select?.();
   }
-  document.addEventListener('pointerdown', e => {
-    releaseClickUntil=0;
-    if(press && !e.isPrimary){cancel();return}
-    cancel();
-    const button = e.target.closest('[data-agent-name]');
-    if (!button || !e.isPrimary || e.button !== 0) return;
-    press={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),pointerType:e.pointerType,button};
-  },true);
-  document.addEventListener('pointermove', e => {
-    if (press?.id===e.pointerId && Math.hypot(e.clientX-press.x,e.clientY-press.y)>9) cancel();
-  },true);
-  document.addEventListener('pointerup', e => {
-    if (press?.id!==e.pointerId) return;
-    const state=press;cancel();
-    if (performance.now()-state.at<520 || !state.button.isConnected || !state.button.contains(e.target)) return;
-    e.preventDefault();
-    // Touch browsers may deliver a delayed compatibility click after the
-    // release, now targeting the modal backdrop. Consume only that gesture;
-    // a new pointerdown immediately restores ordinary interaction.
-    releaseClickUntil=performance.now()+800;
-    setTimeout(()=>{if(state.button.isConnected)open(state.button.dataset.agentName)},0);
-  },true);
+  const press = interactions.trackPress('[data-agent-name]', {
+    onDown() { releaseClickUntil = 0; },
+    release(state,e) {
+      if (performance.now() - state.at < interactions.holdMs) return;
+      e.preventDefault();
+      releaseClickUntil = performance.now() + 800;
+      setTimeout(() => { if (state.node.isConnected) open(state.node.dataset.agentName); }, 0);
+    }
+  });
   document.addEventListener('click',e=>{
     if(releaseClickUntil>performance.now() && e.detail!==0){
       releaseClickUntil=0;e.preventDefault();e.stopImmediatePropagation();
     }
   },true);
-  document.addEventListener('pointercancel',cancel,true);
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancel()});
-  window.addEventListener('blur',cancel);
   document.addEventListener('contextmenu',e=>{
     const button=e.target.closest('[data-agent-name]');if(!button)return;
     e.preventDefault();
-    if(press?.pointerType==='touch'||e.pointerType==='touch')return;
-    if(e.button===2||e.pointerType==='mouse'){cancel();open(button.dataset.agentName)}
+    if(press.type()==='touch'||e.pointerType==='touch')return;
+    if(e.button===2||e.pointerType==='mouse'){press.cancel();open(button.dataset.agentName)}
   });
   document.addEventListener('keydown',e=>{
     const button=e.target.closest('[data-agent-name]');if(!button?.dataset.agentName)return;
     if(['Enter',' ','ContextMenu'].includes(e.key)||e.shiftKey&&e.key==='F10'){
-      e.preventDefault();cancel();open(button.dataset.agentName);
+      e.preventDefault();press.cancel();open(button.dataset.agentName);
     }
   });
   return {open};

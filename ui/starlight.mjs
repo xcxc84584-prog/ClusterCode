@@ -83,17 +83,18 @@ export function particleCount(w, h) {
 }
 export function createStarField() {
   let canvas, ctx, observer, frame = null, w = 0, h = 0, ratio = 1;
-  let enabled = false, colors, last = -Infinity, points = makeStars(180);
+  let enabled = false, colors, last = -Infinity, lastFrame = 0, drawInterval = 32, density = 1, load = 0, points = makeStars(180);
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   function cancel() {
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     last = -Infinity;
+    lastFrame = 0;
   }
   function resize() {
     if (!canvas) return false;
     const width = canvas.clientWidth, height = canvas.clientHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(6_000_000 / Math.max(1, width * height)));
     if (!width || !height) return false;
     if (width !== w || height !== h || dpr !== ratio) {
       w = width; h = height; ratio = dpr;
@@ -105,7 +106,7 @@ export function createStarField() {
   }
   function draw(time) {
     ctx.clearRect(0, 0, w, h);
-    const count = particleCount(w, h);
+    const count = Math.max(1, Math.round(particleCount(w, h) * density));
     for (let i = 0; i < count; i++) {
       const p = points[i], x = p.x * w, y = p.y * h;
       const pulse = .48 + .52 * (.5 + .5 * Math.sin(p.phase + time * .001 * p.speed));
@@ -127,7 +128,14 @@ export function createStarField() {
   function tick(time) {
     frame = null;
     if (!canvas?.isConnected || !enabled || document.hidden || motion.matches) return;
-    if (time - last >= 32) { draw(time); last = time; }
+    if (lastFrame) {
+      const interval = time - lastFrame;
+      load = load * .9 + Math.min(interval, 100) * .1;
+      if (load > 29) { drawInterval = 64; density = .6; }
+      else if (load < 21) { drawInterval = 32; density = 1; }
+    }
+    lastFrame = time;
+    if (time - last >= drawInterval) { draw(time); last = time; }
     frame = requestAnimationFrame(tick);
   }
   function sync() {
