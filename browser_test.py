@@ -766,8 +766,12 @@ def verify_settings_loader_layout(browser):
         assert menu.evaluate("el=>el.offsetWidth")<=252
         pop=menu.evaluate("el=>getComputedStyle(el).animationName")
         assert pop==("none" if i==3 else "settings-pop"),pop
-        row, icon_box, label_box, name_box, menu_box=(x.bounding_box() for x in (
-            account,account.locator(".icon"),account.locator(".grow"),detail,menu))
+        # Read all boxes in the same animation frame: independent Playwright calls
+        # can sample different points of the restored scale/slide transition.
+        row, icon_box, label_box, name_box, menu_box=account.evaluate("""el=>
+            [el,el.querySelector('.icon'),el.querySelector('.grow'),
+             el.querySelector('.account-identity'),el.closest('.settings-menu')]
+            .map(node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};})""")
         assert menu_box["x"]>=0 and menu_box["x"]+menu_box["width"]<=width+1, (width,height,menu_box)
         assert abs(icon_box["y"]+icon_box["height"]/2-name_box["y"]-name_box["height"]/2)<1.5
         assert label_box["x"]+label_box["width"]<=name_box["x"]+1
