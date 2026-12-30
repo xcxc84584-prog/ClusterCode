@@ -159,6 +159,9 @@ def verify_admin(browser):
             expect(output).to_contain_text("database.node.register")
             expect(output).to_contain_text('"mode": "single-writer"')
             expect(output).to_contain_text('"fullBackupDue": false')
+            batch(page,["parameter list -Module database","parameter set -Id database.routing.maxActive -Value 16 -Revision 0 -Confirm","database routing status"])
+            expect(output).to_contain_text("database.routing.maxActive")
+            expect(output).to_contain_text('"maxActive": 16')
             batch(page,["/logout","system api list -Id system.api.available"])
             expect(output).to_contain_text('"status": "signed-out"')
             assert output.inner_text().count("ADMIN_LOGIN_REQUIRED")==2

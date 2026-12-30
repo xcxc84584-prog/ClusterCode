@@ -2,6 +2,7 @@ import { createCommandRegistry } from './diagnosis-command.mjs';
 import { createWindows,RANGES,TYPES } from './diagnosis-windows.mjs';
 import {databaseCommands} from './database-commands.mjs';
 import {systemCommands} from './system-commands.mjs';
+import {parameterCommands} from './parameter-commands.mjs';
 
 const str=(name,required=false)=>({name,type:'string',required});
 const integer=(name,required=false)=>({name,type:'integer',required});
@@ -48,7 +49,7 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       return await source.execute({path:'diagnosis '+path,args:{...p}},{signal:ctx.signal});
     });
   };
-  for(const definition of [...systemCommands,...databaseCommands])registry.register({...definition,run:(args,{signal}={})=>{
+  for(const definition of [...systemCommands,...databaseCommands,...parameterCommands])registry.register({...definition,run:(args,{signal}={})=>{
     if(typeof source?.execute!=='function')fail('SOURCE_UNAVAILABLE','No management service connected.');
     return source.execute({path:definition.path,args:{...args}},{signal});
   }});

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {apiContract} from '../ui/api-contract.mjs';
 import {systemCommands} from '../ui/system-commands.mjs';
 import {createApiRegistry,exactIds,fail} from './api-registry.mjs';
@@ -82,11 +83,11 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={
     const exampleResponse=operation.startsWith('reset ')&&!['reset list','reset history'].includes(operation)?
       (['reset precise','reset partial','reset global'].includes(operation)?{id:'<plan-id>',scope:operation.split(' ')[1],targets:['system.api.identity'],revision:0,skipped:[]}:{result:'<reset record>'}):
       {items:[],total:0,nextCursor:null,revision:0};
-    api.register(apiContract(id,def.description,fields(def),response,{request:sampleRequests[operation]??{},response:exampleResponse}),operations[operation]);
+    api.register(apiContract(id,def.description,fields(def),response,{request:sampleRequests[operation]??{},response:exampleResponse}),(raw,ctx={})=>operations[operation](validateArgs(def,raw??{}),{...ctx,actor:ctx.actor??{id:'internal',role:'admin'}}));
   }
   api.register(apiContract('system.api.available','List only APIs granted to an authenticated extension.',
     {limit:'integer 1–100?',cursor:'string?'},pageSchema,{request:{limit:20},response:{items:[],total:0,nextCursor:null}},
-    {defaultIdentity:'sapi',allowedIdentities:['sapi','mapi']}),(args,{principal})=>api.listGranted(principal,args??{}));
+    {defaultIdentity:'sapi',allowedIdentities:['sapi','mapi']}),(args,{principal})=>{if(!principal)fail('PERMISSION_DENIED','Extension identity required.');return api.listGranted(principal,args??{});});
   api.register(apiContract('system.api.register','Trusted deploy-time registration, returns a lease disposer.',
     {contract:'API contract',handler:'trusted function?'},'local disposer function',{request:{contract:'<contract>'},response:'<disposer>'}),(args)=>api.register(args.contract,args.handler));
   api.register(apiContract('system.api.access.check','Check a trusted authenticated extension principal against current identity and grants.',
@@ -108,14 +109,15 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={
       if(!def)fail('SOURCE_UNAVAILABLE','Management operation not implemented.');
       const args=validateArgs(def,request.args??{});
       const mutation=external?.def.mutation===true||/^api identity (set|reset)$/.test(def.operation)||/^reset (precise|partial|global)$/.test(def.operation)&&!args.dryrun;
-      if(mutation)record({event:'system.management.request',operation:def.operation,actor:actor.id});
+      const traceId=randomUUID(),started=Date.now();
+      record({event:'system.management.request',operation:def.operation,actor:actor.id,traceId,mutation});
       try{
         if(external?.def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');
-        const result=await (external?.handler??operations[def.operation])(args,{actor,signal});
-        if(mutation)record({event:'system.management.result',operation:def.operation,actor:actor.id,outcome:'ok'});
+        const result=external?await external.handler(args,{actor,signal}):await api.invokeInternal('system.'+def.operation.replaceAll(' ','.'),args,{actor,signal});
+        record({event:'system.management.result',operation:def.operation,actor:actor.id,traceId,mutation,durationMs:Date.now()-started,outcome:'ok'});
         return result;
       }catch(error){
-        if(mutation)record({event:'system.management.result',operation:def.operation,actor:actor.id,outcome:'failed',code:error.code??'ERROR'});
+        record({event:'system.management.result',operation:def.operation,actor:actor.id,traceId,mutation,durationMs:Date.now()-started,outcome:'failed',code:error.code??'ERROR'});
         throw error;
       }
     }};

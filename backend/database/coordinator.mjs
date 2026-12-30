@@ -16,13 +16,26 @@ const digest=rows=>createHash('sha256').update(JSON.stringify(canonical(rows))).
 const normalizeRows=rows=>rows.map(r=>({namespace:r.namespace,key:r.key,value:r.value,expires:r.expires===null?null:String(r.expires)})).sort((a,b)=>a.namespace<b.namespace?-1:a.namespace>b.namespace?1:a.key<b.key?-1:a.key>b.key?1:0);
 const retentionDefaults={keep:2,maxAgeHours:168,intervalMinutes:0};
 export const emptyTopology=()=>({revision:0,nodes:{},shards:{},backups:{},routing:copy(defaults),retention:copy(retentionDefaults)});
-function checkConfig(c){if(!integer(c.maxActive,1,64)||!integer(c.healthMaxAge,1000,3600000)||!integer(c.breakerMs,1000,3600000)||!integer(c.maxFailures,1,100)||!Array.isArray(c.weights)||c.weights.length!==4||!c.weights.every(w=>integer(w,0,100))||!c.weights.some(Boolean))fail('INVALID_CONFIG','Invalid routing configuration.');}
+const range=(min,max)=>v=>integer(v,min,max);
+export const parameterGroups=[
+ {group:'database.routing',get:'routing.status',set:'routing.configure',fields:[
+  ['maxActive','maxactive',defaults.maxActive,range(1,64),'Maximum active requests per node'],
+  ['healthMaxAge','healthms',defaults.healthMaxAge,range(1000,3600000),'Health freshness in milliseconds'],
+  ['breakerMs','breakerms',defaults.breakerMs,range(1000,3600000),'Circuit breaker cooldown in milliseconds'],
+  ['maxFailures','failures',defaults.maxFailures,range(1,100),'Consecutive failures before opening circuit'],
+  ['weights','weights',defaults.weights,v=>Array.isArray(v)&&v.length===4&&v.every(range(0,100))&&v.some(Boolean),'Capacity, concurrency, latency and failure weights']]},
+ {group:'database.backup',get:'backup.policy.get',set:'backup.policy.configure',fields:[
+  ['keep','keep',retentionDefaults.keep,range(1,100),'Minimum retained ready backups per scope'],
+  ['maxAgeHours','maxagehours',retentionDefaults.maxAgeHours,range(1,87600),'Retention age threshold in hours'],
+  ['intervalMinutes','intervalminutes',retentionDefaults.intervalMinutes,v=>v===0||range(5,43200)(v),'Backup due-plan interval, zero disables']]}
+];
+function checkConfig(c){if(!c||!parameterGroups[0].fields.every(([key,,,valid])=>valid(c[key])))fail('INVALID_CONFIG','Invalid routing configuration.');}
 function checkNode(n){
   if(!validId(n.id)||!validId(n.provider)||!validId(n.group)||!clusters.includes(n.cluster)||!['primary','replica'].includes(n.role)||!['pending','online','draining'].includes(n.status)||typeof n.endpoint!=='string'||!/^[a-z0-9][a-z0-9.-]{0,252}$/.test(n.endpoint)||typeof n.credential!=='string'||!/^DATABASE_URL(?:_[A-Z0-9_]{1,64})?$/.test(n.credential))fail('INVALID_NODE','Invalid node metadata or credential reference.');
   for(const name of ['project','branch','compute'])if(n[name]!==undefined&&!validId(n[name]))fail('INVALID_NODE','Invalid provider topology identifier.');
   if(n.cluster!=='DB02'&&n.role==='replica')fail('INVALID_NODE','Replica role is supported only in DB02.');
 }
-function checkRetention(r){if(!r||!integer(r.keep,1,100)||!integer(r.maxAgeHours,1,87600)||!integer(r.intervalMinutes,0,43200)||r.intervalMinutes>0&&r.intervalMinutes<5)fail('INVALID_CONFIG','Invalid backup retention/schedule policy.');}
+function checkRetention(r){if(!r||!parameterGroups[1].fields.every(([key,,,valid])=>valid(r[key])))fail('INVALID_CONFIG','Invalid backup retention/schedule policy.');}
 function validateState(s){
   if(!s||!integer(s.revision,0,Number.MAX_SAFE_INTEGER)||!s.nodes||!s.shards||!s.backups||Object.keys(s.nodes).length>128||Object.keys(s.shards).length>512||Object.keys(s.backups).length>128)fail('INVALID_STATE','Invalid topology.');
   checkConfig(s.routing);checkRetention(s.retention??retentionDefaults);const endpoints=new Set(),groups=new Map();
@@ -30,7 +43,7 @@ function validateState(s){
   for(const [k,id] of Object.entries(s.shards)){const n=own(s.nodes,id),[c,sh]=k.split(':');if(!n||n.role!=='primary'||!['DB01','DB02'].includes(c)||n.cluster!==c||!/^\d{1,3}$/.test(sh)||!integer(Number(sh),0,255)||k!==shardKey(c,Number(sh)))fail('INVALID_STATE','Invalid shard route.');}
   for(const [id,b] of Object.entries(s.backups)){if(id!==b.id||own(s.nodes,b.node)?.cluster!=='DB03'||!integer(b.created,0,Number.MAX_SAFE_INTEGER)||!['pending','ready','deleting','missing','corrupt'].includes(b.status??'ready')||!/^([a-f0-9]{64})$/.test(b.checksum)||!integer(b.count,0,10000)||b.shard!==null&&!integer(b.shard,0,255))fail('INVALID_STATE','Invalid backup index.');}
 }
-export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>{},topologyStore,audit=()=>{},now=Date.now}){
+export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>{},topologyStore,audit=()=>{},now=Date.now,healthIntervalMs=5000}){
   const store=createTopologyStore({initial,...(topologyStore??{compareAndSwap:persist})});
   validateState(store.snapshot());let topology=store.snapshot(),exclusive=false,active=0,probes=0;
   let routing=createRouting({now,config:topology.routing});
@@ -38,7 +51,7 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
   const adapter=(n,...caps)=>adapters.requireCapabilities(n.provider,...caps);
   function update(next){next.revision=topology.revision+1;validateState(next);store.commit(next,topology.revision);topology=next;}
   function revision(args){if(args.confirm!==true)fail('CONFIRM_REQUIRED','Add -Confirm.');if(args.revision!==topology.revision)fail('REVISION_CONFLICT','Refresh topology revision.');}
-  function event(operation,outcome,details={}){try{audit({event:'database.'+operation,outcome,...details});}catch{/* logging must not turn a committed write into a failure */}}
+  function event(operation,outcome,details={}){try{audit({event:'database.'+operation,ts:new Date(now()).toISOString(),outcome,...details});}catch{/* logging must not turn a committed write into a failure */}}
   async function lock(work,{recovery=false}={}){if(!recovery)store.assertWritable();if(exclusive||active||probes)fail('DATABASE_BUSY','Retry after current operations finish.');exclusive=true;try{return await work();}finally{exclusive=false;}}
   function view(n){const {credential,...metadata}=n;return {...metadata,observation:routing.state(n.id)};}
   const page=(rows,args)=>({...paginate(rows,args,String(topology.revision)),revision:topology.revision});
@@ -70,7 +83,7 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
     if(Buffer.byteLength(JSON.stringify(ops))>1000000)fail('REQUEST_LIMIT','Batch exceeds 1 MB.');
     const required=['managed-storage',...(ops.length>1?['transaction']:[])];
     const n=placement(route.c,route.s,ops.some(o=>o.type==='put'),required);if(!n)return {committed:true,count:0};
-    try{const result=await run(n,()=>adapter(n,...required).write(n,route.s,ops),{write:true});event('write','ok',{node:n.id,count:ops.length});return result;}catch(e){event('write','failed',{node:n.id,code:e.code??'ERROR'});throw e;}
+    try{const result=await run(n,()=>adapter(n,...required).write(n,route.s,ops),{write:ops.some(o=>o.type==='put')});event('write','ok',{node:n.id,count:ops.length});return result;}catch(e){event('write','failed',{node:n.id,code:e.code??'ERROR'});throw e;}
   }
   async function snapshot(n,s){const raw=await adapter(n,'snapshot').snapshot(n,s);if(!Array.isArray(raw)||raw.length>10000)fail('BACKUP_LIMIT','Snapshot exceeds V1 bounds.');const keys=new Set();for(const r of raw){if(!r||!goodKey(r.namespace)||!goodKey(r.key)||shardOf(r.namespace,r.key)!==s||!Object.hasOwn(r,'value')||r.expires!==null&&(!/^\d+$/.test(String(r.expires))||!integer(Number(r.expires),0,Number.MAX_SAFE_INTEGER)))fail('INVALID_RESPONSE','Invalid shard snapshot record.');const k=JSON.stringify([r.namespace,r.key]);if(keys.has(k))fail('INVALID_RESPONSE','Duplicate snapshot key.');keys.add(k);}const rows=normalizeRows(raw);if(Buffer.byteLength(JSON.stringify(rows))>4000000)fail('BACKUP_LIMIT','Snapshot exceeds V1 bounds.');return rows;}
   async function copyVerified(target,s,rows){const existing=await snapshot(target,s);if(existing.length&&digest(existing)!==digest(rows))fail('TARGET_NOT_EMPTY','Target contains different data.');if(!existing.length&&rows.length)await adapter(target,'snapshot').importShard(target,s,rows);if(digest(await snapshot(target,s))!==digest(rows))fail('CHECKSUM_MISMATCH','Target verification failed.');}
@@ -172,7 +185,7 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
     'storage.read':(a,ctx)=>read(a,ctx.principal),'storage.write':(a,ctx)=>write(a,ctx.principal),'storage.delete':(a,ctx)=>write(a,ctx.principal,'delete')
   };
   // Refresh a bounded number of stale nodes; no queue and no overlap with maintenance.
-  async function refreshDue(){if(exclusive||probes||store.status().faulted)return;const due=Object.values(topology.nodes).filter(n=>n.status==='online').map(n=>({n,s:routing.state(n.id)})).filter(({s})=>s.until<=now()&&(s.checked===null||now()-s.checked>=Math.min(topology.routing.healthMaxAge/2,30000))).sort((a,b)=>(a.s.checked??-1)-(b.s.checked??-1)).slice(0,4);if(!due.length)return;probes=due.length;try{await Promise.allSettled(due.map(({n})=>probe(n)));}finally{probes=0;}}
+  async function refreshDue(){if(exclusive||probes||store.status().faulted)return;const online=Object.values(topology.nodes).filter(n=>n.status==='online'),batch=Math.min(32,Math.max(4,Math.ceil(online.length*healthIntervalMs/Math.max(healthIntervalMs,Math.min(topology.routing.healthMaxAge/2,30000)))));const due=online.map(n=>({n,s:routing.state(n.id)})).filter(({s})=>s.until<=now()&&(s.checked===null||now()-s.checked>=Math.min(topology.routing.healthMaxAge/2,30000))).sort((a,b)=>(a.s.checked??-1)-(b.s.checked??-1)).slice(0,batch);if(!due.length)return;probes=due.length;try{await Promise.allSettled(due.map(({n})=>probe(n)));}finally{probes=0;}}
   return {operations,refreshDue,registerProvider:(id,a)=>lock(async()=>adapters.register(id,a)),removeProvider:id=>lock(async()=>{if(Object.values(topology.nodes).some(n=>n.provider===id))fail('PROVIDER_IN_USE','Provider has registered nodes.');adapters.remove(id);}),
-    reset:target=>lock(async()=>{if(target==='metrics')routing.resetMetrics();else if(target==='health')routing.resetHealth();else if(target==='balancer'){const next=copy(topology);next.routing=copy(defaults);update(next);routing.configure(defaults);}else if(target==='connections'){for(const n of Object.values(topology.nodes))await adapter(n).close(n);}else if(target==='topology-cache')validateState(topology);else fail('INVALID_TARGET','Unknown reset target.');}),close:()=>lock(async()=>{for(const n of Object.values(topology.nodes))await adapter(n).close(n);},{recovery:true})};
+    reset:target=>lock(async()=>{if(target==='metrics')routing.resetMetrics();else if(target==='health')routing.resetHealth();else if(target==='balancer'){const next=copy(topology);next.routing=copy(defaults);update(next);routing.configure(defaults);}else if(target==='backup-policy'){const next=copy(topology);next.retention=copy(retentionDefaults);update(next);}else if(target==='connections'){for(const n of Object.values(topology.nodes))await adapter(n).close(n);}else if(target==='topology-cache')validateState(topology);else fail('INVALID_TARGET','Unknown reset target.');}),close:()=>lock(async()=>{for(const n of Object.values(topology.nodes))await adapter(n).close(n);},{recovery:true})};
 }

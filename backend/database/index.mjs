@@ -3,7 +3,7 @@ import {databaseCommands} from '../../ui/database-commands.mjs';
 import {createAdapters} from './adapters.mjs';
 import {createNeonControlPlane} from './neon-control.mjs';
 import {createNeonAdapter} from './neon.mjs';
-import {createCoordinator} from './coordinator.mjs';
+import {createCoordinator,parameterGroups} from './coordinator.mjs';
 import {fail} from '../api-registry.mjs';
 const errors=['INVALID_REQUEST','PERMISSION_DENIED','SERVICE_UNAVAILABLE','REVISION_CONFLICT','CONFIRM_REQUIRED','DATABASE_BUSY','NODE_UNAVAILABLE','NO_ELIGIBLE_NODE','DATABASE_REQUEST_FAILED','CHECKSUM_MISMATCH','BACKPRESSURE','INVALID_TARGET','CAPABILITY_UNAVAILABLE','TOPOLOGY_FAULTED','BACKUP_NOT_READY','CONTROL_PLANE_UNCONFIGURED','PROVIDER_CONTROL_FAILED','REPLICA_UNVERIFIED'];
 const page={items:'array',total:'integer',nextCursor:'string|null',revision:'integer'};
@@ -56,9 +56,9 @@ const examplesOut={
  'metrics.query':{points:[]}
 };
 const sample=op=>listItems[op]?{items:[],total:0,nextCursor:null,revision:0}:examplesOut[op];
-export function installDatabase(system,{adapter=createNeonAdapter({controlPlane:createNeonControlPlane()}),initial,persist,topologyStore,audit,now,healthIntervalMs=0}={}){
+export function installDatabase(system,{adapter=createNeonAdapter({controlPlane:createNeonControlPlane()}),initial,persist,topologyStore,audit,now,healthIntervalMs=0,parameters}={}){
   const providers=createAdapters();providers.register('neon',adapter);
-  const db=createCoordinator({adapters:providers,initial,persist,topologyStore,audit,now});
+  const db=createCoordinator({adapters:providers,initial,persist,topologyStore,audit,now,healthIntervalMs:healthIntervalMs||5000});
   for(const def of databaseCommands){
     const op=def.operation,id='database.'+op,handler=db.operations[op];
     const request=Object.fromEntries(def.params.map(p=>[p.name.toLowerCase(),{type:p.type,required:!!p.required,...(p.values?{enum:p.values}:{})}]));
@@ -94,7 +94,16 @@ export function installDatabase(system,{adapter=createNeonAdapter({controlPlane:
     ['database.coordinator.lease.renew','Future distributed fenced lease renewal.',{lease:'opaque token',fence:'integer',ttlMs:'integer'},{expiresAt:'timestamp'},{lease:'<token>',fence:1,ttlMs:10000}],
     ['database.coordinator.lease.release','Future distributed fenced lease release.',{lease:'opaque token',fence:'integer'},{released:'boolean'},{lease:'<token>',fence:1}]
   ])system.registerApi(apiContract(id,description,request,response,{request:example,response:{code:'SERVICE_UNAVAILABLE'}},{errors}));
-  for(const target of ['balancer','topology-cache','health','metrics','connections'])system.registerReset({id:'database.'+target,module:'database',description:'Reset '+target+' without deleting database records or topology.',scopes:['precise','partial','global']},()=>db.reset(target));
+  for(const target of ['balancer','backup-policy','topology-cache','health','metrics','connections'])system.registerReset({id:'database.'+target,module:'database',description:'Reset '+target+' without deleting database records or topology.',scopes:['precise','partial','global']},()=>db.reset(target));
+
+  if(parameters){
+    for(const {group,fields,get,set} of parameterGroups){
+      const contracts=fields.map(([key,argument,defaultValue,validate,description])=>({id:group+'.'+key,defaultValue,validate,description,mode:'dynamic',type:Array.isArray(defaultValue)?'integer[]':'integer'}));
+      async function read(){const result=await system.invokeInternal('database.'+get,{}),values=result.config??result.policy;return {revision:result.revision,values:Object.fromEntries(fields.map(([key])=>[group+'.'+key,values[key]]))};}
+      const argsFor=(patch,revision)=>{const args={revision,confirm:true};for(const [key,arg] of fields)if(Object.hasOwn(patch,group+'.'+key))args[arg]=key==='weights'?patch[group+'.'+key].join(','):patch[group+'.'+key];return args;};
+      parameters.register(group,{contracts,read,async apply(patch,revision){await system.invokeInternal('database.'+set,argsFor(patch,revision));return read();},async reset(patch,revision){await db.operations[set](argsFor(patch,revision));return read();}});
+    }
+  }
   let pending;const timer=healthIntervalMs>0?setInterval(()=>{if(!pending)pending=db.refreshDue().finally(()=>{pending=null;});},healthIntervalMs):null;timer?.unref();
   return {async close(){if(timer)clearInterval(timer);await pending;await db.close();}};
 }
