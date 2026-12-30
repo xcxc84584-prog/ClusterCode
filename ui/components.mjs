@@ -35,6 +35,8 @@ Object.entries({
   enter: 'M20 4v10H4m5-5-5 5 5 5',
   shield: 'M12 2 3 6q0 12 9 16 9-4 9-16z M8 12l3 3 5-6',
   exit: 'M10 3H3v18h7m-2-9h13m-5-5 5 5-5 5',
+  login: 'M14 3h7v18h-7M3 12h13m-5-5 5 5-5 5',
+  visitor: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-2a8 8 0 0 1 16 0v2',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M10 10v6m4-6v6',
   reset: 'M3 3v7h7 M3 10a9 9 0 1 1 1 7',
   general: 'M3 4h13v11H8l-5 4z M16 8h5v11h-4l-3 3v-3H9v-4',
