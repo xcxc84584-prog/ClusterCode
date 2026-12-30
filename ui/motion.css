@@ -63,13 +63,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 @keyframes status-breathe { 0%,100% {box-shadow:0 0 4px #55cf9240} 50% {box-shadow:0 0 9px #55cf9280} }
 
 /* Match the rapid sidebar slide: menus enter from the right edge, centered
-   panels from the bottom edge. The shared overlay clips off-screen movement. */
+   panels diagonally from the lower-right corner. The shared overlay clips off-screen movement. */
 .overlay { display:block; opacity:0; visibility:hidden; pointer-events:none; overflow:hidden; overflow:clip;
   transition:opacity var(--motion-fast) ease, visibility 0s var(--sidebar-slide); }
 .overlay.show { opacity:1; visibility:visible; pointer-events:auto; transition-delay:0s; }
 .dialog {
   --dialog-rest:translate(-50%,-50%);
-  --dialog-edge:translate(-50%,calc(var(--visible-height,100dvh) / 2 + 8px));
+  --dialog-edge:translate(calc(50vw + 8px),calc(var(--visible-height,100dvh) / 2 + 8px));
   transform:var(--dialog-rest);
 }
 .dialog.menu { --dialog-rest:translateX(0); --dialog-edge:translateX(calc(100% + max(10px,env(safe-area-inset-right)))); }
