@@ -292,6 +292,7 @@ test('opt-in production identity bootstrap smoke checks guest cookie continuity 
   const path=new URL(url).pathname;
   if(path==='/api/auth/provider')return Response.json({providers:['google']});
   if(path==='/api/auth/session')return Response.json({identity:init.headers?.Cookie?{id,type:'visitor'}:null});
+  if(path==='/api/auth/config')return Response.json({revision:0,uiProgressDelayMs:500});
   if(path==='/api/diagnosis/execute')return Response.json({code:'INVALID_IDENTITY'},{status:401});
   if(path==='/api/diagnosis/admin')return Response.json({code:'INVALID_CREDENTIALS'},{status:401});
   if(path==='/api/auth/visitor'){
@@ -305,6 +306,7 @@ test('opt-in production identity bootstrap smoke checks guest cookie continuity 
  assert.equal(creates,1);assert.equal(oauth,1);
  const captured=logs.join(' ');assert.ok(!captured.includes(token)&&!captured.includes(id)&&!captured.includes('private-state'));
  assert.ok(captured.includes('Live visitor creation'));
+ assert.ok(captured.includes('Concurrent config/session checks passed'));
 });
 
 test('actual PostgreSQL: extensible member levels, blacklist CAS and delegation revocation', {skip:!container},async()=>{

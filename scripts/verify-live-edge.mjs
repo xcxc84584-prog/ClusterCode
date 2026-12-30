@@ -55,6 +55,12 @@ export async function verifyLiveEdge({origin,fetcher=fetch,readAsset=path=>readF
   if(!visitorCookie)throw Error('Live visitor cookie missing or invalid');
   const session=await probe('/api/auth/session',{headers:{Cookie:visitorCookie}});
   if(session.res.status!==200||session.data?.identity?.id!==guest.data.identity.id||session.data.identity.type!=='visitor')throw Error('Live visitor session continuity failed');
+  // Reproduce the browser's concurrent config/session startup after the
+  // runtime policy cache expires. No additional identity creation.
+  await sleep(5500);
+  const [config,parallelSession]=await Promise.all([probe('/api/auth/config'),probe('/api/auth/session',{headers:{Cookie:visitorCookie}})]);
+  if(config.res.status!==200||!Number.isInteger(config.data?.revision)||parallelSession.res.status!==200||parallelSession.data?.identity?.id!==guest.data.identity.id)throw Error('Concurrent config/session identity check failed');
+  log('Concurrent config/session checks passed after policy cache expiry.');
   const again=await probe('/api/auth/visitor',{...post,headers:{...post.headers,Cookie:visitorCookie}});
   if(again.res.status!==200||again.data?.identity?.id!==guest.data.identity.id)throw Error('Live visitor re-entry created a different identity');
   const google=await probe('/api/auth/google/start',{...post,headers:{...post.headers,Cookie:visitorCookie}});
