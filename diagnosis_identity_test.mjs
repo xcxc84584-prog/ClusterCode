@@ -282,3 +282,27 @@ test('release smoke checks current assets then safely classifies one real-path n
  assert.ok(logs.some(x=>x.includes('"status":503')&&x.includes('PASSWORD_VERIFIER_UNAVAILABLE')));
  assert.ok(!logs.join(' ').includes('private body'));
 });
+
+test('opt-in production identity bootstrap smoke checks guest cookie continuity without disclosing IDs or credentials',async()=>{
+ const {verifyLiveEdge}=await import('./scripts/verify-live-edge.mjs');
+ const origin='https://clustercode.example.workers.dev';
+ const token='x'.repeat(43),id='synthetic-private-id',logs=[];
+ let creates=0,oauth=0;
+ await verifyLiveEdge({origin,identityBootstrap:true,readAsset:async()=>Buffer.from('expected'),sleep:async()=>{},log:x=>logs.push(x),fetcher:async(url,init)=>{
+  const path=new URL(url).pathname;
+  if(path==='/api/auth/provider')return Response.json({providers:['google']});
+  if(path==='/api/auth/session')return Response.json({identity:init.headers?.Cookie?{id,type:'visitor'}:null});
+  if(path==='/api/diagnosis/execute')return Response.json({code:'INVALID_IDENTITY'},{status:401});
+  if(path==='/api/diagnosis/admin')return Response.json({code:'INVALID_CREDENTIALS'},{status:401});
+  if(path==='/api/auth/visitor'){
+   if(!init.headers.Cookie)creates++;else assert.equal(init.headers.Cookie,'__Host-cc_visitor='+token);
+   return Response.json({identity:{id,type:'visitor'}},{headers:{'Set-Cookie':'__Host-cc_visitor='+token+'; Path=/; Secure; HttpOnly'}});
+  }
+  if(path==='/api/auth/google/start'){oauth++;return Response.json({location:'https://accounts.google.com/o/oauth2/v2/auth?state=private-state'},{headers:{'Set-Cookie':'__Host-cc_oauth='+token+'; Path=/; Secure; HttpOnly'}});}
+  if(path.startsWith('/ui/'))return new Response('expected');
+  return new Response('cc-auth-enabled');
+ }});
+ assert.equal(creates,1);assert.equal(oauth,1);
+ const captured=logs.join(' ');assert.ok(!captured.includes(token)&&!captured.includes(id)&&!captured.includes('private-state'));
+ assert.ok(captured.includes('Live visitor creation'));
+});

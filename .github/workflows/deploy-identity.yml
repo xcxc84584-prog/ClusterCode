@@ -10,6 +10,10 @@ on:
         description: "Only verify the already deployed Worker; no migration, secret update or redeployment"
         type: boolean
         default: false
+      verify_identity_bootstrap:
+        description: "In verify-only mode, test one synthetic visitor session and Google authorization initialization"
+        type: boolean
+        default: false
       confirm_db02:
         description: "Confirm additive migration of the existing dedicated ClusterCode DB02"
         type: boolean
@@ -112,4 +116,5 @@ jobs:
       - name: Verify already deployed Worker (no migrations or secret access)
         env:
           CLUSTER_ORIGIN: ${{ vars.CLUSTER_ORIGIN }}
+          VERIFY_IDENTITY_BOOTSTRAP: ${{ inputs.verify_identity_bootstrap }}
         run: node scripts/verify-live-edge.mjs
