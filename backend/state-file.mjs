@@ -11,9 +11,12 @@ export function openStateDirectory(dir){
   try{mkdirSync(lock,{mode:0o700});}catch(error){if(error.code==='EEXIST')fail('STATE_LOCKED','Another administrator process owns the state directory.');throw error;}
   let closed=false;
   function read(){try{return JSON.parse(readFileSync(path,'utf8'));}catch(error){if(error.code==='ENOENT')return {revision:0,identities:{}};throw error;}}
+  const dbPath=join(root,'database.json');
+  function readDatabase(){try{return JSON.parse(readFileSync(dbPath,'utf8'));}catch(error){if(error.code==='ENOENT')return undefined;throw error;}}
+  function persistDatabase(next,expected){if(closed||(readDatabase()?.revision??0)!==expected)fail('REVISION_CONFLICT','Database topology changed.');const temp=join(root,'.database-'+randomUUID());try{writeFileSync(temp,JSON.stringify(next,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(temp,dbPath);}finally{rmSync(temp,{force:true});}}
   function close(){if(!closed){closed=true;rmSync(lock,{recursive:true});}}
   try{
-    return {initial:read(),persist(next,expected){
+    return {database:{initial:readDatabase(),persist:persistDatabase,topologyStore:{mode:'single-writer',durable:true,load:readDatabase,compareAndSwap:persistDatabase}},initial:read(),persist(next,expected){
       if(closed||read().revision!==expected)fail('REVISION_CONFLICT','Identity state changed.');
       const temp=join(root,'.identity-'+randomUUID());
       try{writeFileSync(temp,JSON.stringify(next,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(temp,path);}

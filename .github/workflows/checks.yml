@@ -20,7 +20,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: node --test test.mjs diagnosis_test.mjs system_test.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
       - run: python -m unittest test_build.py
   chromium:
     runs-on: ubuntu-24.04

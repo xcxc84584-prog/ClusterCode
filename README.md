@@ -34,3 +34,5 @@
 ## System API / 本機管理後端
 
 第二階段的 API Registry、sAPI/mAPI 動態身份、批量契約查詢與三級重製已接入 Diagnosis 命令。Node.js 22+ 可執行 `node backend/admin.mjs --web 8766` 啟動僅限本機開發的管理 WEB CLI（命令窗口輸入 `/admin ""` 登入，密碼驗證尚未實作），也可執行 `node backend/admin.mjs` 使用本地終端。參見 [SYSTEM_API.md](SYSTEM_API.md)。正式 Pages 維持靜態模式，資料庫及正式雲端管理員系統尚未接入。
+
+第三階段 Database System V1：Neon Adapter、DB01/02/03、分片路由、負載均衡、受控遷移與備份、API / Reset / Diagnosis 接入。使用 Node 22+ 與 npm ci；部署步驟、資料安全限制及未完成驗收項目見 [DATABASE.md](DATABASE.md)。

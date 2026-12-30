@@ -152,6 +152,13 @@ def verify_admin(browser):
             expect(page.locator("#diagOutput")).to_contain_text('"identity": "mapi"')
             batch(page,["system api identity reset -Id system.api.available -Revision 1 -Confirm"])
             expect(page.locator("#diagOutput")).to_contain_text('"revision": 2')
+            batch(page,["database cluster list","database node list","database provider describe -Id neon","database topology status","database backup maintenance plan","system api describe -Id database.node.register -Full"])
+            expect(output).to_contain_text('"id": "DB01"')
+            expect(output).to_contain_text('"id": "DB02"')
+            expect(output).to_contain_text('"id": "DB03"')
+            expect(output).to_contain_text("database.node.register")
+            expect(output).to_contain_text('"mode": "single-writer"')
+            expect(output).to_contain_text('"fullBackupDue": false')
             batch(page,["/logout","system api list -Id system.api.available"])
             expect(output).to_contain_text('"status": "signed-out"')
             assert output.inner_text().count("ADMIN_LOGIN_REQUIRED")==2

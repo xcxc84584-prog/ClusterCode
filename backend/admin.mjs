@@ -1,3 +1,4 @@
+import {installDatabase} from './database/index.mjs';
 import {createInterface} from 'node:readline/promises';
 import {createSystem} from './system.mjs';
 import {createDiagnosis} from '../ui/diagnosis-core.mjs';
@@ -11,6 +12,7 @@ if(web&&Object.hasOwn(process.env,'CLUSTER_ADMIN_PASSWORD'))throw new Error('Pas
 const state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-code-admin');
 const token=Symbol('local administrator');
 const system=createSystem({...state,authorize:credential=>credential===token?{id:'local-admin',role:'admin'}:null});
+const database=installDatabase(system,{...state.database,audit:state.audit,healthIntervalMs:5000});
 const source=system.source(token);
 process.once('exit',state.close);
 if(web){
@@ -19,7 +21,7 @@ if(web){
     console.log('Local Diagnosis: http://127.0.0.1:'+port+'/ClusterCode/diagnosis/');
     console.log('Development login: enter /admin "" in the command window. Loopback only; no password authentication.');
   });
-  const stop=()=>server.close(()=>{state.close();process.exitCode=0;});
+  const stop=()=>server.close(async()=>{try{await database.close();}finally{state.close();process.exitCode=0;}});
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }else{
   const cli=createDiagnosis({source});
@@ -33,5 +35,5 @@ if(web){
       readline.close();
     }
   }catch(error){console.error(error.code??'ERROR',error.message);process.exitCode=1;}
-  finally{cli.dispose();state.close();}
+  finally{cli.dispose();try{await database.close();}finally{state.close();}}
 }

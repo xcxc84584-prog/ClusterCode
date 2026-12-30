@@ -152,6 +152,6 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
     const selected=select({...query,type:'mapi'}).filter(r=>r.contract.permissions.every(p=>principal.grants.includes(p)));
     return paginate(selected.map(entry),query,state.revision+':'+generation+':granted');
   }
-  return {register,bind,list,listGranted,revision:()=>state.revision,generation:()=>generation,
+  return {invokeInternal(id,args,context={}){const r=get(id);if(!r.handler)fail('SERVICE_UNAVAILABLE','API is not bound.');return r.handler(args,{...context,principal:undefined});},register,bind,list,listGranted,revision:()=>state.revision,generation:()=>generation,
     identity:id=>entry(get(id)),setIdentity:change,resetAll,checkExtension,invokeExtension};
 }

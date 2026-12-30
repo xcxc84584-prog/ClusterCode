@@ -36,6 +36,7 @@ const sampleRequests={
 const pageSchema={items:'array',total:'integer',nextCursor:'string|null',revision:'integer (API lists only)'};
 export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={}){
   let auditErrors=0;
+  const management=new Map();
   const record=event=>{try{audit({...event,ts:new Date().toISOString()});}catch{auditErrors++;}};
   const api=createApiRegistry({initial,persist});
   const reset=createResetRegistry({revision:api.revision,audit:record});
@@ -98,17 +99,19 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={
   const registerApi=(contract,handler)=>api.register(contract,handler);
   const registerReset=(contract,handler)=>reset.register(contract,handler);
   function source(authContext){
-    return {async execute(request,{signal}={}){
+    return {query(args,context){return this.execute({path:'diagnosis database metrics query',args:{x:args.x,y:args.y,range:args.range}},context);},async execute(request,{signal}={}){
       const actor=await authorize(authContext);
       if(!actor||actor.role!=='admin'||typeof actor.id!=='string'||!actor.id)fail('PERMISSION_DENIED','Administrator authorization required.');
       if(signal?.aborted)fail('CANCELLED','Request cancelled.');
-      const def=commands.get(request?.path);
+      const external=management.get(request?.path);
+      const def=commands.get(request?.path)??external?.def;
       if(!def)fail('SOURCE_UNAVAILABLE','Management operation not implemented.');
       const args=validateArgs(def,request.args??{});
-      const mutation=/^api identity (set|reset)$/.test(def.operation)||/^reset (precise|partial|global)$/.test(def.operation)&&!args.dryrun;
+      const mutation=external?.def.mutation===true||/^api identity (set|reset)$/.test(def.operation)||/^reset (precise|partial|global)$/.test(def.operation)&&!args.dryrun;
       if(mutation)record({event:'system.management.request',operation:def.operation,actor:actor.id});
       try{
-        const result=await operations[def.operation](args,{actor});
+        if(external?.def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');
+        const result=await (external?.handler??operations[def.operation])(args,{actor,signal});
         if(mutation)record({event:'system.management.result',operation:def.operation,actor:actor.id,outcome:'ok'});
         return result;
       }catch(error){
@@ -119,5 +122,5 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={
   }
   // Caller authentication for extensions is the host's responsibility. No
   // unrestricted invocation command or API handler references are exposed.
-  return {source,registerApi,registerReset,bindApi:api.bind,bindReset:reset.bind,invokeExtension:api.invokeExtension,stats:()=>({auditErrors})};
+  return {source,registerApi,registerReset,registerManagement(def,handler){if(!/^diagnosis (?!system )[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){1,6}$/.test(def.path)||commands.has(def.path)||management.has(def.path)||typeof handler!=='function')fail('INVALID_COMMAND','Invalid management registration.');management.set(def.path,{def,handler});return (raw,context={})=>{if(def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');if(context.signal?.aborted)fail('CANCELLED','Request cancelled.');return handler(validateArgs(def,raw??{}),context);};},invokeInternal:api.invokeInternal,bindApi:api.bind,bindReset:reset.bind,invokeExtension:api.invokeExtension,stats:()=>({auditErrors})};
 }

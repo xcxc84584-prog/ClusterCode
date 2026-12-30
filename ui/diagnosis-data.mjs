@@ -1,5 +1,7 @@
 // Runtime-extensible metadata registry. Definitions describe capabilities, not observations.
+import {databaseMetrics} from './database-commands.mjs';
 const DEFAULTS=[
+  ...databaseMetrics,
   {id:'time',label:'Time',kind:'time',dataset:'*',grain:['time']},
   {id:'supplier',label:'Supplier',kind:'category',dataset:'request',grain:['supplier']},
   {id:'database.node',label:'Database node',kind:'category',dataset:'database',grain:['node']},

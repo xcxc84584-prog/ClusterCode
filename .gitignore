@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 
 .cluster-code-admin/
+
+node_modules/
+.env
+.env.*
