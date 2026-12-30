@@ -3,8 +3,10 @@ const one=rows=>rows[0]??null;
 export function createControlStore(sql){
  return {
   async controlGet(){const r=one(await sql`SELECT cc_control_snapshot() AS snapshot`);if(!r?.snapshot)fail('SERVICE_UNAVAILABLE','Control authority unavailable.');return r.snapshot;},
-  async controlConfigure({revision,identities,disabled}){
-   const row=one(await sql`UPDATE cc_control_state SET revision=revision+1,identities=COALESCE(${identities===undefined?null:JSON.stringify(identities)}::jsonb,identities),disabled=COALESCE(${disabled===undefined?null:JSON.stringify(disabled)}::jsonb,disabled) WHERE singleton AND revision=${revision} RETURNING revision`);
+  async controlConfigure({revision,identities,disabled},ctx={}){
+   const row=one(await sql`WITH changed AS (UPDATE cc_control_state SET revision=revision+1,identities=COALESCE(${identities===undefined?null:JSON.stringify(identities)}::jsonb,identities),disabled=COALESCE(${disabled===undefined?null:JSON.stringify(disabled)}::jsonb,disabled) WHERE singleton AND revision=${revision} RETURNING revision),
+   logged AS (INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id,operation) SELECT ${ctx.actor?.id??null}::uuid,${ctx.actor?.role??null},'control.configuration','ok',${ctx.traceId??crypto.randomUUID()}::uuid,'database.control.configure' FROM changed)
+   SELECT revision FROM changed`);
    if(!row)fail('REVISION_CONFLICT','Refresh control state.');return this.controlGet();
   },
   async controlPlan({id,owner,plan,seconds}){

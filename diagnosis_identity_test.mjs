@@ -174,6 +174,8 @@ test('shared PostgreSQL control: global reset across runtimes, identity switch, 
  assert.equal((await run(a,'api identity get -Id iam.provider.list')).items[0].identity,'mapi');
  assert.deepEqual(await b.invokeExtension({kind:'extension',id:'test',grants:['iam.provider.list']},'iam.provider.list',{}),['google']);
  assert.ok((await run(a,'system module list')).items.some(x=>x.id==='diagnosis'&&x.commands.length));
+ const counts=await run(a,'supplier metrics query -Minutes 60');assert.ok(counts.items.some(p=>p.id==='cloudflare'&&p.count>0));
+ const controlLogs=await store.diagnosisLogs({event:'control.configuration'});assert.ok(controlLogs.items.some(r=>r.operation==='database.control.configure'));
 });
 test('catalog bootstrap cannot overwrite later administrator catalog',async()=>{
  let release;const hold=new Promise(r=>release=r);let entered;const waiting=new Promise(r=>entered=r);
@@ -206,6 +208,8 @@ test('global control command wiring, protected password provider and shared API 
  assert.equal((await cmd(b,'supplier capability disable -Capability password.verify -Provider cloudflare -Revision '+change.revision+' -Confirm',headers)).status,503);
  await run(a,'supplier capability disable -Capability google.oauth -Provider google -Revision '+change.revision+' -Confirm');
  assert.deepEqual((await (await b.handle(new Request(origin+'/api/auth/provider'))).json()).providers,[]);
+ const partial=await run(a,'system reset partial -Module net -DryRun');
+ assert.ok(partial.targets.includes('parameter.runtime.edge.netconcurrency'));assert.ok(partial.targets.includes('net.provider.google.oauth'));assert.ok(!partial.targets.includes('parameter.runtime.edge.agenttokenmaxactive'));
  const plan=await run(a,'system reset global -DryRun');
  assert.ok(plan.targets.includes('parameter.runtime.edge.agenttokenmaxactive'));
  assert.equal((await run(b,'system reset status -Id '+plan.id)).status,'planned');

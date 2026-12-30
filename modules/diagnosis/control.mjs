@@ -1,9 +1,14 @@
 import {iamPolicyFields,runtimePolicyFields,runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
 import {uuid} from '../../contracts/public/diagnosis-policy.mjs';
 import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
+const runtimeOwners={
+ iamConcurrency:'iam',agentTokenDefaultSeconds:'iam',agentTokenMaxSeconds:'iam',agentTokenMaxActive:'iam',adminSessionSeconds:'iam',adminSessionMaxActive:'iam',jwksCacheMs:'iam',
+ netConcurrency:'net',networkResponseBytes:'net',databaseConcurrency:'database',identityQueryTimeoutMs:'database',identityNodeMaxActive:'database',identityReplicaHealthMs:'database',identityReplicaMaxLagMs:'database',
+ cleanupBatch:'task',cleanupRounds:'task',mcpConcurrency:'mcp',auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',uiProgressDelayMs:'ui',controlPlanSeconds:'system'
+};
 const resetTargets=[
  ...iamPolicyFields.map(f=>({id:'parameter.iam.policy.'+f.key.toLowerCase(),module:'iam',key:f.key,value:f.value,group:'iam'})),
- ...runtimePolicyFields.map(f=>({id:'parameter.runtime.edge.'+f.key.toLowerCase(),module:'runtime',key:f.key,value:f.value,group:'runtime'})),
+ ...runtimePolicyFields.map(f=>({id:'parameter.runtime.edge.'+f.key.toLowerCase(),module:runtimeOwners[f.key]??'runtime',key:f.key,value:f.value,group:'runtime'})),
  {id:'system.api.identity',module:'system',group:'identities'},
  {id:'net.provider.google.oauth',module:'net',group:'providers'}
 ];
@@ -16,13 +21,13 @@ export function createGlobalControl({call,registry,providers,stats,manifest,comm
  const readProviders=async ctx=>{
   const snap=await state(ctx);
   const metrics=providers.metrics();
-  return {revision:snap.revision,items:providers.list().map(p=>{const enabled=p.configured&&!snap.disabled[p.capability];return {...p,enabled,status:status(p.configured,enabled),health:'unknown',metrics:metrics[p.id]??null};})};
+  return {revision:snap.revision,items:providers.list().map(p=>{const enabled=p.configured===null?null:p.configured&&!snap.disabled[p.capability];return {...p,enabled,status:status(p.configured,enabled),health:'unknown',metrics:metrics[p.id]??null};})};
  };
  const selectors=(scope,a)=>scope==='global'?[]:[...new Set((scope==='precise'?a.target:a.module).map(s=>s.toLowerCase()))].sort();
  function targets(scope,selected){
   if(scope==='precise'){if(selected.length!==1||!byId.has(selected[0]))fail('UNKNOWN_RESET_TARGET','Unknown exact reset target.');return [byId.get(selected[0])];}
-  if(scope==='partial'&&(!selected.length||selected.some(m=>!resetTargets.some(t=>t.module===m))))fail('UNKNOWN_MODULE','Unknown reset module.');
-  return resetTargets.filter(t=>scope==='global'||selected.includes(t.module));
+  if(scope==='partial'&&(!selected.length||selected.some(m=>m!=='runtime'&&!resetTargets.some(t=>t.module===m))))fail('UNKNOWN_MODULE','Unknown reset module.');
+  return resetTargets.filter(t=>scope==='global'||selected.includes(t.module)||selected.includes('runtime')&&t.group==='runtime');
  }
  async function reset(scope,a,ctx){
   admin(ctx);const selected=selectors(scope,a),items=targets(scope,selected);
@@ -63,7 +68,7 @@ export function createGlobalControl({call,registry,providers,stats,manifest,comm
   'diagnosis.system.module.list':async(_a,ctx)=>{registry.replaceState(await state(ctx));return manifest({apiList:registry.list,commands,resetTargets,stats});},
   'diagnosis.api.identity.set':(a,ctx)=>identity(a,ctx,false),
   'diagnosis.api.identity.reset':(a,ctx)=>identity(a,ctx,true),
-  'diagnosis.reset.list':(a)=>paginate(resetTargets.filter(t=>!a.module||a.module.includes(t.module)),a,'global-reset-v1'),
+  'diagnosis.reset.list':(a)=>paginate(resetTargets.filter(t=>!a.module||a.module.includes(t.module)||a.module.includes('runtime')&&t.group==='runtime'),a,'global-reset-v1'),
   'diagnosis.reset.describe':a=>exactIds(a.target).map(id=>{if(!byId.has(id))fail('UNKNOWN_RESET_TARGET',id);return byId.get(id);}),
   'diagnosis.reset.precise':(a,ctx)=>reset('precise',a,ctx),
   'diagnosis.reset.partial':(a,ctx)=>reset('partial',a,ctx),

@@ -178,7 +178,9 @@ parameter get -Id runtime.edge.identityReplicaMaxLagMs
 The Worker and remote Diagnosis transport use the DB02 control authority. Legacy
 Node local admin remains a separate **local maintenance profile**, not an
 alternative global authority. Use the deployed Diagnosis page or remote MCP/CLI
-for shared operations; global writes require a human administrator.
+for shared operations; global writes require a human administrator. The remote
+terminal script supports visitor, masked administrator login and agent modes;
+its credentials exist only in process memory.
 
 - `system config status`: desired configuration revision vector and local runtime
   revision. `system module list` derives API binding, command, event and reset
