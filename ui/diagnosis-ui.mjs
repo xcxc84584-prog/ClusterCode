@@ -1,3 +1,4 @@
+import {createInlineProgress} from './progress.mjs';
 import { createDiagnosis,isAdminLogin } from './diagnosis-core.mjs';
 import { plotMarkup } from './diagnosis-plot.mjs';
 import { palette, normalizeAppearance } from './starlight.mjs';
@@ -68,6 +69,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
       draw(panel,w);
     }
   }
+  const progress=createInlineProgress($('diagProgress'));
   const core=createDiagnosis({source,dataDefinitions,onChartChange:updateChart});
   function readPassword(){return new Promise(resolve=>{
     const dialog=document.createElement('dialog'),form=document.createElement('form'),label=document.createElement('label'),field=document.createElement('input'),button=document.createElement('button');
@@ -86,6 +88,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     historyIndex=history.length;draft='';
     writeInput('');prompt.setAttribute('aria-busy','true');
     const controller=batch=new AbortController();
+    const job=progress.start(t[5],lines.length);let done=0;
     try{
       for(const line of lines){
         if(controller.signal.aborted)break;
@@ -94,10 +97,10 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
           const result=await core.execute(line,{signal:controller.signal,readPassword});
           if(controller.signal.aborted)break;
           if(result?.clear)clear();else if(result!=null)append(result);
-        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}
+        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}finally{job.update(++done);}
       }
       if(controller.signal.aborted)append(t[10]);
-    }finally{batch=null;prompt.removeAttribute('aria-busy');if(!disposed)focusInput();}
+    }finally{job.finish();batch=null;prompt.removeAttribute('aria-busy');if(!disposed)focusInput();}
   }
   function stopBatch(){batch?.abort();}
   // Only the active prompt is editable. Output and old prompts are normal text.

@@ -16,9 +16,11 @@ import { createRoomStore } from './room-store.mjs';
 import { createAgentIndex } from './agent-index.mjs';
 import {createAuthUI} from './auth.mjs';
 import {createLoader} from './loader.mjs';
+import {createInlineProgress} from './progress.mjs';
+import {createTelemetrySink} from './telemetry-client.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 export function mountApp({
-  agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger(),
+  agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger({intervalMs:5000,timeoutMs:10000}),
   attachmentLimits = {count:64, bytes:100 * 1024 * 1024}, authEnabled = false
 } = {}) {
   const store=createPreferenceStore();
@@ -422,10 +424,11 @@ export function mountApp({
     selectionAbort = new AbortController();
     UI.close();refreshSelection();
     const downloading = snapshot.mode === 'download';
+    const progress=inlineProgress.start(selectionLabel());
     const start = performance.now();
     if (downloading) logger.emit('chat.download.started', {count:items.length});
     try{
-      if(downloading)await downloadMessages(items,t,L,{signal:selectionAbort.signal});
+      if(downloading)await downloadMessages(items,t,L,{signal:selectionAbort.signal,onProgress:progress.update});
       else if(snapshot.view==='favorites')rooms.updateMessages(snapshot.room,items.map(m=>m.id),{favorite:false});
       else {
         const ids=new Set(items.map(m=>m.id)),room=snapshot.room;
@@ -440,6 +443,7 @@ export function mountApp({
       });
       if (error.name !== 'AbortError') toast(t('batchFailed'));
     } finally {
+      progress.finish();
       selectionAbort = undefined;
       selectionBusy=false;
       if(selection)refreshSelection();
@@ -712,7 +716,8 @@ export function mountApp({
     copy=translations(lang);apply();render();UI.close();return true;
   }
   const loader=createLoader();
-  const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader});
+  const inlineProgress=createInlineProgress(globalThis.document?.getElementById?.('workspaceProgress'));
+  const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,onChange:()=>globalThis.location?.reload?.()});
   function menu() {
     UI.modal(auth.markup()+UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + '<p class="small">'+esc(t('executionUnavailable'))+'</p>', true);
@@ -825,8 +830,11 @@ export function mountApp({
   document.querySelector('#sideToggle .icon').outerHTML = icon('▥');
   const boot=loader.start(['載入中','Loading','Chargement','読み込み中','Cargando','लोड हो रहा है'][locales.indexOf(lang)]||'Loading', authEnabled?2:1);
   try{apply();render();boot.update(1);}catch(error){boot.finish();throw error;}
-  void auth.ensure().finally(()=>{boot.update(authEnabled?2:1);boot.finish();if(auth.callbackFailed())auth.show();});
-  logger.emit('ui.init');
+  let sinkErrors=-1;
+  const attachTelemetry=()=>{if(authEnabled&&auth.getIdentity()&&logger.stats().sinkErrors!==sinkErrors){sinkErrors=logger.stats().sinkErrors;logger.setSink(createTelemetrySink());}};
+  if(authEnabled){let lastTouch=Date.now();const touch=event=>{if(!event.isTrusted||Date.now()-lastTouch<300000)return;lastTouch=Date.now();void auth.ensure().then(attachTelemetry);};window.addEventListener('pointerdown',touch,{passive:true});window.addEventListener('keydown',touch,{passive:true});}
+  void auth.ensure().finally(()=>{boot.update(authEnabled?2:1);boot.finish();attachTelemetry();if(authEnabled)logger.emit('ui.init');if(auth.callbackFailed())auth.show();});
+  if(!authEnabled)logger.emit('ui.init');
   window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}));
   window.addEventListener('unhandledrejection', () => logger.emit('ui.runtime.error', {source:'unhandledrejection'}));
   return {applyExecutionState,getLocale:()=>lang,setLocale};

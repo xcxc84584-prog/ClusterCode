@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';connect-src 'none';base-uri 'none';form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';connect-src 'none';img-src 'self';base-uri 'none';form-action 'none'">
 <title>Cluster Code · Diagnosis</title>
 <link rel="icon" type="image/svg+xml" href="../ui/favicon.svg">
 <link rel="stylesheet" href="../ui/core.css">
 <link rel="stylesheet" href="../ui/diagnosis.css">
+<link rel="stylesheet" href="../ui/progress.css">
 <script type="module" src="../ui/diagnosis-main.mjs"></script>
 </head>
 <body class="diagnosis">
@@ -17,6 +18,7 @@
   <div id="diagDivider" role="separator" aria-label="Resize chart and terminal panes" aria-orientation="horizontal" aria-valuemin="20" aria-valuemax="80" aria-valuenow="60" tabindex="0" hidden></div>
   <section id="diagTerminal" aria-label="Terminal">
     <pre id="diagOutput" role="log" aria-live="polite" tabindex="0"></pre>
+    <div id="diagProgress" class="cc-inline-progress" hidden role="status"><progress aria-label="Progress"></progress><span data-progress-label></span></div>
     <div id="diagPromptLine" class="diag-prompt-line"><span class="diag-prompt" aria-hidden="true">CC:\&gt;</span><span id="diagInput" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="Commands" enterkeyhint="send" spellcheck="false" autocapitalize="none"></span></div>
   </section>
 </main>

@@ -46,3 +46,5 @@ See [PARAMETER_SYSTEM.md](PARAMETER_SYSTEM.md) for registered parameters, CLI, s
 See [DCAM_ARCHITECTURE.md](DCAM_ARCHITECTURE.md) for the runnable migration, CLI and outstanding gates.
 
 - [NET / IAM deployment candidate](NET_IAM.md)
+
+- [R01–R09 architecture optimization](ARCHITECTURE_REVIEW_V2.md)

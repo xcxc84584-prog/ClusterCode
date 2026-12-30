@@ -1,8 +1,7 @@
 import {createAdminVerifier} from '../modules/iam/admin-password.mjs';
 import {installIamManagement} from '../modules/iam/management.mjs';
-import {createNeonIdentityStore} from '../providers/neon/identity-store.mjs';
 import {installParameters} from '../dcam/control/parameter-system.mjs';
-import {installDatabase} from '../modules/database/index.mjs';
+import {installDatabaseProfile as installDatabase,identityHandler} from '../runtime/database-profile.mjs';
 import {Writable} from 'node:stream';
 import {createInterface} from 'node:readline/promises';
 import {createSystem} from '../runtime/system.mjs';
@@ -23,7 +22,9 @@ const system=createSystem({...state,authorize:credential=>credential===token?{id
 const parameters=installParameters(system,{...state.parameters,audit:state.audit,intervalMs:web?1000:0});
 system.registerFabricParameters(parameters);
 const database=installDatabase(system,{...state.database,audit:state.audit,healthIntervalMs:5000,parameters});
-installIamManagement(system,process.env.DATABASE_URL_2?createNeonIdentityStore({url:process.env.DATABASE_URL_2}):null);
+let identityStore=null;
+if(process.env.DATABASE_URL_2){const {createNeonIdentityStore}=await import('../providers/neon/identity-store.mjs');identityStore=createNeonIdentityStore({url:process.env.DATABASE_URL_2});}
+installIamManagement(system,identityStore,parameters,id=>identityHandler(identityStore,id));
 const source=system.source(token);
 process.once('exit',state.releaseOnExit);
 if(web){

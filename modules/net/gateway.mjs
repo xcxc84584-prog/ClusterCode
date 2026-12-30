@@ -1,11 +1,13 @@
+import {readTelemetry} from './telemetry.mjs';
 const names={visitor:'__Host-cc_visitor',user:'__Host-cc_user',oauth:'__Host-cc_oauth'};
 const cookies=req=>Object.fromEntries((req.headers.get('cookie')||'').split(';').map(s=>s.trim().split('=')).filter(([k,v])=>Object.values(names).includes(k)&&/^[A-Za-z0-9_-]{43}$/.test(v??'')));
 const set=(name,value,age)=>name+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+Math.max(0,Math.floor(age));
-export function createGateway({origin,invoke}){
+export function createGateway({origin,invoke,audit=()=>{}}){
   const base=new URL(origin);
   if(base.protocol!=='https:'||base.origin!==origin)throw Error('Canonical HTTPS origin required.');
   const response=(status,data,extra={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',...extra}});
-  function identityResponse(result){const res=response(200,{identity:result.identity});
+  function identityResponse(result,ctx){
+    try{audit({event:'iam.identity.resolved',outcome:'ok',traceId:ctx.traceId,principalId:result.identity?.id,principalType:result.identity?.type});}catch{}const res=response(200,{identity:result.identity});
     if(result.visitorToken)res.headers.append('Set-Cookie',set(names.visitor,result.visitorToken,result.visitorMaxAge));
     if(result.clearUser)res.headers.append('Set-Cookie',set(names.user,'',0));return res;}
   async function redirect(location,cookie){const res=new Response(null,{status:303,headers:{Location:location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});for(const c of cookie)res.headers.append('Set-Cookie',c);return res;}
@@ -15,20 +17,25 @@ export function createGateway({origin,invoke}){
     if(req.method==='POST'&&(req.headers.get('origin')!==origin||req.headers.get('sec-fetch-site')==='cross-site'))return response(403,{code:'INVALID_ORIGIN'});
     try{
       const args={visitorToken:jar[names.visitor],userToken:jar[names.user]};
-      if(url.pathname==='/api/auth/session'&&req.method==='GET')return identityResponse(await invoke('iam.visitor.ensure',{...args,touch:false,readOnly:true},ctx));
-      if(url.pathname==='/api/auth/visitor'&&req.method==='POST')return identityResponse(await invoke('iam.visitor.ensure',{...args,touch:true},ctx));
+      if(url.pathname==='/api/auth/telemetry'&&req.method==='POST'){
+        const rows=await readTelemetry(req);if(!rows)return response(400,{code:'INVALID_REQUEST'});
+        return response(200,await invoke('iam.telemetry.accept',{...args,rows},ctx));
+      }
+      if(url.pathname==='/api/auth/session'&&req.method==='GET')return identityResponse(await invoke('iam.visitor.ensure',{...args,touch:false,readOnly:true},ctx),ctx);
+      if(url.pathname==='/api/auth/visitor'&&req.method==='POST')return identityResponse(await invoke('iam.visitor.ensure',{...args,touch:true},ctx),ctx);
       if(url.pathname==='/api/auth/provider'&&req.method==='GET')return response(200,{providers:await invoke('iam.provider.list',{},ctx)});
-      if(url.pathname==='/api/auth/google/start'&&req.method==='POST'){
-        const result=await invoke('iam.oauth.begin',{providerId:'google'},ctx);
+      const route=/^\/api\/auth\/([a-z][a-z0-9-]{0,31})\/(start|callback)$/.exec(url.pathname);
+      if(route?.[2]==='start'&&req.method==='POST'){
+        const result=await invoke('iam.oauth.begin',{providerId:route[1]},ctx);
         return response(200,{location:result.location},{'Set-Cookie':set(names.oauth,result.browserToken,result.maxAge)});
       }
-      if(url.pathname==='/api/auth/google/callback'&&req.method==='GET'){
+      if(route?.[2]==='callback'&&req.method==='GET'){
         try{
-          const result=await invoke('iam.oauth.complete',{state:url.searchParams.get('state'),code:url.searchParams.get('code'),denied:url.searchParams.has('error'),browserToken:jar[names.oauth],oldUserToken:jar[names.user]},ctx);
+          const result=await invoke('iam.oauth.complete',{providerId:route[1],state:url.searchParams.get('state'),code:url.searchParams.get('code'),denied:url.searchParams.has('error'),browserToken:jar[names.oauth],oldUserToken:jar[names.user]},ctx);
           return redirect(origin+'/',[set(names.user,result.userToken,result.maxAge),set(names.oauth,'',0)]);
         }catch{return redirect(origin+'/?auth=failed',[set(names.oauth,'',0)]);}
       }
-      if(url.pathname==='/api/auth/logout'&&req.method==='POST')return identityResponse(await invoke('iam.session.revoke',args,ctx));
+      if(url.pathname==='/api/auth/logout'&&req.method==='POST')return identityResponse(await invoke('iam.session.revoke',args,ctx),ctx);
       return response(404,{code:'NOT_FOUND'});
     }catch(e){return response(e.code==='INVALID_IDENTITY'?401:e.code==='BACKPRESSURE'?429:e.code==='UNKNOWN_PROVIDER'?404:503,{code:e.code==='INVALID_IDENTITY'?'INVALID_IDENTITY':e.code==='BACKPRESSURE'?'BACKPRESSURE':e.code==='UNKNOWN_PROVIDER'?'UNKNOWN_PROVIDER':'SERVICE_UNAVAILABLE'});}
   };

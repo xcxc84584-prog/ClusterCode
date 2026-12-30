@@ -109,7 +109,7 @@ export function nativeFileNames(names) {
 }
 
 // A plain native-files ZIP for selected files, not a Chat import archive.
-export async function buildNativeFilesZip(files, readChunks, {maxBytes=MAX_BYTES, signal}={}) {
+export async function buildNativeFilesZip(files, readChunks, {maxBytes=MAX_BYTES, signal,onProgress=()=>{}}={}) {
  if (!Array.isArray(files) || !files.length) throw corrupt();
  if (files.length > MAX_ENTRIES) throw limited();
  signal?.throwIfAborted();
@@ -128,6 +128,7 @@ export async function buildNativeFilesZip(files, readChunks, {maxBytes=MAX_BYTES
   if (i && i % 256 === 0) await new Promise(resolve => setTimeout(resolve, 0));
   signal?.throwIfAborted();
   await zip.add(names[i], file.size, await readChunks(file));
+  onProgress(i+1,files.length);
  }
  signal?.throwIfAborted();
  return zip.finish();
