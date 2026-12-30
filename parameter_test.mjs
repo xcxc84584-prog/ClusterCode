@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createSystem} from './runtime/system.mjs';
 import {installParameters} from './dcam/control/parameter-system.mjs';
-import {installDatabase} from './modules/database/index.mjs';
+import {installDatabaseProfile as installDatabase} from './runtime/database-profile.mjs';
 import {openStateDirectory} from './infrastructure/persistence/state-file.mjs';
 import {createDiagnosis} from './ui/diagnosis-core.mjs';
 import {createCoordinator,emptyTopology} from './modules/database/coordinator.mjs';

@@ -688,12 +688,59 @@ def verify_agent_cards(browser, width, height, dpr):
     print(f"{width}x{height}: cascading modes, sidebar gestures, rename/delete and task transitions passed")
 
 
+def verify_auth_brand(browser):
+    for width,height in ((1280,800),(320,640)):
+        context=browser.new_context(viewport={"width":width,"height":height})
+        page=context.new_page()
+        url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
+        page.goto(url)
+        logo=page.locator('link[rel="icon"]').get_attribute("href")
+        response=context.request.get(url+logo.removeprefix("./"))
+        assert response.ok and "image/svg+xml" in response.headers["content-type"]
+        page.locator("#settings").click()
+        page.locator('[data-act="account"]').click()
+        screen=page.locator(".auth-screen")
+        expect(screen).to_be_visible()
+        expect(screen.locator(".portal-facet")).to_have_count(6)
+        expect(screen.locator('[data-act="authGoogle"]')).to_be_disabled()
+        box=screen.bounding_box()
+        assert box["x"]>=-1 and box["width"]>=width-1,box
+        page.locator(".auth-close").click()
+        context.close()
+
+    context=browser.new_context(viewport={"width":390,"height":844})
+    page=context.new_page()
+    url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
+    html=Path(__file__).with_name("index.html").read_text().replace(
+        "connect-src 'none'","connect-src 'self'").replace("</head>",'<meta name="cc-auth-enabled" content="true"></head>')
+    page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
+    requests=[]
+    def visitor(route):
+        requests.append(route.request.method)
+        route.fulfill(json={"identity":{"type":"visitor","id":"00000000-0000-4000-8000-000000000001"}})
+    page.route("**/api/auth/visitor",visitor)
+    page.goto(url)
+    expect(page.locator("#globalLoader")).to_be_hidden()
+    page.locator("#settings").click()
+    expect(page.locator("#settingsDialog")).to_contain_text("00000000-0000-4000-8000-000000000001")
+    page.locator('[data-act="account"]').click()
+    expect(page.locator('[data-act="authVisitor"]')).to_be_enabled()
+    page.locator('[data-act="authVisitor"]').click()
+    expect(page.locator("#globalLoader")).to_be_hidden()
+    page.locator("#settings").click()
+    expect(page.locator("#settingsDialog")).to_contain_text("00000000-0000-4000-8000-000000000001")
+    assert requests==["POST","POST"],requests
+    context.close()
+    print("Brand favicon, responsive sign-in, offline disabled state, visitor identity and loader passed")
+
+
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
+            verify_auth_brand(browser)
             verify_production(browser)
             verify_responsive(browser)
             for viewport in [(1280, 720), (390, 844), (844, 390), (320, 568)]:

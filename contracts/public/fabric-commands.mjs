@@ -1,5 +1,5 @@
 // Public command metadata only; executable Fabric remains server-side.
-const auditParams=[{name:'Limit',type:'integer'},...['At','Window','From','To','Timezone','Cursor','Trace','Event','Id','Model','Api','Owner','Outcome','User','Level','Search'].map(name=>({name,type:'string'})),{name:'Tag',type:'list'},{name:'Legacy',type:'switch'}];
+const auditParams=[{name:'Limit',type:'integer'},...['At','Window','From','To','Timezone','Cursor','Trace','Event','Id','Model','Api','Owner','Outcome','User','PrincipalType','Level','Search'].map(name=>({name,type:'string'})),{name:'Tag',type:'list'},{name:'Legacy',type:'switch'}];
 export const fabricCommands=[
  {path:'diagnosis fabric topology',operation:'topology',description:'Inspect the validated Fabric module tree.',params:[]},
  {path:'diagnosis fabric topology check',operation:'topology.check',description:'Inspect actual route coverage, tree depth, and local Fabric availability.',params:[]},

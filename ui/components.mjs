@@ -54,12 +54,12 @@ const UI = {
   btn: (i, label, action, cls = 'iconbtn') => '<button class="' + cls + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(i) + '</button>',
   choice: (v, k, on = false) => '<button class="choice" data-act="' + k + '" aria-pressed="' + on + '">' + esc(v) + '</button>',
   title: (v, more = '', closeAction = 'close') => '<div class="row"><strong class="grow">' + v + '</strong>' + more + UI.btn('close', '×', closeAction) + '</div>',
-  modal(html, menu = false) {
+  modal(html, menu = false, variant = '') {
     const overlay = $('#overlay'), dialog = $('#settingsDialog'), active = document.activeElement;
     const replacing = overlay.classList.contains('show');
     if (!replacing) modalOrigin = active;
     const identity = replacing && dialog.contains?.(active) ? active?.dataset?.act : null;
-    dialog.className = 'dialog' + (menu ? ' menu' : '');
+    dialog.className = 'dialog' + (menu ? ' menu' : '') + (variant ? ' '+variant : '');
     dialog.innerHTML = html;
     overlay.inert = false;
     overlay.setAttribute('aria-hidden', 'false');

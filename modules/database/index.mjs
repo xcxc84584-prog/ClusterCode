@@ -1,8 +1,6 @@
 import {apiContract} from '../../contracts/public/api-contract.mjs';
 import {databaseCommands} from '../../contracts/public/database-commands.mjs';
 import {createAdapters} from '../../dcam/data/adapters.mjs';
-import {createNeonControlPlane} from '../../providers/neon/neon-control.mjs';
-import {createNeonAdapter} from '../../providers/neon/neon.mjs';
 import {createCoordinator,parameterGroups} from './coordinator.mjs';
 import {fail} from '../../contracts/primitives.mjs';
 const errors=['INVALID_REQUEST','INVALID_CONFIG','PERMISSION_DENIED','SERVICE_UNAVAILABLE','REVISION_CONFLICT','CONFIRM_REQUIRED','DATABASE_BUSY','NODE_UNAVAILABLE','NO_ELIGIBLE_NODE','DATABASE_REQUEST_FAILED','CHECKSUM_MISMATCH','BACKPRESSURE','INVALID_TARGET','CAPABILITY_UNAVAILABLE','TOPOLOGY_FAULTED','BACKUP_NOT_READY','CONTROL_PLANE_UNCONFIGURED','PROVIDER_CONTROL_FAILED','REPLICA_UNVERIFIED'];
@@ -56,8 +54,8 @@ const examplesOut={
  'metrics.query':{points:[]}
 };
 const sample=op=>listItems[op]?{items:[],total:0,nextCursor:null,revision:0}:examplesOut[op];
-export function installDatabase(system,{adapter=createNeonAdapter({controlPlane:createNeonControlPlane()}),initial,persist,topologyStore,audit,now,healthIntervalMs=0,parameters}={}){
-  const providers=createAdapters();providers.register('neon',adapter);
+export function installDatabase(system,{adapter,initial,persist,topologyStore,audit,now,healthIntervalMs=0,parameters}={}){
+  const providers=createAdapters();if(adapter)providers.register('neon',adapter);
   const db=createCoordinator({adapters:providers,initial,persist,topologyStore,audit,now,healthIntervalMs:healthIntervalMs||5000});
   for(const def of databaseCommands){
     const op=def.operation,id='database.'+op,handler=db.operations[op];

@@ -1,5 +1,8 @@
+import {createAdminVerifier} from '../modules/iam/admin-password.mjs';
+import {installIamManagement} from '../modules/iam/management.mjs';
 import {installParameters} from '../dcam/control/parameter-system.mjs';
-import {installDatabase} from '../modules/database/index.mjs';
+import {installDatabaseProfile as installDatabase,identityHandler} from '../runtime/database-profile.mjs';
+import {Writable} from 'node:stream';
 import {createInterface} from 'node:readline/promises';
 import {createSystem} from '../runtime/system.mjs';
 import {createDiagnosis} from '../ui/diagnosis-core.mjs';
@@ -12,34 +15,45 @@ const origin=process.env.CLUSTER_ADMIN_ORIGIN;
 const host=process.env.CLUSTER_ADMIN_HOST??'127.0.0.1';
 if(web&&host!=='127.0.0.1'&&!origin)throw new Error('Set CLUSTER_ADMIN_ORIGIN for remote administrator access.');
 if(web&&(!Number.isInteger(port)||port<1024||port>65535))throw new Error('Invalid port.');
-if(web&&Object.hasOwn(process.env,'CLUSTER_ADMIN_PASSWORD'))throw new Error('Password authentication is not implemented. Unset CLUSTER_ADMIN_PASSWORD before starting the administrator service.');
+const verifyPassword=createAdminVerifier(process.env.CLUSTER_ADMIN_PASSWORD_HASH);
 const state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-code-admin');
 const token=Symbol('administrator');
 const system=createSystem({...state,authorize:credential=>credential===token?{id:'administrator',role:'admin'}:null});
 const parameters=installParameters(system,{...state.parameters,audit:state.audit,intervalMs:web?1000:0});
 system.registerFabricParameters(parameters);
 const database=installDatabase(system,{...state.database,audit:state.audit,healthIntervalMs:5000,parameters});
+let identityStore=null;
+if(process.env.DATABASE_URL_2){const {createNeonIdentityStore}=await import('../providers/neon/identity-store.mjs');identityStore=createNeonIdentityStore({url:process.env.DATABASE_URL_2});}
+installIamManagement(system,identityStore,parameters,id=>identityHandler(identityStore,id));
 const source=system.source(token);
 process.once('exit',state.releaseOnExit);
 if(web){
-  const server=createAdminWeb({source,origin});
+  const server=createAdminWeb({source,origin,verifyPassword,audit:state.audit});
   server.listen(port,host,()=>{
     console.log('Administrator Diagnosis: '+(origin??'http://127.0.0.1:'+port).replace(/\/$/,'')+'/ClusterCode/diagnosis/');
-    console.log('Administrator login: enter /admin "" in the command window. Password authentication is pending; restrict access at the network/ingress.');
+    console.log('Administrator login: enter /admin and use the hidden password prompt.');
   });
   const stop=()=>server.close(async()=>{try{await parameters.close();await database.close();}finally{await state.close();process.exitCode=0;}});
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }else{
-  const cli=createDiagnosis({source});
+  let expires=0;
+  const localSource={login:async password=>{if(!await verifyPassword(password)){state.audit({event:'iam.admin.login',outcome:'failed',principalType:'admin'});throw Object.assign(Error('Invalid administrator credentials.'),{code:'INVALID_CREDENTIALS'});}expires=Date.now()+3600000;state.audit({event:'iam.admin.login',outcome:'ok',principalId:'administrator',principalType:'admin'});return {status:'authenticated'};},logout:()=>{expires=0;state.audit({event:'iam.admin.logout',outcome:'ok',principalId:'administrator',principalType:'admin'});return {status:'signed-out'};},execute:(request,context)=>{if(expires<=Date.now())throw Object.assign(Error('Administrator login required.'),{code:'ADMIN_LOGIN_REQUIRED'});return source.execute(request,context);}};
+  const cli=createDiagnosis({source:localSource});
   try{
-    const execute=async line=>{const result=await cli.execute(line);if(result!==null&&result!==undefined)console.log(typeof result==='string'?result:JSON.stringify(result,null,2));};
-    if(args.length)await execute(args.join(' '));
-    else{
-      const readline=createInterface({input:process.stdin,output:process.stdout,terminal:!!process.stdin.isTTY});
-      if(process.stdin.isTTY){readline.setPrompt('CC:\\> ');readline.prompt();}
-      for await(const line of readline){try{await execute(line);}catch(error){console.error(error.code??'ERROR',error.message);}if(process.stdin.isTTY)readline.prompt();}
-      readline.close();
-    }
+    if(args.length)throw Error('Use the interactive CLI to authenticate; credentials must not be command-line arguments.');
+    if(!process.stdin.isTTY)throw Error('Interactive terminal required for administrator login.');
+    let muted=false;
+    const output=new Writable({write(chunk,_encoding,callback){if(!muted)process.stdout.write(chunk);callback();}});
+    output.isTTY=true;output.columns=process.stdout.columns;
+    const readline=createInterface({input:process.stdin,output,terminal:true,historySize:0});
+    const readPassword=async()=>{process.stdout.write('Password: ');muted=true;try{return await readline.question('');}finally{muted=false;process.stdout.write('\n');}};
+    try{while(true){
+      const line=await readline.question('CC:\\> ');
+      if(line.trim()==='exit')break;
+      if(/^\s*\/admin\s+["']/i.test(line)){console.error('Use /admin with the hidden password prompt.');continue;}
+      try{const result=await cli.execute(line,{readPassword});if(result!==null&&result!==undefined)console.log(typeof result==='string'?result:JSON.stringify(result,null,2));}catch(error){console.error(error.code??'ERROR',error.message);}
+    }}finally{readline.close();}
+
   }catch(error){console.error(error.code??'ERROR',error.message);process.exitCode=1;}
   finally{cli.dispose();try{await parameters.close();await database.close();}finally{await state.close();}}
 }

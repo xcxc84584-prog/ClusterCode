@@ -19,13 +19,14 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
         return child(packet,index+1,handler,args,context);
       }
       const s=state(id),limit=policy[id]||Infinity;
-      const reject=(code,message)=>{s.rejected++;emit({event:'fabric.rejected',api:packet.id,owner:id,traceId:packet.traceId,outcome:'rejected',code});fail(code,message);};
+      const principal=context.actor??context.principal;const tags=principal?.id?{principalId:principal.id,principalType:principal.role??principal.kind}:{};
+      const reject=(code,message)=>{s.rejected++;emit({...tags,event:'fabric.rejected',api:packet.id,owner:id,traceId:packet.traceId,outcome:'rejected',code});fail(code,message);};
       if(context.signal?.aborted)reject('CANCELLED','Request cancelled before execution.');
       if(s.active>=limit)reject('BACKPRESSURE','Module port is saturated.');
       s.active++;s.accepted++;
       const start=now();
-      const finish=(outcome,error)=>{s.active--;s[outcome==='ok'?'completed':'failed']++;emit({event:'fabric.result',ts:new Date(now()).toISOString(),api:packet.id,owner:id,traceId:packet.traceId,outcome,durationMs:Math.max(0,now()-start),...(error?{code:error.code??'ERROR'}:{})});};
-      emit({event:'fabric.request',ts:new Date(start).toISOString(),api:packet.id,owner:id,traceId:packet.traceId});
+      const finish=(outcome,error)=>{s.active--;s[outcome==='ok'?'completed':'failed']++;emit({...tags,event:'fabric.result',ts:new Date(now()).toISOString(),api:packet.id,owner:id,traceId:packet.traceId,outcome,durationMs:Math.max(0,now()-start),...(error?{code:error.code??'ERROR'}:{})});};
+      emit({...tags,event:'fabric.request',ts:new Date(start).toISOString(),api:packet.id,owner:id,traceId:packet.traceId});
       try{
         const result=handler(args,{...context,traceId:packet.traceId});
         if(result&&typeof result.then==='function')return Promise.resolve(result).then(value=>{finish('ok');return value;},error=>{finish('failed',error);throw error;});

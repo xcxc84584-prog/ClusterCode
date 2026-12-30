@@ -1,0 +1,22 @@
+.portal-mark{--portal-bg:var(--bg,#181818);--portal-primary:var(--border,#a1a1a1);--portal-highlight:var(--text,#ffffff);display:inline-block;vertical-align:middle;flex:none;stroke:none;fill:none}
+.portal-mark.portal-inline[width="32"]{width:32px;height:32px;stroke:none}
+.portal-mark.portal-inline[width="80"]{width:80px;height:80px;stroke:none}
+.portal-mark .portal-bg{fill:var(--portal-bg);stroke:none}
+.portal-mark .portal-facets{stroke:var(--portal-bg);stroke-width:1.2;stroke-linejoin:round}
+.portal-mark .portal-primary{fill:var(--portal-primary)}
+.portal-mark .portal-highlight{fill:var(--portal-highlight)}
+.portal-mark .portal-stop-primary{stop-color:var(--portal-primary)}
+.portal-mark .portal-stop-highlight{stop-color:var(--portal-highlight)}
+.portal-mark .portal-index{fill:none;stroke:var(--portal-primary);stroke-linejoin:round}
+.portal-mark .portal-core{animation:portal-breathe 5s ease-in-out infinite}
+.portal-mark .portal-energy{fill:none;stroke:var(--portal-highlight);stroke-width:2.4;stroke-linecap:round;stroke-dasharray:24 504;opacity:0}
+.portal-mark[data-portal-mode="boot"] .portal-facet>path,.portal-mark[data-portal-mode="loading"] .portal-facet>path{animation:portal-activate .6s ease-out backwards;animation-delay:var(--portal-delay)}
+.portal-mark[data-portal-mode="loading"] .portal-energy{opacity:.95;animation:portal-flow 2.8s linear infinite}
+.portal-mark[data-portal-mode="loading"] .portal-index-inner{stroke:var(--portal-highlight)}
+.portal-mark[data-portal-mode="loading"] .portal-facet[data-pending]{opacity:.42}
+.portal-mark[data-portal-mode="loading"] .portal-facet:not([data-pending]){opacity:1}
+@keyframes portal-breathe{0%,100%{opacity:1}50%{opacity:.72}}
+@keyframes portal-activate{from{opacity:.15}to{opacity:1}}
+@keyframes portal-flow{from{stroke-dashoffset:0}to{stroke-dashoffset:-528}}
+@media(prefers-reduced-motion:reduce){.portal-mark .portal-core,.portal-mark[data-portal-mode] .portal-facet>path,.portal-mark[data-portal-mode] .portal-energy{animation:none}.portal-mark .portal-core{opacity:1}}
+[data-portal-host] > svg{width:100%;height:auto} [data-portal-host]{width:min(112px,100%);margin-inline:auto} .portal-mark{--portal-primary:var(--accent,#a970ff);--portal-highlight:var(--fg,#fff)}

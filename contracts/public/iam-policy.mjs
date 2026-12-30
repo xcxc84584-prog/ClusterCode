@@ -1,0 +1,22 @@
+// One definition used by parameter catalogue, IAM CLI and runtime defaults.
+export const iamPolicyFields=Object.freeze([
+  ['visitorDays','visitordays',7,1,30,'Visitor expiry in days'],
+  ['visitorTouchMin','visitortouchmin',10,1,60,'Minimum visitor touch interval (minutes)'],
+  ['sessionMinutes','sessionminutes',1440,5,43200,'User session lifetime (minutes)'],
+  ['oauthSeconds','oauthseconds',300,60,600,'OAuth state lifetime (seconds)'],
+  ['timeoutMs','timeoutms',15000,1000,60000,'Provider request deadline (milliseconds)']
+].map(([key,arg,value,min,max,description])=>Object.freeze({key,arg,value,min,max,description})));
+export const runtimePolicyDefaults=Object.freeze({
+  iamConcurrency:64,netConcurrency:32,databaseConcurrency:128,networkResponseBytes:262144,
+  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500
+});
+export const runtimePolicyFields=Object.freeze([
+  ['iamConcurrency',1,8192,'IAM admission per edge instance'],
+  ['netConcurrency',1,8192,'NET admission per edge instance'],
+  ['databaseConcurrency',1,8192,'Database admission per edge instance'],
+  ['networkResponseBytes',16384,1048576,'NET provider JSON response limit'],
+  ['jwksCacheMs',1000,3600000,'Google JWKS cache lifetime'],
+  ['identityQueryTimeoutMs',1000,60000,'Identity SQL request deadline'],
+  ['cleanupBatch',1,10000,'Expiry rows per category per batch'],
+  ['cleanupRounds',1,32,'Maximum cleanup batches per invocation']
+].map(([key,min,max,description])=>Object.freeze({key,value:runtimePolicyDefaults[key],min,max,description})));

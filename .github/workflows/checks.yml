@@ -37,7 +37,40 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: python -m pip install playwright==1.62.0
       - run: python -m playwright install --with-deps chromium
       - run: python browser_test.py
       - run: python diagnosis_browser_test.py
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Apply migrations to disposable PostgreSQL
+        env:
+          CC_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$CC_POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < migrations/001-iam.sql
+          docker exec -i "$CC_POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < migrations/002-task-checkpoint.sql
+      - name: Actual IAM and checkpoint adapter SQL
+        env:
+          CC_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: node --test optimization_test.mjs

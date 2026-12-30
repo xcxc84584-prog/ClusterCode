@@ -1,0 +1,98 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createIamRuntime} from './runtime/iam-runtime.mjs';
+import {createNetwork} from './modules/net/transport.mjs';
+import {createAdminVerifier,hashAdminPassword} from './modules/iam/admin-password.mjs';
+import {serveAsset} from './providers/cloudflare/entry.mjs';
+import {createSystem} from './runtime/system.mjs';
+import {identityHandler} from './modules/database/identity-capability.mjs';
+import {installIamManagement} from './modules/iam/management.mjs';
+import {createDiagnosis} from './ui/diagnosis-core.mjs';
+
+const origin='https://cluster.example',clientId='test-client',DAY=86400000;
+function fixture(now){
+  const visitors=new Map(),flows=new Map(),users=new Map(),sessions=new Map(),audit=[];
+  let policy={revision:0,visitorDays:7,visitorTouchMin:10,sessionMinutes:1440,oauthSeconds:300,timeoutMs:15000};
+  return {records:audit,flows,users,sessions,async policy(){return {...policy};},async configure(p){if(p.revision!==policy.revision)throw Object.assign(Error(),{code:'REVISION_CONFLICT'});policy={...policy,...p,revision:policy.revision+1};return {...policy};},
+    async visitor({hash,id,days,touchMin,create,touch,traceId}){let row=visitors.get(hash);if(row&&Date.parse(row.expires_at)>now()){if(touch&&now()-row.last>=touchMin*60000){row.expires_at=new Date(now()+days*DAY).toISOString();row.last=now();}return row;}if(!create)return null;row={id,kind:'visitor',expires_at:new Date(now()+days*DAY).toISOString(),last:now()};visitors.set(hash,row);audit.push({principalId:id,principalType:"visitor",event:"iam.visitor.created",outcome:"ok",traceId});return row;},
+    async putFlow(p){flows.set(p.stateHash,{...p,expires:now()+p.seconds*1000});},
+    async consumeFlow({stateHash,browserHash}){const f=flows.get(stateHash);if(!f||f.browserHash!==browserHash||f.expires<=now())return null;flows.delete(stateHash);return f;},
+    async login(p){const key=p.issuer+'|'+p.subject;let user=users.get(key);if(!user){user={id:p.id,kind:'user',display_name:p.name};users.set(key,user);}if(p.oldHash)sessions.delete(p.oldHash);const row={...user,expires_at:new Date(now()+p.minutes*60000).toISOString()};sessions.set(p.hash,row);audit.push({principalId:user.id,principalType:"user",event:"iam.login",outcome:"ok",provider:p.provider,traceId:p.traceId});return row;},
+    async session({hash}){const s=sessions.get(hash);return s&&Date.parse(s.expires_at)>now()?s:null;},
+    async revoke({hash,traceId}){const s=sessions.get(hash);sessions.delete(hash);if(s)audit.push({principalId:s.id,event:"iam.logout",outcome:"ok",traceId});return s;},
+    async audit(row){audit.push(row);},async logs(){return {items:audit,nextCursor:null};},async cleanup(){}
+  };
+}
+const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+const cookie=res=>res.headers.getSetCookie().map(c=>c.split(';')[0]).filter(c=>!c.endsWith('=')).join('; ');
+function request(runtime,path,{method='GET',jar='',foreign=false}={}){
+ return runtime.handle(new Request(origin+path,{method,headers:{...(method==='POST'?{Origin:foreign?'https://evil.example':origin}:{}),...(jar?{Cookie:jar}:{})}}));
+}
+test('visitor identity is issued once, explicitly touched, expires after 7 days and is not recreated by read-only polling',async()=>{
+ let time=Date.parse('2026-12-30T00:00:00Z');const store=fixture(()=>time),rt=createIamRuntime({store,origin,now:()=>time});
+ assert.equal((await (await request(rt,'/api/auth/session')).json()).identity,null);
+ const first=await request(rt,'/api/auth/visitor',{method:'POST'}),jar=cookie(first),a=(await first.json()).identity;
+ assert.equal(a.type,'visitor');assert.match(jar,/__Host-cc_visitor=/);assert.match(first.headers.getSetCookie()[0],/Secure; HttpOnly; SameSite=Lax/);
+ assert.equal(Date.parse(a.expiresAt)-time,7*DAY);
+ time+=DAY;
+ const read=(await (await request(rt,'/api/auth/session',{jar})).json()).identity;assert.equal(read.expiresAt,a.expiresAt);
+ const next=(await (await request(rt,'/api/auth/visitor',{method:'POST',jar})).json()).identity;assert.equal(next.id,a.id);assert.equal(Date.parse(next.expiresAt)-time,7*DAY);
+ time+=7*DAY+1;
+ const expired=(await (await request(rt,'/api/auth/visitor',{method:'POST',jar})).json()).identity;assert.notEqual(expired.id,a.id);
+ assert.equal((await request(rt,'/api/auth/visitor',{method:'POST',foreign:true})).status,403);
+ assert.equal(store.records.filter(r=>r.event==='iam.visitor.created').length,2);
+});
+test('Google code flow validates RSA signature, nonce, audience and consumes state; logout restores valid visitor',async()=>{
+ const time=Date.parse('2026-12-30T00:00:00Z'),store=fixture(()=>time);
+ const {publicKey,privateKey}=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const jwk={...await crypto.subtle.exportKey('jwk',publicKey),kid:'test-key',alg:'RS256',use:'sig'};
+ let nonce='',badAudience=false,exchangeCount=0;
+ const fetcher=async(url,options)=>{
+   assert.equal(options.redirect,'error');
+   if(url.includes('/certs'))return Response.json({keys:[jwk]});
+   assert.equal(url,'https://oauth2.googleapis.com/token');exchangeCount++;
+   assert.ok(new URLSearchParams(options.body).get('code_verifier'));
+   const header=b64({alg:'RS256',kid:'test-key'}),payload=b64({iss:'https://accounts.google.com',aud:badAudience?'wrong':clientId,sub:'stable-google-id',nonce,iat:time/1000,exp:time/1000+600,name:'Test Account',email_verified:true,email:'test@example.invalid'});
+   const signature=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',privateKey,new TextEncoder().encode(header+'.'+payload));
+   return Response.json({id_token:header+'.'+payload+'.'+Buffer.from(signature).toString('base64url')});
+ };
+ const rt=createIamRuntime({store,origin,google:{clientId,clientSecret:'test-only-secret'},fetcher,now:()=>time});
+ const guest=await request(rt,'/api/auth/visitor',{method:'POST'}),visitorJar=cookie(guest),visitor=(await guest.json()).identity;
+ async function begin(){const start=await request(rt,'/api/auth/google/start',{method:'POST',jar:visitorJar});assert.equal(start.status,200);const url=new URL((await start.json()).location);nonce=url.searchParams.get('nonce');assert.equal(url.searchParams.get('code_challenge_method'),'S256');return {jar:visitorJar+'; '+cookie(start),state:url.searchParams.get('state')};}
+ const a=await begin();
+ const path='/api/auth/google/callback?code=test-code&state='+a.state;
+ assert.match((await request(rt,path,{jar:visitorJar})).headers.get('location'),/auth=failed/);
+ assert.equal(exchangeCount,0);
+ const done=await request(rt,path,{jar:a.jar});assert.equal(done.headers.get('location'),origin+'/');const userJar=cookie(done);
+ const user=(await (await request(rt,'/api/auth/session',{jar:visitorJar+'; '+userJar})).json()).identity;assert.equal(user.type,'user');
+ assert.equal((await request(rt,path,{jar:a.jar})).headers.get('location'),origin+'/?auth=failed');assert.equal(exchangeCount,1);
+ const logout=await request(rt,'/api/auth/logout',{jar:visitorJar+'; '+userJar,method:'POST'});assert.equal((await logout.json()).identity.id,visitor.id);
+ assert.equal((await (await request(rt,'/api/auth/session',{jar:userJar})).json()).identity,null);
+ const b=await begin();const second=await request(rt,'/api/auth/google/callback?code=test-code&state='+b.state,{jar:b.jar});
+ assert.equal((await (await request(rt,'/api/auth/session',{jar:cookie(second)})).json()).identity.id,user.id);
+ badAudience=true;const c=await begin();assert.equal((await request(rt,'/api/auth/google/callback?code=wrong&state='+c.state,{jar:c.jar})).headers.get('location'),origin+'/?auth=failed');
+ assert.ok(store.records.some(r=>r.principalId===user.id&&r.event==='iam.login'));assert.doesNotMatch(JSON.stringify(store.records),/test-only-secret|test-code|test@example/);
+});
+test('network allowlist, shared IAM policy CLI and asset injection',async()=>{
+ const store=fixture(Date.now),token=Symbol(),system=createSystem({authorize:t=>t===token?{id:'admin',role:'admin'}:null});installIamManagement(system,store,undefined,id=>identityHandler(store,id));
+ const cli=createDiagnosis({source:system.source(token)});
+ try{const initial=await cli.execute('iam policy get');assert.equal(initial.visitorDays,7);const next=await cli.execute('iam policy configure -VisitorDays 8 -Revision 0 -Confirm');assert.equal(next.visitorDays,8);assert.equal((await cli.execute('system api list -Module iam')).items.some(x=>x.id==='iam.oauth.begin'),true);await assert.rejects(cli.execute('iam policy configure -VisitorDays 9 -Revision 0 -Confirm'),e=>e.code==='REVISION_CONFLICT');}finally{cli.dispose();}
+ const network=createNetwork({fetcher:()=>{throw Error('must not call');}});await assert.rejects(network.request({id:'unregistered'}),e=>e.code==='UNKNOWN_PROVIDER');
+ assert.throws(()=>network.register('a','http://evil.example','GET'),e=>e.code==='INVALID_PROVIDER');
+ const asset=await serveAsset(new Request(origin+'/'),{fetch:async()=>new Response("<head><meta content=\"connect-src 'none'\"></head>",{headers:{'Content-Type':'text/html'}})});assert.match(await asset.text(),/cc-auth-enabled/);
+});
+test('administrator scrypt password verifier rejects empty/wrong password and accepts correct hash',async()=>{
+ const hash=await hashAdminPassword('test-only-password');assert.doesNotMatch(hash,/test-only-password/);const verify=createAdminVerifier(hash);assert.equal(await verify(''),false);assert.equal(await verify('incorrect-password'),false);assert.equal(await verify('test-only-password'),true);assert.throws(()=>createAdminVerifier(''));
+});
+
+test('telemetry is bound to server-resolved visitor and rejects forged principal',async()=>{
+ const store=fixture(Date.now),events=[],rt=createIamRuntime({store,origin,audit:e=>events.push(e)});
+ const boot=await request(rt,'/api/auth/visitor',{method:'POST'}),jar=cookie(boot),identity=(await boot.json()).identity;
+ const post=(body,cookies=jar)=>rt.handle(new Request(origin+'/api/auth/telemetry',{method:'POST',headers:{Origin:origin,Cookie:cookies},body:JSON.stringify(body)}));
+ assert.equal((await post([{event:'ui.init'}],'')).status,401);
+ assert.equal((await post([{event:'ui.init',principalId:'forged'}])).status,400);
+ assert.equal((await post([{event:'ui.init'}])).status,200);
+ const event=events.find(e=>e.event==='ui.telemetry');
+ assert.equal(event.principalId,identity.id);assert.equal(event.clientReported,true);
+ assert.doesNotMatch(JSON.stringify(events),/__Host-cc_visitor/);
+});

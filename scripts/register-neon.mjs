@@ -2,7 +2,7 @@
 import {randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {createSystem} from '../runtime/system.mjs';
-import {installDatabase} from '../modules/database/index.mjs';
+import {installDatabaseProfile as installDatabase} from '../runtime/database-profile.mjs';
 import {openStateDirectory} from '../infrastructure/persistence/state-file.mjs';
 
 export function neonNodes(env=process.env){

@@ -51,7 +51,7 @@ test('actual CLI and registered APIs share Fabric; identity and declaration chec
   system.registerApi(apiContract('example.read','Example',{},'integer',{request:{},response:1},{defaultIdentity:'mapi',allowedIdentities:['mapi','sapi']}),()=>1);
   assert.equal(system.invokeExtension({kind:'extension',id:'test',grants:['example.read']},'example.read',{}),1);
   assert.throws(()=>system.invokeExtension({kind:'extension',id:'test',grants:[]},'example.read',{}),code('PERMISSION_DENIED'));
-  assert.deepEqual((await cli.execute('fabric resolve -Id system.api.list')).path,['runtime','control','system']);
+  assert.deepEqual((await cli.execute('fabric resolve -Id system.api.list')).path,['runtime','control','management','system']);
   await assert.rejects(cli.execute('fabric resolve -Id missing.read'),code('UNKNOWN_API'));
   await cli.execute('system api list -Limit 1');
   const event=logs.find(e=>e.event==='system.management.result'&&e.operation==='api list');

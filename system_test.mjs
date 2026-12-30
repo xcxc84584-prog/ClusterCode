@@ -133,37 +133,30 @@ test('local state persists via CAS and prevents concurrent admin processes',asyn
   try{const a=openStateDirectory(dir);assert.throws(()=>openStateDirectory(dir),code('STATE_LOCKED'));a.persist({revision:1,identities:{'system.api.available':'mapi'}},0);assert.throws(()=>a.persist({revision:2,identities:{}},0),code('REVISION_CONFLICT'));await a.close();const b=openStateDirectory(dir);assert.equal(b.initial.identities['system.api.available'],'mapi');await b.close();}
   finally{rmSync(dir,{recursive:true,force:true});}
 });
-test('reserved admin commands accept empty login only, preserve offline behavior and never forward credentials',async()=>{
-  const calls=[];
-  const cli=createDiagnosis({source:{login:(password,context)=>{calls.push({password,context});return {status:'authenticated'};},logout:()=>({status:'signed-out'})}});
-  const context={signal:new AbortController().signal};
-  for(const line of ['/admin','/admin ""',"/ADMIN ''"]){
-    assert.equal((await cli.execute(line,context)).status,'authenticated');
-  }
-  assert.deepEqual(calls,Array(3).fill({password:'',context}));
-  for(const line of ['/admin "private"','/admin " "'])await assert.rejects(cli.execute(line),code('PASSWORD_NOT_CONFIGURED'));
+test('reserved admin commands require passwords, allow masked prompt, and preserve offline behavior',async()=>{
+  const calls=[],cli=createDiagnosis({source:{login:(password)=>{calls.push(password);return {status:'authenticated'};},logout:()=>({status:'signed-out'})}});
+  const context={readPassword:async()=> 'test-password-value'};
+  assert.equal((await cli.execute('/admin',context)).status,'authenticated');
+  assert.equal((await cli.execute('/admin "test-password-value"')).status,'authenticated');
+  assert.deepEqual(calls,['test-password-value','test-password-value']);
+  for(const line of ['/admin ""',"/ADMIN ''",'/admin'])await assert.rejects(cli.execute(line),code('PASSWORD_REQUIRED'));
   for(const line of ['/admin private','/admin "private','/admin "" extra'])await assert.rejects(cli.execute(line),code('INVALID_SYNTAX'));
-  assert.equal(calls.length,3);
   assert.match(await cli.execute('help /admin'),/Full administrator session/);
   assert.deepEqual(cli.complete('/ad'),['/admin']);
   assert.deepEqual(cli.complete('/admin "private'),[]);
-  assert.equal((await cli.execute('/logout')).status,'signed-out');
-  cli.dispose();
-  const offline=createDiagnosis();
-  await assert.rejects(offline.execute('/admin ""'),code('SOURCE_UNAVAILABLE'));
-  await assert.rejects(offline.execute('/logout'),code('SOURCE_UNAVAILABLE'));
-  offline.dispose();
+  assert.equal((await cli.execute('/logout')).status,'signed-out');cli.dispose();
+  const offline=createDiagnosis();await assert.rejects(offline.execute('/admin ""'),code('SOURCE_UNAVAILABLE'));offline.dispose();
 });
 
 test('web admin gates execution on a same-origin session, rotates and expires credentials',async()=>{
   let time=10000;
-  const system=make(),server=createAdminWeb({source:system.source(admin),now:()=>time,sessionDurationMs:1000});
+  const system=make(),server=createAdminWeb({source:system.source(admin),verifyPassword:async password=>password==='test-password-value',now:()=>time,sessionDurationMs:1000});
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const origin='http://127.0.0.1:'+server.address().port;
   const post=(path,body,headers={})=>fetch(origin+'/admin/'+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:origin,...headers},body:JSON.stringify(body)});
   const command={path:'diagnosis system api list',args:{limit:1}};
   const execute=cookie=>post('execute',command,cookie?{Cookie:cookie}:{});
-  const login=headers=>post('login',{password:''},headers);
+  const login=headers=>post('login',{password:'test-password-value'},headers);
   const cookieOf=res=>res.headers.get('set-cookie').split(';')[0];
   try{
     const page=await fetch(origin+'/ClusterCode/diagnosis/');
@@ -179,10 +172,10 @@ test('web admin gates execution on a same-origin session, rotates and expires cr
       req.on('error',reject);req.end('{"password":""}');
     });
     assert.equal(badHost,403);
-    const invalid=await post('login',{password:'do-not-log'});assert.equal(invalid.status,400);assert.equal(invalid.headers.get('set-cookie'),null);
+    const invalid=await post('login',{password:'do-not-log'});assert.equal(invalid.status,401);assert.equal(invalid.headers.get('set-cookie'),null);
     assert.doesNotMatch(await invalid.text(),/do-not-log/);
     assert.equal((await post('login',{})).status,400);
-    assert.equal((await post('login',{password:'',role:'admin'})).status,400);
+    assert.equal((await post('login',{password:'test-password-value',role:'admin'})).status,400);
     const logged=await login();assert.equal(logged.status,200);
     const header=logged.headers.get('set-cookie');assert.match(header,/HttpOnly/);assert.match(header,/SameSite=Strict/);assert.match(header,/Path=\/admin\//);assert.match(header,/Max-Age=1/);
     const cookie=cookieOf(logged);
@@ -204,7 +197,7 @@ test('web admin gates execution on a same-origin session, rotates and expires cr
 
 test('configured remote origin exposes full administrator session through HTTPS ingress',async()=>{
   const system=make(),origin='https://admin.cluster.example';
-  const server=createAdminWeb({source:system.source(admin),origin});
+  const server=createAdminWeb({source:system.source(admin),verifyPassword:async password=>password==='test-password-value',origin});
   server.listen(0,'0.0.0.0');await once(server,'listening');
   const target='http://127.0.0.1:'+server.address().port;
   const request=(path,body,headers={})=>new Promise((resolve,reject)=>{
@@ -217,7 +210,7 @@ test('configured remote origin exposes full administrator session through HTTPS 
     const page=await request('/admin');assert.equal(page.status,302);assert.equal(page.headers.location,'/ClusterCode/diagnosis/');
     assert.equal((await request(page.headers.location)).status,200);
     assert.equal((await command('diagnosis system api list',{},'')).status,401);
-    const login=await request('/admin/login',{password:''});
+    const login=await request('/admin/login',{password:'test-password-value'});
     assert.equal(login.status,200);assert.deepEqual(JSON.parse(login.body),{status:'authenticated',mode:'administrator',role:'admin',expiresInSeconds:3600});
     const header=login.headers['set-cookie'][0];assert.match(header,/; Secure/);const cookie=header.split(';')[0];
     const listing=await command('diagnosis system api list',{id:['system.api.available']},cookie);
@@ -225,7 +218,7 @@ test('configured remote origin exposes full administrator session through HTTPS 
     const update=await command('diagnosis system api identity set',{id:['system.api.available'],type:'mapi',revision:0,confirm:true},cookie);
     assert.equal(update.status,200);assert.match(update.body,/"identity":"mapi"/);
     const reset=await command('diagnosis system reset global',{dryrun:true},cookie);assert.equal(reset.status,200);
-    assert.equal((await request('/admin/login',{password:''},{Origin:'http://admin.cluster.example'})).status,403);
+    assert.equal((await request('/admin/login',{password:'test-password-value'},{Origin:'http://admin.cluster.example'})).status,403);
     const logout=await request('/admin/logout',{},{Cookie:cookie});
     assert.match(logout.headers['set-cookie'][0],/; Secure/);
     assert.equal((await command('diagnosis system api list',{},cookie)).status,401);
