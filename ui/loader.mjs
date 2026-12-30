@@ -7,13 +7,14 @@ export function createLoader(host=globalThis.document?.getElementById?.('globalL
   let hideTimer,openedAt=0;
   host.querySelector('[data-portal-host]').innerHTML=portalMarkup('loading');
   const mark=host.querySelector('svg'),bar=host.querySelector('progress'),label=host.querySelector('[data-loading-label]');
+  function close(){host.close();setBrandProgress(mark,1,1);}
   function render(){
     clearTimeout(hideTimer);
-    if(!jobs.size){setBrandProgress(mark,1,1);bar.value=100;if(host.open){const reduced=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;const remaining=reduced?0:Math.max(0,600-(performance.now()-openedAt));if(remaining)hideTimer=setTimeout(()=>{if(!jobs.size&&host.open)host.close();},remaining);else host.close();}return;}
+    if(!jobs.size){setBrandProgress(mark,1,1,host.open);bar.value=100;if(host.open){const reduced=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;const remaining=reduced?0:Math.max(0,600-(performance.now()-openedAt));if(remaining)hideTimer=setTimeout(()=>{if(!jobs.size&&host.open)close();},remaining);else close();}return;}
     const current=[...jobs.values()];
     const known=current.every(job=>job.total!==null);
     label.textContent=current.at(-1).label;
-    if(known){bar.value=current.reduce((n,job)=>n+job.done,0)/current.reduce((n,job)=>n+job.total,0)*100;setBrandProgress(mark,bar.value,100);}
+    if(known){bar.value=current.reduce((n,job)=>n+job.done,0)/current.reduce((n,job)=>n+job.total,0)*100;setBrandProgress(mark,bar.value,100,true);}
     else {bar.removeAttribute('value');setBrandProgress(mark,NaN);}
     bar.setAttribute('aria-label',label.textContent);
     if(!host.open){openedAt=performance.now();host.showModal();}

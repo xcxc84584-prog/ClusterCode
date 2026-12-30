@@ -698,6 +698,8 @@ def verify_auth_brand(browser):
         response=context.request.get(url+logo.removeprefix("./"))
         assert response.ok and "image/svg+xml" in response.headers["content-type"]
         page.locator("#settings").click()
+        offline=page.locator('#settingsDialog [data-act="account"] .account-identity')
+        expect(offline).to_have_text("身份服務無法使用")
         page.locator('[data-act="account"]').click()
         screen=page.locator(".auth-screen")
         expect(screen).to_be_visible()
@@ -760,9 +762,16 @@ def verify_settings_loader_layout(browser):
         expect(detail).to_have_attribute("title", long_name if i%2 else detail.inner_text())
         expect(account.locator("svg path")).to_have_attribute("d",paths["exit" if i%2 else "login"])
         rows=menu.locator(".item")
-        assert rows.last.get_attribute("data-act")=="account"
-        row, icon_box, label_box, name_box, menu_box=(x.bounding_box() for x in (
-            account,account.locator(".icon"),account.locator(".grow"),detail,menu))
+        assert rows.count()==3 and rows.last.get_attribute("data-act")=="account"
+        assert menu.evaluate("el=>el.offsetWidth")<=252
+        pop=menu.evaluate("el=>getComputedStyle(el).animationName")
+        assert pop==("none" if i==3 else "settings-pop"),pop
+        # Read all boxes in the same animation frame: independent Playwright calls
+        # can sample different points of the restored scale/slide transition.
+        row, icon_box, label_box, name_box, menu_box=account.evaluate("""el=>
+            [el,el.querySelector('.icon'),el.querySelector('.grow'),
+             el.querySelector('.account-identity'),el.closest('.settings-menu')]
+            .map(node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};})""")
         assert menu_box["x"]>=0 and menu_box["x"]+menu_box["width"]<=width+1, (width,height,menu_box)
         assert abs(icon_box["y"]+icon_box["height"]/2-name_box["y"]-name_box["height"]/2)<1.5
         assert label_box["x"]+label_box["width"]<=name_box["x"]+1
@@ -772,8 +781,9 @@ def verify_settings_loader_layout(browser):
         screen=page.locator(".auth-screen")
         expect(screen).to_be_visible()
         expect(screen.locator('[data-act="authLogout"]' if i%2 else '[data-act="authGoogle"]')).to_be_enabled()
+        login_animation=screen.locator(".portal-facet>path").first.evaluate("el=>getComputedStyle(el).animationName")
         screen.locator(".auth-close").click()
-        page.evaluate("""async()=>{const {createLoader}=await import('./ui/loader.mjs');window.layoutJob=createLoader().start('Loading');}""")
+        page.evaluate("""async()=>{const {createLoader}=await import('./ui/loader.mjs');window.layoutLoader=createLoader();window.layoutJob=window.layoutLoader.start('Loading');}""")
         loader=page.locator("#globalLoader")
         expect(loader).to_be_visible()
         box, logo, status=(x.bounding_box() for x in (loader,loader.locator("[data-portal-host]"),loader.locator(".loader-status")))
@@ -782,13 +792,23 @@ def verify_settings_loader_layout(browser):
         assert box["x"]==box["y"]==0 and box["width"]==width and box["height"]==height
         style=loader.evaluate("""el=>{const s=getComputedStyle(el);return [s.borderTopWidth,s.outlineStyle,s.boxShadow,s.backgroundColor,getComputedStyle(document.body).backgroundColor,getComputedStyle(el,'::backdrop').backgroundColor]}""")
         assert style[:3]==["0px","none","none"] and len(set(style[3:]))==1,style
-        animation=loader.locator(".portal-index-inner").evaluate("el=>getComputedStyle(el).animationName")
-        assert animation==("none" if i==3 else "portal-orbit"),animation
+        animation=loader.locator(".portal-facet>path").first.evaluate("el=>getComputedStyle(el).animationName")
+        assert animation==login_animation==("none" if i==3 else "portal-activate"),(animation,login_animation)
         assert loader.locator("progress").get_attribute("value") is None
-        page.evaluate("window.layoutJob.finish()")
+        # Completing a fast task must not switch the portal into idle before hiding it.
+        page.evaluate("""window.layoutJob.finish()""")
+        if i!=3 and loader.is_visible():
+            expect(loader.locator(".portal-mark")).to_have_attribute("data-portal-mode","loading")
+        expect(loader).to_be_hidden()
+        # The same shared loader must restart activation even on a fast, known-total job.
+        result=page.evaluate("""()=>{const job=window.layoutLoader.start('Loading',2);
+            const host=document.querySelector('#globalLoader'),mark=host.querySelector('.portal-mark');
+            const activation=getComputedStyle(mark.querySelector('.portal-facet>path')).animationName;
+            job.update(2);job.finish();return {active:host.open,mode:mark.dataset.portalMode,activation,value:host.querySelector("progress").value};}""")
+        assert result=={"active":i!=3,"mode":"idle" if i==3 else "loading","activation":animation,"value":100},result
         expect(loader).to_be_hidden()
         context.close()
-    print("Settings identity rows and exact-centered borderless loader passed six locales, six viewports, light/dark and reduced motion")
+    print("Compact animated settings and centered login-style loader (including repeat opening) passed six locales, six viewports, light/dark and reduced motion")
 
 
 if __name__ == "__main__":

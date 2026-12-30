@@ -17,9 +17,9 @@ export function createAuthUI({enabled=false,locale=()=> 'zh-TW',fetcher=globalTh
   function markup(){
     const {identity,error}=client.snapshot(),w=t(),user=identity?.type==='user';
     const name=user?(identity.name||identity.id):identity?.id?w[2]+' · '+identity.id:'';
-    const detail=name?'<span class="account-identity ellipsis" title="'+esc(name)+'">'+esc(name)+'</span>':'';
-    return '<div class="account-section">'+UI.item(user?'exit':'login',user?w[1]:w[0],'account',detail)
-      +(error||!enabled?'<p class="account-status small" role="status">'+esc(w[5])+'</p>':'')+'</div>';
+    const status=error||!enabled?w[5]:'',summary=[name,status].filter(Boolean).join(' · ');
+    const detail=summary?'<span class="account-identity ellipsis" title="'+esc(summary)+'">'+esc(status||name)+'</span>':'';
+    return '<div class="account-section">'+UI.item(user?'exit':'login',user?w[1]:w[0],'account',detail)+'</div>';
   }
   function show(){
     const {identity,error}=client.snapshot();const w=t(),user=identity?.type==='user';
