@@ -1,5 +1,6 @@
 import { createCommandRegistry } from './diagnosis-command.mjs';
 import { createWindows,RANGES,TYPES } from './diagnosis-windows.mjs';
+import {databaseCommands} from './database-commands.mjs';
 import {systemCommands} from './system-commands.mjs';
 
 const str=(name,required=false)=>({name,type:'string',required});
@@ -47,7 +48,7 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       return await source.execute({path:'diagnosis '+path,args:{...p}},{signal:ctx.signal});
     });
   };
-  for(const definition of systemCommands)registry.register({...definition,run:(args,{signal}={})=>{
+  for(const definition of [...systemCommands,...databaseCommands])registry.register({...definition,run:(args,{signal}={})=>{
     if(typeof source?.execute!=='function')fail('SOURCE_UNAVAILABLE','No management service connected.');
     return source.execute({path:definition.path,args:{...args}},{signal});
   }});
@@ -62,8 +63,6 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   remote('supplier service list','List service-to-provider mappings.',listParams);
   remote('supplier service switch','Request validated supplier switch.',[str('Service',true),str('Provider',true),str('Revision',true)],true);
   remote('supplier node list','List provider resource nodes.',listParams);
-  remote('database cluster list','List database clusters.',listParams);
-  remote('database node list','List database nodes.',listParams);
   remote('database replication status','Inspect database replication.',[str('Cluster')]);
   remote('system health check','Request a real health check.',[str('Provider')]);
   remote('system resource list','List registered resources.',listParams);

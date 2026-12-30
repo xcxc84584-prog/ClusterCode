@@ -20,7 +20,8 @@ async function post(path,request,{signal}={}){
 mountDiagnosis({source:{
   login:(password,context)=>post('login',{password},context),
   logout:context=>post('logout',{},context),
-  execute:(request,context)=>post('execute',request,context)
+  execute:(request,context)=>post('execute',request,context),
+  query:(args,context)=>post('execute',{path:'diagnosis database metrics query',args:{x:args.x,y:args.y,range:args.range}},context)
 }});`;
 // Explicit loopback development runtime; this is not a production password authenticator.
 export function createAdminWeb({source,now=Date.now,sessionDurationMs=3600000}){

@@ -1,0 +1,87 @@
+# Cluster Code Database System — Stage 3 V1
+
+Baseline main 999e90a (PR #10). Local coordinator and managed JSON storage, real Neon HTTP adapter, no new management UI, no business-module migration, no seeded production data.
+
+## Architecture and constraints
+
+- Trusted root composes System API/Reset Registry and database/index.mjs. Database index composes coordinator and adapter registry. Coordinator calls injected adapter APIs and routing child, never imports Neon or modifies another module's private state. Neon is an adapter leaf; cross-layer management uses System registration. Existing shared exported registry helpers are reused. Complete repository-wide physical balanced-binary dependency tree remains a Stage 6 gate.
+- Topology (128 nodes, 256 logical shards per DB01/DB02, 128 backup entries) persists by revision CAS and atomic rename under existing local state directory lock. One writer process only; no distributed fencing or HA. A shared durable topology adapter alone is insufficient for safe distributed migration.
+- DB01: rebuildable records, TTL 1s–24h, explicit bounded cleanup. Existing keys use assigned shard; failure is not silently redirected. DB02: permanent records pinned to a primary; unassigned shards allocated based on eligible-node load, shard-count tie-breaking. DB03: independent logical backup storage only.
+- Driver: pinned official Neon HTTP queries/noninteractive transactions; fixed parameterized statements, 15s fetch timeout. A failure can mean unknown commit status; no automatic write retry. Managed records and same-shard batches only, no raw SQL gateway. Put/delete are value-idempotent (TTL recalculated for DB01), no exactly-once ledger.
+- Health: validate then admit; bounded background probes (four stale nodes per 5s tick). Unknown health or expired health is not eligible. Score based on observed capacity if known, active count, EWMA latency, failure fraction. Missing measurements excluded. Global 128 and configurable per-node 1–64 concurrent requests; fail-fast, no backlog. Circuit breaker. No claim of real Neon throughput.
+- Neon project/branch/compute metadata is optional declared metadata. Endpoint and storage identity marker checked. Copied marker cannot prove replica branch membership; replicas require injected trusted provider topology verifier, default rejects them. No automatic promotion. Provider quota, billing transfer, replication lag, backup progress unavailable rather than fabricated.
+- DB events use existing structured audit sink; no SQL, record keys, values or secrets in DB event logs. Process-local metrics bounded to 2,000 request samples; no durable time-series store.
+- DB02 maintenance quiesces gateway operations locally. Source retained; target with different data rejected. If topology commit fails, unreferenced copy is left for checksum-verified retry. Restore staged by default. Activation requires drained prior primary, explicit -AcceptDataLoss and confirmation. No seamless live migration or automatic replication. External writes to the managed schema unsupported.
+- DB03 backup covers one shard or all allocated DB02 shards with topology metadata, max 10,000 rows / 4 MB serialized payload. Larger full backup fails closed; use individual shards. SHA-256 checksum, independent declared storage group, explicit deletion/retention selection; automatic retention/incremental backup deferred. Backup/index not a cross-system transaction; crashes may leave orphan backup or dangling index; no automatic reconciliation. No arbitrary PostgreSQL database dump.
+
+## Local deployment
+
+Node 22+, npm ci. Use dedicated Neon databases/branches for separate data/backup storage groups; independent projects/failure domains recommended. Never use the same database as backup; don't reuse an incompatible cluster_code schema. Set DATABASE_URL, DATABASE_URL_2, DATABASE_URL_3, or another DATABASE_URL_* environment reference on server; no URL in Diagnosis.
+
+    npm ci
+    node backend/admin.mjs --web 8766
+
+Open local terminal URL, enter /admin "". Development-only session; no public passwordless service.
+
+Example placeholders, refresh revision after each topology mutation:
+
+    database topology get
+    database node register -Id db-a -Cluster DB02 -Group data-a -Endpoint ep-your-endpoint.region.aws.neon.tech -Credential DATABASE_URL -Revision 0 -Confirm
+    database node validate -Id db-a -Revision 1 -Confirm
+    database node health -Id db-a
+    database cluster list
+    database node list -Cluster DB01,DB02
+    database routing status
+    system api list -Module database -Limit 100
+    system api describe -Id database.node.register,database.backup.restore -Full
+    system api example -Id database.storage.read,database.storage.write
+
+Distinct storage group and endpoint per independent node. Pending nodes not admitted. Restart begins with unknown health; wait for probe/check manually. Prefer interactive or web runtime; one-shot CLI processes start with fresh health.
+
+## Service APIs
+
+Trusted host dispatch via system.invokeInternal(id,args). Existing invokeExtension(principal,id,args) checks identity/grants. Only storage.read/write/delete start as mAPI, isolated to authenticated extension namespace. Raw database operations, node/backup/provider management and reset locked sAPI. Trusted provider registration accepts implementation object, not remotely supplied code. Management mutations require independent topology revision and confirmation; existing Reset uses System API identity revision.
+
+- database.query: {cluster:"DB02",namespace:"app",key:"x",consistency:"strong"} → {found:true,value:...} or {found:false}.
+- database.execute: {cluster:"DB02",namespace:"app",key:"x",type:"put",value:...} → {committed:true,count:1}.
+- database.transaction: {operations:[{namespace:"app",key:"x",type:"put",value:1},...]} → same-shard atomic batch or CROSS_SHARD_TRANSACTION. DB01 put requires ttlMs.
+- database.storage.read/write/delete: {key:"x",cluster:"DB02",...} (write adds value); namespace derived from authenticated extension. Caller-supplied namespace/type/operations rejected.
+- database.provider.register/unregister: trusted host only, cannot remove provider with nodes.
+- Management areas and registered contracts: ui/database-commands.mjs and system api describe. database aliases diagnosis database.
+
+## Migration and backup
+
+    database shard locate -Namespace app -Key x
+    database shard list -Cluster DB02
+    database shard migrate -Cluster DB02 -Shard 7 -Target db-b -Revision <current> -Confirm
+    database backup create -Shard 7 -Target archive-a -Revision <current> -Confirm
+    database backup create -All -Revision <current> -Confirm
+    database backup list
+    database backup verify -Id <backup-id>
+    database backup restore -Id <backup-id> -Shard 7 -Target db-c -Revision <current> -Confirm
+
+For a full backup, choose shard for restore. Optional activation switches route only after verification and prior primary drained, using -Activate -AcceptDataLoss -Confirm. Changes since backup may be lost. Retention operator-controlled with backup list and backup delete -Id <backup-id> -Revision <current> -Confirm. Old source data deliberately retained. Releasing underlying storage is separate from node removal.
+
+## Metrics and resets
+
+Diagnosis chart axes: database.capacity.used (observed size, not quota), database.capacity.total/remaining (unknown for current adapter → no points), database.request.active/count/latency/failure-rate; time or database.node axes. Recent in-memory measurements, not billing telemetry:
+    database metrics query -X time -Y database.request.latency -Range 1h
+
+    system reset precise -Target database.metrics -DryRun
+    system reset partial -Module database -DryRun
+    system reset global -DryRun
+
+Use existing preview and confirmation workflow. No deletion of business data, credentials, backups or durable shard index. Topology-cache reset revalidates memory-resident index.
+
+## Verification and outstanding gates
+
+    npm test
+    python -m unittest test_build.py
+
+Test-only adapter exercises routing, mAPI isolated grants, TTL, migration, backup/recovery/checksum, CAS, backpressure and 1,000 record writes/reads. Does not prove actual Neon behavior. Optional explicit disposable integration:
+
+    CLUSTER_NEON_TEST=1 DATABASE_URL_TEST='<disposable Neon URL>' node --test database_test.mjs
+
+Creates managed schema in that disposable DB and inserts/deletes an isolated record. Never falls back to production DATABASE_URL. Actual multi-project Neon E2E, provider topology/quotas, distributed coordinator, incremental backup, scalable bulk export, automated retention/scheduling and persistent telemetry are unverified or deferred. Stage 4 must review before public deployment; do not mark every PRD acceptance gate complete.
+
+Reference: official Neon serverless driver (https://neon.com/docs/serverless/serverless-driver) and replica guide (https://neon.com/docs/guides/read-replica-guide).

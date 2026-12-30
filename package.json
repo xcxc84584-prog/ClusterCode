@@ -1,0 +1,14 @@
+{
+  "name": "cluster-code",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test.mjs diagnosis_test.mjs system_test.mjs database_test.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "1.2.2"
+  }
+}
