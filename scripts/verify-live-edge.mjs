@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const safeCode=value=>typeof value==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(value)?value:'UNAVAILABLE';
 const assets=['ui/diagnosis.css','ui/workspace.css'];
-export async function verifyLiveEdge({origin,fetcher=fetch,readAsset=path=>readFile(new URL('../dist/'+path,import.meta.url)),sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=console.log}={}){
+export async function verifyLiveEdge({origin,fetcher=fetch,readAsset=path=>readFile(new URL('../dist/'+path,import.meta.url)),sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=console.log,identityBootstrap=false}={}){
  let target;
  try{target=new URL(origin);}catch{throw Error('Invalid canonical Worker origin');}
  if(target.protocol!=='https:'||target.origin!==origin||!/^clustercode\.[a-z0-9-]+\.workers\.dev$/.test(target.hostname))throw Error('Use the dedicated clustercode Worker origin');
@@ -40,5 +40,27 @@ export async function verifyLiveEdge({origin,fetcher=fetch,readAsset=path=>readF
  log(JSON.stringify({check:'admin-negative',status:login.status,code,elapsedMs:Date.now()-started,trace:/^[0-9a-f-]{36}$/i.test(trace)?trace:null,ray:/^[0-9a-f]{8,32}-[A-Z]{3}$/i.test(ray)?ray:null,setCookie:cookie}));
  if(login.status!==401||code!=='INVALID_CREDENTIALS'||cookie)throw Error('Live hosted administrator cryptographic verification failed');
  log('Live hosted administrator verifier rejected a synthetic password. Real password requires owner acceptance.');
+ if(identityBootstrap){
+  const post={method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:'{}'};
+  const probe=async(path,init={})=>{
+   const start=Date.now(),res=await request(path,init);let data=null;
+   if((res.headers.get('content-type')??'').includes('application/json'))try{data=await res.json();}catch{}
+   const code=safeCode(data?.code),trace=res.headers.get('x-cc-trace-id')??'',ray=res.headers.get('cf-ray')??'';
+   log(JSON.stringify({check:path,status:res.status,code,elapsedMs:Date.now()-start,trace:/^[0-9a-f-]{36}$/i.test(trace)?trace:null,ray:/^[0-9a-f]{8,32}-[A-Z]{3}$/i.test(ray)?ray:null,setCookie:res.headers.has('set-cookie')}));
+   return {res,data};
+  };
+  const guest=await probe('/api/auth/visitor',post);
+  if(guest.res.status!==200||guest.data?.identity?.type!=='visitor'||!guest.data.identity.id)throw Error('Live visitor bootstrap failed');
+  const visitorCookie=guest.res.headers.getSetCookie().map(line=>line.split(';')[0]).find(line=>/^__Host-cc_visitor=[A-Za-z0-9_-]{43}$/.test(line));
+  if(!visitorCookie)throw Error('Live visitor cookie missing or invalid');
+  const session=await probe('/api/auth/session',{headers:{Cookie:visitorCookie}});
+  if(session.res.status!==200||session.data?.identity?.id!==guest.data.identity.id||session.data.identity.type!=='visitor')throw Error('Live visitor session continuity failed');
+  const again=await probe('/api/auth/visitor',{...post,headers:{...post.headers,Cookie:visitorCookie}});
+  if(again.res.status!==200||again.data?.identity?.id!==guest.data.identity.id)throw Error('Live visitor re-entry created a different identity');
+  const google=await probe('/api/auth/google/start',{...post,headers:{...post.headers,Cookie:visitorCookie}});
+  const location=google.data?.location;let oauthOrigin=null;try{oauthOrigin=new URL(location).origin;}catch{}
+  if(google.res.status!==200||oauthOrigin!=='https://accounts.google.com'||!google.res.headers.getSetCookie().some(line=>/^__Host-cc_oauth=[A-Za-z0-9_-]{43};/.test(line)))throw Error('Live Google authorization initialization failed');
+  log('Live visitor creation, cookie continuity, visitor re-entry and Google authorization initialization passed; callback requires user consent. Synthetic visitor and OAuth flow expire under existing policy.');
+ }
 }
-if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1])await verifyLiveEdge({origin:process.env.CLUSTER_ORIGIN});
+if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1])await verifyLiveEdge({origin:process.env.CLUSTER_ORIGIN,identityBootstrap:process.env.VERIFY_IDENTITY_BOOTSTRAP==='true'});
