@@ -1,0 +1,55 @@
+{
+  "version": 3,
+  "root": "runtime",
+  "nodes": {
+    "runtime": [
+      "control",
+      "execution"
+    ],
+    "control": [
+      "management",
+      "iam"
+    ],
+    "management": [
+      "system",
+      "parameter"
+    ],
+    "iam": [
+      "account",
+      "session"
+    ],
+    "execution": [
+      "services",
+      "database"
+    ],
+    "services": [
+      "net",
+      "extension"
+    ],
+    "database": [
+      "address",
+      "storage"
+    ],
+    "system": [
+      "task"
+    ],
+    "parameter": [],
+    "account": [],
+    "session": [],
+    "net": [],
+    "extension": [],
+    "address": [],
+    "storage": [],
+    "task": []
+  },
+  "apiOwners": {
+    "system": "system",
+    "fabric": "system",
+    "parameter": "parameter",
+    "database": "database",
+    "iam": "iam",
+    "net": "net",
+    "task": "task"
+  },
+  "trustedRegistrationOwner": "extension"
+}

@@ -6,12 +6,13 @@ import argparse
 
 ROOT = Path(__file__).resolve().parent
 ROUTE = "/ClusterCode/"
-TYPES = {".html": "text/html", ".css": "text/css", ".mjs": "text/javascript"}
+TYPES = {".html": "text/html", ".css": "text/css", ".mjs": "text/javascript", ".svg": "image/svg+xml"}
 ASSETS = {"": ROOT / "index.html", "index.html": ROOT / "index.html"}
 ASSETS.update({"diagnosis/": ROOT / "diagnosis" / "index.html", "diagnosis/index.html": ROOT / "diagnosis" / "index.html"})
 ASSETS.update({"ui/" + p.name: p for p in (ROOT / "ui").iterdir()
-               if p.suffix in (".css", ".mjs") and not p.is_symlink()})
+               if (p.suffix in (".css", ".mjs") or p.name == "favicon.svg") and not p.is_symlink()})
 
+ASSETS.update({"contracts/public/" + p.name: p for p in (ROOT / "contracts/public").glob("*.mjs") if p.is_file() and not p.is_symlink()})
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):

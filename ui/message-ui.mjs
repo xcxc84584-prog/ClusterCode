@@ -92,7 +92,7 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
 
 // Same native-file semantics as Chat: one file retains its original type;
 // multiple files (including text-only messages) form one collision-safe ZIP.
-export async function downloadMessages(messages,t,L,{signal} = {}) {
+export async function downloadMessages(messages,t,L,{signal,onProgress} = {}) {
   const files=[];
   let size = 22;
   for(const m of messages){
@@ -109,6 +109,6 @@ export async function downloadMessages(messages,t,L,{signal} = {}) {
   }
   if(!files.length)return;
   if(files.length===1){downloadLocal(files[0].blob,files[0].name);return;}
-  const zip=await buildNativeFilesZip(files.map(f=>({...f,size:f.blob.size})), f=>f.blob.stream(), {signal});
+  const zip=await buildNativeFilesZip(files.map(f=>({...f,size:f.blob.size})), f=>f.blob.stream(), {signal,onProgress});
   downloadLocal(zip,'Cluster-Code-Files.zip');
 }

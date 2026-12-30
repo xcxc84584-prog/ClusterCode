@@ -14,8 +14,12 @@ def build():
     (OUT / "diagnosis").mkdir()
     shutil.copyfile(ROOT / "diagnosis" / "index.html", OUT / "diagnosis" / "index.html")
     for path in sorted((ROOT / "ui").iterdir()):
-        if path.is_file() and not path.is_symlink() and path.suffix in {".mjs", ".css"}:
+        if path.is_file() and not path.is_symlink() and (path.suffix in {".mjs", ".css"} or path.name == "favicon.svg"):
             shutil.copyfile(path, OUT / "ui" / path.name)
+    (OUT / "contracts/public").mkdir(parents=True)
+    for path in sorted((ROOT / "contracts/public").glob("*.mjs")):
+        if path.is_file() and not path.is_symlink():
+            shutil.copyfile(path, OUT / "contracts/public" / path.name)
     (OUT / ".nojekyll").touch()
 
 

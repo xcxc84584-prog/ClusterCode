@@ -1,0 +1,26 @@
+/* Cluster New-o2 V13 sign-in layout; colors inherit the existing ClusterCode palette. */
+.dialog.auth-screen{position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;border:0;border-radius:0;background:var(--bg);padding:0;display:grid;place-items:center;overflow:auto;color:var(--text);box-shadow:none}
+.auth-screen .auth-close{position:absolute;top:max(18px,env(safe-area-inset-top));right:max(20px,env(safe-area-inset-right))}
+.auth-entry-page{width:min(460px,90vw);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;transform:translateY(-7vh);text-align:center}
+.auth-brand{display:flex;flex-direction:column;align-items:center;justify-content:center;border-right:1px solid var(--line);min-height:156px;padding:12px 16px}
+.auth-brand [data-portal-host]{width:clamp(68px,14vw,112px)}
+.auth-brand h1{font-family:Arial,Helvetica,sans-serif;font-weight:500;font-size:clamp(23px,5.5vw,30px);letter-spacing:-1.5px;line-height:1.15;white-space:nowrap;margin:12px 0 0}
+.auth-entry{min-width:0;padding:8px 18px}
+.auth-actions{display:grid;grid-template-columns:minmax(0,1fr)}
+.auth-actions button{display:flex;align-items:center;justify-content:flex-start;gap:12px;text-align:left;min-height:44px;padding:12px 8px;font-size:clamp(12px,3.4vw,15px);line-height:1.22;color:var(--text)}
+.auth-actions button+button{border-top:1px solid var(--line)}
+.auth-actions button:hover{color:var(--accent);background:var(--raised)}
+.auth-actions button span{text-decoration:underline;text-underline-offset:4px;overflow-wrap:anywhere}
+.auth-entry p{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.auth-entry-page footer{position:fixed;top:calc(50vh + 5vh);left:0;right:0;color:var(--muted);font-size:12px}
+.global-loader{position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;border:0;background:var(--bg);color:var(--text);padding:0;place-content:center;justify-items:center;gap:12px}
+.global-loader[open]{display:grid}
+.global-loader:not([open]){display:none}
+.global-loader progress{width:160px;height:6px;accent-color:var(--accent)}
+.global-loader [data-loading-label]{font-size:13px;color:var(--muted);text-align:center}
+.global-loader::backdrop{background:var(--bg)}
+@media(max-width:400px){.auth-brand,.auth-entry{padding:8px 10px}.auth-actions button{font-size:12px;gap:8px;padding:10px 4px}}
+@media(max-height:450px){.auth-entry-page{transform:none}.auth-entry-page footer{display:none}}
+.overlay.show .dialog.auth-screen,.overlay .dialog.auth-screen{transform:none;left:0;top:0;right:0;bottom:0;background:var(--bg)}
+.auth-screen,.global-loader{--fg:var(--text)}
+.auth-entry-page footer{position:absolute;top:calc(50vh + 5vh)}

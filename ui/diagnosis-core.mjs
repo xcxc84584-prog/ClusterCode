@@ -1,7 +1,11 @@
+import {taskCommands} from '../contracts/public/task-apis.mjs';
+import {iamCommands} from '../contracts/public/iam-apis.mjs';
+import {fabricCommands} from './fabric-commands.mjs';
 import { createCommandRegistry } from './diagnosis-command.mjs';
 import { createWindows,RANGES,TYPES } from './diagnosis-windows.mjs';
 import {databaseCommands} from './database-commands.mjs';
 import {systemCommands} from './system-commands.mjs';
+import {parameterCommands} from './parameter-commands.mjs';
 
 const str=(name,required=false)=>({name,type:'string',required});
 const integer=(name,required=false)=>({name,type:'integer',required});
@@ -12,7 +16,7 @@ const xy=[str('X',true),str('Y',true)];
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
 // Reserved transport commands, separate from the extensible diagnosis registry.
 export const isAdminLogin=line=>/^\s*\/admin(?=$|[\s"'])/i.test(line);
-const adminHelp='SYNTAX\n  /admin "" (or /admin)\n  /logout\n\nLocal development login only. Password authentication is not implemented.';
+const adminHelp='SYNTAX\n  /admin "password" (or /admin for password prompt)\n  /logout\n\nFull administrator session. Password authentication required.';
 const table=(rows,columns)=>{
   if(!rows.length)return '—';
   const rendered=rows.map(r=>columns.map(c=>String(r[c]??'—')));
@@ -48,7 +52,7 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       return await source.execute({path:'diagnosis '+path,args:{...p}},{signal:ctx.signal});
     });
   };
-  for(const definition of [...systemCommands,...databaseCommands])registry.register({...definition,run:(args,{signal}={})=>{
+  for(const definition of [...systemCommands,...databaseCommands,...parameterCommands,...fabricCommands,...iamCommands,...taskCommands])registry.register({...definition,run:(args,{signal}={})=>{
     if(typeof source?.execute!=='function')fail('SOURCE_UNAVAILABLE','No management service connected.');
     return source.execute({path:definition.path,args:{...args}},{signal});
   }});
@@ -57,8 +61,6 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   remote('log user list','List users.',listParams);
   remote('log user enable','Request user enable.',[str('Id',true),str('Revision',true)],true);
   remote('log user disable','Request user disable.',[str('Id',true),str('Revision',true)],true);
-  remote('log event list','Query audit events.',[...listParams,str('User'),str('Level'),str('From'),str('To')]);
-  remote('log system list','Query system logs.',[...listParams,str('Level'),str('From'),str('To')]);
   remote('supplier provider list','List registered providers.',listParams);
   remote('supplier service list','List service-to-provider mappings.',listParams);
   remote('supplier service switch','Request validated supplier switch.',[str('Service',true),str('Provider',true),str('Revision',true)],true);
@@ -71,9 +73,10 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       if(/^\s*\/admin\s+-\?\s*$/i.test(line))return adminHelp;
       const match=line.trim().match(/^\/admin(?:\s+(?:"([^"]*)"|'([^']*)'))?$/i);
       if(!match)fail('INVALID_SYNTAX','Use /admin "" or /admin.');
-      if((match[1]??match[2]??'')!=='')fail('PASSWORD_NOT_CONFIGURED','Password login is not implemented; use /admin "".');
       if(typeof source?.login!=='function')fail('SOURCE_UNAVAILABLE','No administrator login service connected.');
-      return source.login('',context);
+      const password=match[1]??match[2]??await context.readPassword?.();
+      if(!password)fail('PASSWORD_REQUIRED','Administrator password required.');
+      return source.login(password,context);
     }
     if(/^\s*\/logout\s*$/i.test(line)){
       if(typeof source?.logout!=='function')fail('SOURCE_UNAVAILABLE','No administrator login service connected.');
@@ -91,19 +94,4 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   return {execute,complete,help:registry.help,registerCommand:registry.register,registerData:charts.registerData,snapshot:charts.snapshot,listCommands:registry.list,listData:charts.listData,query:charts.query,compatibility:charts.pair,resetChart(){charts.clear();charts.setLayout('auto');},dispose:charts.dispose};
 }
 
-import {localApi} from './api-contract.mjs';
-const chartRequest={x:'registered axis ID',y:'registered numeric axis ID',range:'5m|15m|1h|24h|7d|30d'};
-export const apiContracts=[
-  localApi('diagnosis.command.register','registerCommand','Register a trusted in-process command and return a disposer.',{definition:'command definition with trusted run handler'},'local disposer function',{definition:{path:'diagnosis example operation list',description:'Example'}},'<disposer>'),
-  localApi('diagnosis.command.execute','execute','Execute a registered command or reserved session command with cancellation context.',{line:'string',context:'AbortSignal context?'},'string|object|null',{line:'help diagnosis'},'NAME …'),
-  localApi('diagnosis.command.help','help','Inspect command syntax and parameters.',{path:'string[]',mode:'-full|-detailed|-examples?'},'string',{path:['diagnosis','chart']},'COMMANDS …'),
-  localApi('diagnosis.command.complete','complete','Suggest command segments or parameters.',{line:'string'},'string[]',{line:'diagnosis chart win'},['window']),
-  localApi('diagnosis.data.register','registerData','Register axis metadata; does not fabricate observations.',{definition:{id:'string',label:'string',kind:'time|category|number',dataset:'string',grain:'string[]',unit:'string?'}},'local disposer function',{definition:{id:'example.count',label:'Count',kind:'number',dataset:'example',grain:['time'],unit:'count'}},'<disposer>'),
-  localApi('diagnosis.command.list','listCommands','List registered CLI command paths.',{},'string[]',{},['diagnosis chart window list']),
-  localApi('diagnosis.data.list','listData','Read registered axis descriptors.',{},'AxisDescriptor[]',{},[]),
-  localApi('diagnosis.data.query','query','Query a connected authorized source; maximum 120 observations.',chartRequest,{x:'string',y:'string',unit:'string',points:'{x,y}[]'},{x:'time',y:'example.count',range:'24h'},{x:'time',y:'example.count',unit:'count',points:[]}),
-  localApi('diagnosis.data.compatibility','compatibility','Validate a compatible axis pair.',{x:'axis ID',y:'axis ID'},{x:'AxisDescriptor',y:'AxisDescriptor',grain:'string',dataset:'string'},{x:'time',y:'example.count'},{x:{id:'time'},y:{id:'example.count'},grain:'time',dataset:'example'}),
-  localApi('diagnosis.chart.reset','resetChart','Abort chart queries, clear windows and restore automatic layout.',{},'void',{},null),
-  localApi('diagnosis.chart.snapshot','snapshot','View the current chart windows and layout.',{}, {mode:'auto|custom',windows:'array'}, {},{mode:'auto',windows:[]}),
-  localApi('diagnosis.dispose','dispose','Cancel outstanding chart requests and release chart state.',{},'void',{},null)
-];
+export {apiContracts} from '../contracts/public/diagnosis-core-apis.mjs';

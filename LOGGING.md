@@ -38,3 +38,26 @@ logger.dispose();
 ## 第二階段擴寫
 
 可信模組可用 `registerEvent({id,module,level,fields})` 註冊自有命名空間內的事件，欄位只接受 count／boolean，設有事件數與欄位上限。返回的解除函式只解除自己的註冊。 `resetBuffer()` 丟棄等待中的記錄但保留單調累計計數及已在途的輸出，不刪除持久化審計。
+
+## 後台持久化審計（DCAM Fabric）
+
+以下為後端 administrator 的實際日誌，與上述瀏覽器本地 logger 不同；不將聊天內容或憑證自動上傳。
+`fabric audit`（別名 `log event list`、`log system list`）沒有時間參數時查近期記憶體；帶時間參數時查已寫入磁碟的紀錄，而非先載入所有日誌。
+
+```text
+fabric audit -At 12m10d -Window 12h -Limit 20
+log event list -At 12m10dT18:00 -Window 12h -Model model-id -Tag outcome=ok,owner=extension -Limit 20
+fabric audit -From 2026-12-09T12:00:00+08:00 -To 2026-12-10T00:00:00+08:00 -Trace trace-id
+fabric audit -At 12m10d -Window 12h -Limit 20 -Cursor <nextCursor>
+fabric audit -Window 24h -Legacy
+fabric audit stats
+fabric topology check
+```
+
+- 短日期使用伺服器當前年份（依指定時區）、預設 UTC+08:00、未指定時間時為當日 00:00；可用 `-Timezone +00:00` 或含時區的 ISO 8601 完整日期。時間範圍為起點含、終點不含，`-Window` 支援 m/h/d，最多 31 日。省略基準則以第一次查詢時間為準。
+- `-Id`、`-Model`、`-Trace`、`-Event`、`-Api`、`-Owner`、`-Outcome`、`-User`、`-Level` 及逗號分隔 `-Tag key=value,key2=value2` 都是精確 AND 篩選。Search 僅搜尋事件、API、模型、ID、trace、owner 等標籤。缺失欄位不匹配；系統不捏造 model 或其他標籤。
+- 每頁 1–100 筆，使用同樣條件及 `nextCursor` 續查；Limit 可以改。依 UTC 小時由新至舊、同一小時依實際 append 順序反向讀取。每頁限制最多 48 小時分割區、256 個非空批次及約 4 MiB 讀取預算（可超過一個有界 frame）；即使空頁也可能帶游標。取消訊號在掃描迴圈檢查。最多 4 個並行歷史讀取者。
+- 新格式在 state directory 的 `audit-v2/YYYY-MM-DDTHH.jsonl` 按 UTC 小時分割。每個批次以內容字典去重，保留每筆時間、ID、trace、duration 等原值，再視大小選擇 gzip 或純字典 JSON。SHA-256 檢查 frame 內容。這不是計數合併：逐筆無損還原，同一事件多次發生仍有多筆紀錄。
+- 新寫入不再追加舊 `audit.jsonl`；舊檔案保持不變，`-Legacy` 使用有界反向掃描原始檔，單獨檢索。新舊結果不自動混排。損壞 frame 計入 `scan.corruptFrames`；讀取超大或截短檔案可能明確失敗。
+- 統計從程序啟動起累計，包括 originalBytes、storedBytes、uniqueBodies（各批次字典項目的總和）、occurrences、activeQueries，並非整個歷史目錄的大小統計。壓縮率取決於實際內容。
+- 游標凍結時間窗口及已讀檔案偏移，使用批次時間水位避免一般後續寫入進入結果；不是跨檔案交易快照，重啟、延遲舊時間事件、並行 append 或手工修改檔案不保證快照一致。無自動刪除、保存期限、fsync 保證、跨主機共用日誌及完整倒排標籤索引。查詢預算為保護程序的上限，尚未接入動態參數策略。

@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cluster Code</title>
+<link rel="icon" type="image/svg+xml" href="./ui/favicon.svg">
+<link rel="stylesheet" href="./ui/portal.css">
+<link rel="stylesheet" href="./ui/auth.css">
+<link rel="stylesheet" href="./ui/progress.css">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="./ui/core.css">
 <link rel="stylesheet" href="./ui/workspace.css">
@@ -16,6 +20,7 @@
 
 </head>
 <body>
+<dialog class="global-loader" id="globalLoader" aria-label="Loading"><div data-portal-host></div><progress max="100" aria-label="Loading"></progress><span data-loading-label role="status"></span></dialog>
 <header id="toolbarHost">
 <div class="toolbarClip" id="toolbarClip">
 <div class="toolbar">
@@ -67,6 +72,7 @@
 <section class="dialog" id="settingsDialog" role="dialog" aria-modal="true" tabindex="-1">
 </section>
 </div>
+<div id="workspaceProgress" class="cc-inline-progress" hidden role="status"><progress aria-label="Progress"></progress><span data-progress-label></span></div>
 <div class="toast" id="toast" role="status">
 </div>
 </body>

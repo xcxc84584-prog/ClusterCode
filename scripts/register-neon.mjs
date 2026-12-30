@@ -1,9 +1,9 @@
 // Trusted, single-writer deployment entry point. No browser or public credentials.
 import {randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-import {createSystem} from '../backend/system.mjs';
-import {installDatabase} from '../backend/database/index.mjs';
-import {openStateDirectory} from '../backend/state-file.mjs';
+import {createSystem} from '../runtime/system.mjs';
+import {installDatabaseProfile as installDatabase} from '../runtime/database-profile.mjs';
+import {openStateDirectory} from '../infrastructure/persistence/state-file.mjs';
 
 export function neonNodes(env=process.env){
   const configs=['DATABASE_URL','DATABASE_URL_2','DATABASE_URL_3'].map((credential,i)=>{
@@ -79,5 +79,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-code-admin');
     await bindNeon({state,nodes,verify,log:message=>console.log(message)});
   }catch(error){console.error('Neon binding failed:',error.code??'DEPLOYMENT_ERROR');process.exitCode=1;}
-  finally{state?.close();}
+  finally{await state?.close();}
 }
