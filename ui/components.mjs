@@ -51,7 +51,7 @@ Object.entries({
   copy: 'M8 8h12v12H8z M4 16V4h12',
   back: 'M20 12H4m6-6-6 6 6 6'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');
-let modalOrigin = null;
+let modalOrigin = null, modalStage = null;
 const UI = {
   btn: (i, label, action, cls = 'iconbtn') => '<button class="' + cls + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(i) + '</button>',
   choice: (v, k, on = false) => '<button class="choice" data-act="' + k + '" aria-pressed="' + on + '">' + esc(v) + '</button>',
@@ -61,10 +61,10 @@ const UI = {
     const replacing = overlay.classList.contains('show');
     if (!replacing) modalOrigin = active;
     const identity = replacing && dialog.contains?.(active) ? active?.dataset?.act : null;
-    // Submenus replace the same mounted dialog. A new settings stage needs
-    // its own entrance; refreshing choices within that stage must not replay it.
-    const stage = variant.split(' ').find(v => v.startsWith('settings-stage-') || v === 'auth-screen');
-    const entering = stage && (!replacing || !dialog.classList.contains(stage));
+    // Slide in on opening or a distinct stage, not on a same-stage refresh.
+    const stage = variant.split(' ').find(v=>v.startsWith('settings-stage-')||v.startsWith('modal-stage-')||v==='auth-screen') || (menu?'menu':'dialog');
+    const entering = !replacing || modalStage!==stage;
+    modalStage=stage;
     dialog.className = 'dialog' + (menu ? ' menu' : '') + (variant ? ' '+variant : '');
     dialog.innerHTML = html;
     overlay.inert = false;
@@ -72,7 +72,7 @@ const UI = {
     overlay.classList.add('show');
     if (entering) {
       void dialog.offsetWidth;
-      dialog.classList.add('settings-enter');
+      dialog.classList.add('modal-enter');
     }
     // On a submenu refresh keep the activated control focused when it still exists.
     const next = identity && [...dialog.querySelectorAll('[data-act]')].find(b => b.dataset.act === identity);

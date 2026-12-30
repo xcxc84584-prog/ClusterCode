@@ -5,7 +5,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const safeCode=value=>typeof value==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(value)?value:'UNAVAILABLE';
-const assets=['ui/diagnosis.css','ui/workspace.css','ui/auth-client.mjs','ui/auth.mjs'];
+const assets=['ui/diagnosis.css','ui/workspace.css','ui/auth-client.mjs','ui/auth.mjs','ui/app.mjs','ui/auth.css','ui/components.mjs','ui/history.mjs','ui/message-ui.mjs','ui/motion.css'];
 export async function verifyLiveEdge({origin,fetcher=fetch,readAsset=path=>readFile(new URL('../dist/'+path,import.meta.url)),sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=console.log,identityBootstrap=false}={}){
  let target;
  try{target=new URL(origin);}catch{throw Error('Invalid canonical Worker origin');}
