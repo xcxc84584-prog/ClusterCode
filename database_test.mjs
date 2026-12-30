@@ -232,3 +232,26 @@ test('rebalance plan is bounded, revisioned, and does not change pinned routes',
   const plan=await f.manage('shard.rebalance.plan',{cluster:'DB02',limit:5});assert.equal(plan.proposals.length,5);assert.ok(plan.proposals.every(p=>p.source==='a'&&p.target==='b'));assert.equal(plan.revision,before.revision);
   assert.deepEqual((await f.manage('topology.get')).shards,before.shards);f.cli.dispose();
 });
+
+test('Neon deployment preflights distinct endpoints and binds through durable database API',async()=>{
+  const {neonNodes,bindNeon}=await import('./scripts/register-neon.mjs');
+  const env={DATABASE_URL:'postgresql://u:p@db-a-pooler.neon.tech/db?sslmode=require',DATABASE_URL_2:'postgresql://u:p@db-b.neon.tech/db?sslmode=require',DATABASE_URL_3:'postgresql://u:p@db-c.neon.tech/db?sslmode=require'};
+  const nodes=neonNodes(env);assert.equal(nodes[0].endpoint,'db-a.neon.tech');
+  assert.throws(()=>neonNodes({...env,DATABASE_URL_2:env.DATABASE_URL}),/distinct/);
+  assert.throws(()=>neonNodes({...env,CLUSTER_EXPECTED_DB01_ENDPOINT:'wrong.neon.tech'}),/Unexpected/);
+  const path=mkdtempSync(join(tmpdir(),'cluster-neon-bind-')),adapter=fixtureAdapter();
+  try{
+    let state=openStateDirectory(path);
+    try{
+      const result=await bindNeon({state,nodes,adapter,verify:true});
+      assert.equal(result.total,3);assert.ok(result.items.every(n=>n.nodes===1&&n.healthy===1));
+    }finally{state.close();}
+    state=openStateDirectory(path);
+    try{
+      assert.equal(Object.keys(state.database.initial.backups).length,0);
+      const result=await bindNeon({state,nodes,adapter});
+      assert.ok(result.items.every(n=>n.nodes===1&&n.healthy===1));
+      await assert.rejects(bindNeon({state,nodes:neonNodes({...env,DATABASE_URL:'postgresql://u:p@wrong.neon.tech/db'}),adapter}),/binding differs/);
+    }finally{state.close();}
+  }finally{rmSync(path,{recursive:true,force:true});}
+});

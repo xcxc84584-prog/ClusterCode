@@ -100,3 +100,23 @@ Test-only adapter exercises routing, mAPI isolated grants, TTL, migration, backu
 Creates managed schema in that disposable DB and inserts/deletes an isolated record. Never falls back to production DATABASE_URL. Code-only tests cover capability isolation, CAS uncertainty/reload, Neon control-plane response contracts, interrupted backup create/delete, manifest corruption, retention safety and metric filtering. 48 registered database APIs: 43 bound, 5 declared (incremental create/restore and distributed lease acquire/renew/release). Actual multi-project Neon E2E, provider quotas, distributed fencing runtime, incremental backup, scalable bulk export, unattended scheduling and persistent telemetry are unverified or deferred. Stage 4 must review before public deployment; do not mark every PRD acceptance gate complete.
 
 Reference: official Neon serverless driver (https://neon.com/docs/serverless/serverless-driver) and replica guide (https://neon.com/docs/guides/read-replica-guide).
+
+## Three-project Neon deployment
+
+The independent `neon-database` GitHub Actions environment allows only main.
+Its encrypted server-only values map `DATABASE_URL` → DB01 (stateless),
+`DATABASE_URL_2` → DB02 (stateful), and `DATABASE_URL_3` → DB03 (backup).
+No connection value is included in Pages or committed to the repository.
+The manual **Bind Neon database clusters** workflow pins the expected
+three separate endpoints and initializes their managed schemas via the existing
+Database System registry. The explicit smoke verifies read/write and DB03
+checksum then removes its temporary data. This workflow is for newly
+provisioned, empty dedicated databases only, not for production workloads.
+
+On a trusted Node host with the same three secret values supplied as
+environment variables, run `node scripts/register-neon.mjs` before starting
+`node backend/admin.mjs --web 8766`; use the same durable
+`CLUSTER_ADMIN_STATE_DIR` for both. Re-running normal binding revalidates the
+existing routes; it refuses conflicting or draining node bindings. The CI
+runner's topology is temporary, not a shared production coordinator.
+Public Pages remains static; there is no public passwordless admin backend.

@@ -1,0 +1,39 @@
+name: Bind Neon database clusters
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_empty:
+        description: "Confirm these are newly provisioned, empty dedicated databases"
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: cluster-code-neon-binding
+  cancel-in-progress: false
+jobs:
+  bind:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_empty == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: neon-database
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Initialize and verify three dedicated databases
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL_2: ${{ secrets.DATABASE_URL_2 }}
+          DATABASE_URL_3: ${{ secrets.DATABASE_URL_3 }}
+          CLUSTER_EXPECTED_DB01_ENDPOINT: ep-mute-night-bnsbyx34.c-10.us-east-2.aws.neon.tech
+          CLUSTER_EXPECTED_DB02_ENDPOINT: ep-soft-dew-bomnb3zs.c-11.us-east-2.aws.neon.tech
+          CLUSTER_EXPECTED_DB03_ENDPOINT: ep-tiny-art-bopd7xup.c-11.us-east-2.aws.neon.tech
+          CLUSTER_NEON_FRESH_DEPLOYMENT: '1'
+          CLUSTER_ADMIN_STATE_DIR: ${{ runner.temp }}/clustercode-neon-bind
+        run: node scripts/register-neon.mjs --verify
