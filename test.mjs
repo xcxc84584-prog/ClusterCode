@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
-import {locales,translations} from './ui/locale.mjs';
+import {locales,translations,localizationIssues} from './ui/locale.mjs';
 import {balancedRows} from './ui/message-ui.mjs';
+import {authLocalizationIssues} from './ui/auth.mjs';
+import {diagnosisLocalizationIssues} from './ui/diagnosis-ui.mjs';
 import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting,projectWork,flattenWork} from './ui/work-mode.mjs';
 import { mountFixture } from './tests/fixture.mjs';
 import { defaultAgentName } from './ui/agent-name.mjs';
@@ -25,6 +27,14 @@ test('self-contained UI with no network transport',()=>{
     }
   }
   assert.equal(locales.length,6);
+  assert.deepEqual(localizationIssues(),[]);
+  assert.deepEqual(authLocalizationIssues(),[]);
+  assert.deepEqual(diagnosisLocalizationIssues(),[]);
+  const literalKeys=new Set();
+  for(const file of readdirSync(ui).filter(name=>name.endsWith('.mjs')&&!name.startsWith('diagnosis'))){
+    for(const match of readFileSync(new URL(file,ui),'utf8').matchAll(/\bt\(['"]([^'"]+)['"]\)/g))literalKeys.add(match[1]);
+  }
+  for(const locale of locales)for(const key of literalKeys)assert.notEqual(translations(locale).t(key),key,locale+': '+key);
   assert.equal(translations('zh-TW').t('toGeneral'),'移出工作區');
   for(const lang of locales) {
     assert.ok(translations(lang).label(34));
@@ -171,7 +181,7 @@ test('absolute palette roles remain readable at all lightness levels', () => {
     for (const l of [0, 20, 45, 50, 55, 60, 80, 100]) {
       for (const s of [0, 60, 100]) {
         const { values:v } = palette({color:'#141414',star:true,params:[h,l,s,12,40]});
-        for (const role of ['bg','panel','raised','hover','pressed','surface-hi','surface-lo','inset-hi','inset-lo','sky-a','sky-b','sky-edge']) {
+        for (const role of ['bg','panel','menu','dialog','raised','hover','pressed','surface-hi','surface-lo','menu-hi','menu-lo','dialog-hi','dialog-lo','inset-hi','inset-lo','sky-a','sky-b','sky-edge']) {
           assert.ok(contrast(v.text,v[role]) >= 4.5, h + '/' + l + '/' + s + ' ' + role);
         }
         assert.ok(contrast(v.muted,v.raised) >= 4.5);
@@ -217,6 +227,24 @@ test('palette and star style are independent, contrast remains sufficient',()=>{
   assert.equal(off.values.bg,on.values.bg);assert.equal(on.values.bg,color);
   assert.equal(off.light,on.light);
   for(const role of ['bg','panel','raised','sky-a','sky-b','sky-edge'])assert.ok(contrast(on.values.text,on.values[role])>=4.5);
+ }
+});
+
+test('elevation ramp preserves distinct menu, dialog and control levels on both themes and mid-tones',()=>{
+ const levels=['bg','surface-lo','panel','surface-hi','menu-lo','menu','menu-hi','dialog-lo','dialog','dialog-hi','hover','raised','pressed'];
+ for(const color of ['#141414','#f6f6f6','#777777','#787878','#808080','#123456','#cccccc','#ffffff','#000000','#ff0000','#00ff00','#0000ff']){
+  for(const star of [false,true])for(const step of [1,5,12]){
+   const {values:v}=palette({color,star,params:[35,22,50,step,40]});
+   for(const level of levels){
+    assert.ok(contrast(v.text,v[level])>=4.5,color+' '+level);
+    assert.ok(contrast(v.muted,v[level])>=4.5,color+' muted '+level);
+   }
+   assert.equal(new Set(['bg','panel','menu','dialog','raised','pressed'].map(k=>v[k])).size,6,color+' '+step);
+   assert.notEqual(v['menu-hi'],v['menu-lo']);assert.notEqual(v['dialog-hi'],v['dialog-lo']);
+   const ramp=levels.map(k=>contrast(v.text,v[k]));
+   const direction=Math.sign(ramp.at(-1)-ramp[0]);
+   for(let i=1;i<ramp.length;i++)assert.ok(direction*(ramp[i]-ramp[i-1])>=-1e-9,color+' '+levels[i]);
+  }
  }
 });
 

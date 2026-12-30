@@ -66,7 +66,7 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
     if(releaseUntil>performance.now()&&(e.detail!==0||e.pointerType==='touch')){releaseUntil=0;e.preventDefault();e.stopImmediatePropagation()}
   },true);
   document.addEventListener('contextmenu',e=>{
-    const node=e.target.closest('[data-message-id]');if(!node)return;e.preventDefault();
+    const node=e.target.closest('[data-message-id]');if(!node||e.target.closest('.mdCopy'))return;e.preventDefault();
     if(press.type()==='touch'||e.pointerType==='touch')return;
     if(e.button===2||e.pointerType==='mouse'){press.cancel();open(node.dataset.messageId)}
   });

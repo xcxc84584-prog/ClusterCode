@@ -1,5 +1,5 @@
 *{box-sizing:border-box}
- :root{color-scheme:dark;--bg:#101217;--panel:#171a21;--raised:#20242d;--line:#2b303b;--text:#e6e9f0;--muted:#9199ab;--accent:#8b9cff;--accent-rgb:139,156,255;--green:#55cf92;--yellow:#e8b854;--red:#ef747b;--side:288px;--top:54px}
+ :root{color-scheme:dark;--bg:#101217;--panel:#171a21;--menu:#242730;--dialog:#30343e;--scrim:#0006;--raised:#20242d;--line:#2b303b;--text:#e6e9f0;--muted:#9199ab;--accent:#8b9cff;--accent-rgb:139,156,255;--green:#55cf92;--yellow:#e8b854;--red:#ef747b;--side:288px;--top:54px}
 
 body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-size:13px;height:var(--visible-height,100dvh);margin-block-start:var(--visible-top,0px);overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -69,14 +69,14 @@ button:disabled{opacity:.45;cursor:default}
 .tasktop{display:flex;align-items:center;gap:10px;margin-bottom:22px}
 .agentavatar{width:27px;height:27px;display:grid;place-items:center;background:transparent;border:0;color:var(--text);flex-shrink:0}.agentavatar .icon,.agentavatar svg{width:25px;height:25px;color:inherit}.tasktop{min-width:0}.agent-name{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-weight:650;padding:3px 1px;touch-action:pan-y;user-select:none;-webkit-touch-callout:none}.agent-name:hover,.agent-name:active{background:transparent;transform:none}.tasktop .badge{flex:none}.agent-rename-form{display:grid;gap:10px}.agent-rename-form label{color:var(--muted);font-size:12px}.agent-rename-form input{min-width:0;width:100%}.node .icon svg{width:17px;height:17px}
 .msg{margin:16px 0;line-height:1.7;max-width:90%;white-space:pre-wrap;overflow-wrap:anywhere}
-.msg.user{margin-left:auto;width:fit-content;background:var(--raised);border:1px solid var(--line);border-radius:12px 12px 3px 12px;padding:12px 15px}
+.msg.user{margin-left:auto;width:fit-content;background:var(--inset-hi,var(--menu));border:1px solid var(--line);border-radius:12px 12px 3px 12px;padding:12px 15px}
 .msg.assistant{padding:0 0 0 2px}
 .event{border:1px solid var(--line);border-radius:8px;padding:10px 12px;max-width:560px;margin:12px 0;background:var(--panel)}
 .event button{border:1px solid var(--line);padding:5px 10px;border-radius:5px;margin:8px 5px 0 0}
 .event button.primary{background:rgba(var(--accent-rgb),.16);color:var(--accent)}
 .overlay{position:fixed;inset:var(--visible-top,0px) 0 auto;height:var(--visible-height,100dvh);background:#0005;z-index:10}
 
-.dialog{position:absolute;right:12px;top:calc(var(--top) + 8px);width:min(320px,calc(100% - 24px));background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #0005;padding:16px;overflow:auto;overscroll-behavior:contain}
+.dialog{position:absolute;right:12px;top:calc(var(--top) + 8px);width:min(320px,calc(100% - 24px));background:var(--dialog);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #0005;padding:16px;overflow:auto;overscroll-behavior:contain}
 .dialog h2{font-size:15px;margin:0}
 .setting{margin-top:18px}
 .setting label{display:block;margin-bottom:8px;font-size:12px;color:var(--muted)}

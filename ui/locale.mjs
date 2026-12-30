@@ -1,5 +1,5 @@
 const keys = ["agent","files","extensions","chat","editor","module","pending","working","settings","language","palette","custom","reset","active","waiting","error","idle","authorize","retry","config","model","send","placeholder","attach","noPending","save","saved","workspace","mount","guide","stateless","stateful","backup","nodes","branch","clean","task","resolve","cancel","external","externalMsg","empty","authorization","connection","local","online","agentConfig","level","close","fileAdded","noModule"];
-const pack = a => Object.fromEntries(keys.map((k, i) => [k, a[i]]));
+const pack = (a, names=keys) => Object.fromEntries(names.map((k, i) => [k, a[i]]));
 const langs = {
   "zh-TW": pack(["Agent","文件","擴充","聊天","編輯","模組","待處理","正在工作","設定","語言","著色盤","自訂顏色","還原","執行中","等待中","異常","閒置","授權","重試","配置","模型","發送","向此 Agent 發送訊息…","附件","沒有待處理事項","儲存","已儲存","工作區","掛載模組","開發者指南","無狀態集群","有狀態集群","備份集群","節點","分支","工作樹乾淨","開發任務","處理","取消","外部 Agent","外部 Agent 未提供聊天工作區。","尚無訊息","等待授權","連線異常","本地工作區","正常","Agent 配置","能力等級","關閉","附件已加入","尚未選擇模組"]),
   "en": pack(["Agent","Files","Extensions","Chat","Editor","Module","Needs attention","Working","Settings","Language","Color palette","Custom color","Reset","Running","Waiting","Error","Idle","Authorize","Retry","Configuration","Model","Send","Message this agent…","Attachment","Nothing needs attention","Save","Saved","Workspace","Mount extension","Developer guide","Stateless cluster","Stateful cluster","Backup cluster","Nodes","Branch","Working tree clean","Development task","Resolve","Cancel","External agent","External agent has no chat workspace.","No messages yet","Authorization needed","Connection error","Local workspace","Online","Agent configuration","Capability level","Close","Attachment added","No module selected"]),
@@ -77,13 +77,54 @@ const executionUnavailable = {
   es: 'Sin ejecutor conectado. Los mensajes se conservan en esta página.',
   hi: 'निष्पादक कनेक्ट नहीं है। संदेश इसी पेज पर रहते हैं।'
 };
-export function translations(locale) {
-  const index = Object.keys(langs).indexOf(locale);
-  return {
-    t: key => (key === 'attachmentLimit' ? attachmentLimit[locale] || attachmentLimit.en : null) || (key === 'executionUnavailable' ? executionUnavailable[locale] || executionUnavailable.en : null) || (cardWords[locale] || cardWords.en)[cardKeys.indexOf(key)] || (chatToolWords[locale] || chatToolWords.en)[chatToolKeys.indexOf(key)] || (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
-    label: i => lex[index < 0 ? 1 : index][i],
-    binding: i => (bwords[locale] || bwords.en)[i],
-    layout: i => (layoutLabels[locale] || layoutLabels.en)[i]
-  };
-}
+const extraKeys=['copyTable','copySvg','copyImage','copyCode','copiedBlock','progress','loading','markdownLoading','markdownUnavailable','markdownPrevious','markdownNext','markdownOutline','diagCharts','diagTerminal','diagResize','diagTitle','diagCommandFailed'];
+const extraWords={
+ 'zh-TW':['複製表格','複製 SVG','複製圖片','複製程式碼','已複製區塊','進度','載入中','載入 Markdown…','無法預覽，請下載原始文件','上一頁','下一頁','目錄','圖表','命令視窗','調整圖表與命令視窗大小','診斷','命令執行失敗'],
+ en:['Copy table','Copy SVG','Copy image','Copy code','Block copied','Progress','Loading','Loading Markdown…','Preview unavailable; download the original file','Previous','Next','Outline','Charts','Terminal','Resize chart and terminal panes','Diagnosis','Command failed'],
+ fr:['Copier le tableau','Copier le SVG','Copier l’image','Copier le code','Bloc copié','Progression','Chargement','Chargement Markdown…','Aperçu indisponible ; téléchargez le fichier','Précédent','Suivant','Sommaire','Graphiques','Terminal','Redimensionner les graphiques et le terminal','Diagnostic','Échec de la commande'],
+ ja:['表をコピー','SVG をコピー','画像をコピー','コードをコピー','ブロックをコピーしました','進捗','読み込み中','Markdown を読み込み中…','プレビュー不可。元のファイルをダウンロードしてください','前へ','次へ','目次','グラフ','ターミナル','グラフとターミナルのサイズを変更','診断','コマンド失敗'],
+ es:['Copiar tabla','Copiar SVG','Copiar imagen','Copiar código','Bloque copiado','Progreso','Cargando','Cargando Markdown…','Vista previa no disponible; descarga el archivo','Anterior','Siguiente','Índice','Gráficos','Terminal','Cambiar el tamaño de los gráficos y la terminal','Diagnóstico','Error al ejecutar el comando'],
+ hi:['तालिका कॉपी करें','SVG कॉपी करें','चित्र कॉपी करें','कोड कॉपी करें','ब्लॉक कॉपी हुआ','प्रगति','लोड हो रहा है','Markdown लोड हो रहा है…','पूर्वावलोकन उपलब्ध नहीं; मूल फ़ाइल डाउनलोड करें','पिछला','अगला','सूची','चार्ट','टर्मिनल','चार्ट और टर्मिनल का आकार बदलें','निदान','कमांड विफल']
+};
 export const locales = Object.keys(langs);
+const groups=[
+ [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys]
+];
+const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
+ ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),
+ attachmentLimit:attachmentLimit[locale],executionUnavailable:executionUnavailable[locale],
+ removeAttachment:removeAttachment[locale]
+}]));
+// Audit actual locale entries, before the runtime English fallback can mask
+// omissions, and check indexed packs against the same six-locale contract.
+export function localePackIssues(table,size=1){
+ return locales.filter(locale=>{
+   const value=table[locale],values=Array.isArray(value)?value:[value];
+   return values.length!==size||values.some(text=>typeof text!=='string'||!text.trim());
+ });
+}
+export function localizationIssues(){
+ const issues=[];
+ for(const [i,locale] of locales.entries()){
+   for(const [table,names] of groups)if(table[locale]?.length!==names.length)issues.push(locale+': '+names[0]+' count');
+   for(const [key,value] of Object.entries(catalogs.en)){
+     const text=catalogs[locale][key];
+     if(typeof text!=='string'||!text.trim())issues.push(locale+': '+key);
+     else if((value?.match(/\{[a-z]+\}/g)||[]).sort().join()!==(text.match(/\{[a-z]+\}/g)||[]).sort().join())issues.push(locale+': '+key+' placeholders');
+   }
+   for(const [name,table,expected] of [['appearance',lex[i],35],['binding',bwords[locale],10],['layout',layoutLabels[locale],5]]){
+     if(table?.length!==expected||table.some(value=>typeof value!=='string'||!value.trim()))issues.push(locale+': '+name);
+   }
+ }
+ return issues;
+}
+export function translations(locale) {
+ const index=locales.indexOf(locale),words=catalogs[locale]||catalogs.en;
+ return {
+   t:key=>words[key]||catalogs.en[key]||key,
+   label:i=>lex[index<0?1:index][i],
+   binding:i=>(bwords[locale]||bwords.en)[i],
+   layout:i=>(layoutLabels[locale]||layoutLabels.en)[i]
+ };
+}

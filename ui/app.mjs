@@ -110,6 +110,8 @@ export function mountApp({
     }
     toolbarLanguage=lang;toolbarWork=work;toolbarView=view;toolbarAgent=agentId;
     $('#settings').title = t('settings');
+    $('#settings').setAttribute('aria-label',t('settings'));
+    $('#workspaceProgress')?.querySelector?.('progress')?.setAttribute('aria-label',t('progress'));
     layout.localize();
   }
   function card(a, reason='') {
@@ -229,6 +231,7 @@ export function mountApp({
     }
   }
   function render() {
+    UI.localize(t);
     renderToolbar();
     renderSide();
     if (work === 'chat') chat();
@@ -570,7 +573,7 @@ export function mountApp({
         '<div class="messages"><div class="chatinner"><p class="small execution-status" id="chatStatus"></p>' +
         '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
         composerMarkup({t,L})+'<div id="messageControls"></div></div>';
-      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onMount:node=>void hydrateMarkdown(node,{onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})});
+      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onMount:node=>void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})});
       chatLanguage = lang;
     }
     const changedRoom = newShell || chatRoom !== id;
@@ -769,7 +772,7 @@ export function mountApp({
       renderSide();
       composer();
     },
-    previewMarkdown: id => {const file=rooms.file(agentId,id);if(file&&canPreviewMarkdown(file))void openMarkdownFile(file,{t,locale:lang,logger});},
+    previewMarkdown: id => {const file=rooms.file(agentId,id);if(file&&canPreviewMarkdown(file))void openMarkdownFile(file,{t,logger,toast});},
     downloadFile: id => {
       if (!['images','documents'].includes(viewOf(agentId))) return;
       const file = rooms.file(agentId, id);
@@ -840,7 +843,7 @@ export function mountApp({
   });
   document.querySelector('#settings .icon').outerHTML = icon('⚙');
   document.querySelector('#sideToggle .icon').outerHTML = icon('▥');
-  const boot=loader.start(['載入中','Loading','Chargement','読み込み中','Cargando','लोड हो रहा है'][locales.indexOf(lang)]||'Loading', authEnabled?2:1);
+  const boot=loader.start(t('loading'), authEnabled?2:1);
   try{apply();render();boot.update(1);}catch(error){boot.finish();throw error;}
   let sinkErrors=-1;
   const attachTelemetry=()=>{if(authEnabled&&auth.getIdentity()&&auth.getIdentity()?.type!=='blacklist'&&logger.stats().sinkErrors!==sinkErrors){sinkErrors=logger.stats().sinkErrors;logger.setSink(createTelemetrySink());}};

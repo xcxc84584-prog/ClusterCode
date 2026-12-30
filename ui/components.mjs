@@ -51,11 +51,12 @@ Object.entries({
   copy: 'M8 8h12v12H8z M4 16V4h12',
   back: 'M20 12H4m6-6-6 6 6 6'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');
-let modalOrigin = null, modalStage = null;
+let modalOrigin = null, modalStage = null, modalCloseLabel = 'Close';
 const UI = {
+  localize: t => {modalCloseLabel=t('close');},
   btn: (i, label, action, cls = 'iconbtn') => '<button class="' + cls + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(i) + '</button>',
   choice: (v, k, on = false) => '<button class="choice" data-act="' + k + '" aria-pressed="' + on + '">' + esc(v) + '</button>',
-  title: (v, more = '', closeAction = 'close') => '<div class="row"><strong class="grow">' + v + '</strong>' + more + UI.btn('close', '×', closeAction) + '</div>',
+  title: (v, more = '', closeAction = 'close') => '<div class="row"><strong class="grow">' + v + '</strong>' + more + UI.btn('close', modalCloseLabel, closeAction) + '</div>',
   modal(html, menu = false, variant = '') {
     const overlay = $('#overlay'), dialog = $('#settingsDialog'), active = document.activeElement;
     const replacing = overlay.classList.contains('show');
@@ -65,6 +66,12 @@ const UI = {
     const stage = variant.split(' ').find(v=>v.startsWith('settings-stage-')||v.startsWith('modal-stage-')||v==='auth-screen') || (menu?'menu':'dialog');
     const entering = !replacing || modalStage!==stage;
     modalStage=stage;
+    // Preview styles belong to the tuning stage only; opening any other
+    // stage must restore the committed global palette without flashing.
+    if (dialog.dataset?.themePreview) {
+      dialog.removeAttribute('style');
+      delete dialog.dataset.themePreview;
+    }
     dialog.className = 'dialog' + (menu ? ' menu' : '') + (variant ? ' '+variant : '');
     dialog.innerHTML = html;
     overlay.inert = false;

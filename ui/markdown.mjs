@@ -3,6 +3,7 @@
 import {protectMath,restoreMath} from './markdown-math.mjs';
 import {markdownTokens} from './markdown-syntax.mjs';
 import {protectSvg,decorateSvg} from './markdown-svg.mjs';
+import {mountMarkdownCopy} from './markdown-copy.mjs';
 const limits=Object.freeze({maxSvgChars:2097152,maxSvgNodes:20000,maxSource:2097152,cacheChars:2097152});
 let pending;
 export function loadMarkdown(){
@@ -69,7 +70,7 @@ export function renderMarkdown(source,parser){
 }
 // Only mounted messages are parsed; cached completed messages avoid reparsing.
 // A detached row is ignored (room switch / virtual scrolling / superseded stream).
-export async function hydrateMarkdown(host,{onResult=()=>{},onResize=()=>{}}={}){
+export async function hydrateMarkdown(host,{onResult=()=>{},onResize=()=>{},t,toast}={}){
   const nodes=[...host.querySelectorAll('.markdown-source')].filter(n=>n.dataset.mdState!=='ready'&&n.dataset.mdState!=='loading');
   if(!nodes.length)return;
   for(const n of nodes)n.dataset.mdState='loading';
@@ -78,7 +79,7 @@ export async function hydrateMarkdown(host,{onResult=()=>{},onResize=()=>{}}={})
     let ok=true;
     for(const n of nodes){
       if(!n.isConnected)continue;
-      try{n.innerHTML=renderMarkdown(n.textContent,parser);n.dataset.mdState='ready';}
+      try{n.innerHTML=renderMarkdown(n.textContent,parser);if(t)mountMarkdownCopy(n,{t,toast});n.dataset.mdState='ready';}
       catch{n.dataset.mdState='fallback';ok=false;}
     }
     onResult(ok);onResize();

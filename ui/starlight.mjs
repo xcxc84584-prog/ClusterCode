@@ -44,25 +44,43 @@ export function palette(pref) {
   const light = contrast(css(base), css(black)) >= contrast(css(base), css(white));
   const ink = light ? black : white;
   const unit = star ? step / 100 : .06;
-  // All surfaces are absolute sRGB colors. Bound every text-bearing role by contrast.
-  const surface = n => safeMix(base, ink, n, ink);
-  const panel = surface(unit), raised = surface(unit * 2.3);
-  const hover = surface(unit * 1.45), pressed = surface(unit * 3);
+  // Use one ordered ramp for every surface. Compress the whole ramp instead
+  // of independently clipping levels (which can collapse or invert them).
+  // Mid-tone palettes with almost no headroom move away from the ink instead.
   const opposite = light ? white : black;
+  const ceiling = unit * 4.6;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrast(css(mix(base, ink, mid)), css(ink)) >= 4.5) lo = mid;
+    else hi = mid;
+  }
+  const reverse = lo < .18;
+  const scale = reverse ? unit : Math.min(unit, lo / 4.6);
+  const surface = rank => mix(base, reverse ? opposite : ink, Math.min(ceiling, rank * scale));
+  const panel = surface(1), raised = surface(4);
+  const hover = surface(3.7), pressed = surface(4.6);
   const colored = hsl(h, Math.max(28, s), light ? 22 : 80);
-  const accent = star ? safeMix(ink, colored, .72, raised) : ink;
+  const contrastSurface = reverse ? base : pressed;
+  const accent = star ? safeMix(ink, colored, .72, contrastSurface) : ink;
   const nebula = star ? safeMix(base, hsl((h + 18) % 360, s * .9, clamp(l + (light ? 35 : 16),0,100)), .32, ink) : base;
   const cloud = star ? safeMix(base, hsl((h + 328) % 360, s * .7, clamp(l + (light ? 42 : 8),0,100)), .22, ink) : base;
-  const muted = safeMix(ink, raised, .23, raised);
+  const muted = safeMix(ink, contrastSurface, .23, contrastSurface);
   const glowRGB = hsl(h, Math.max(40, s), light ? 36 : 70);
   const values = {
     bg: css(base), text: css(ink), panel: css(panel), raised: css(raised),
+    scrim: light ? 'rgba(0,0,0,.28)' : 'rgba(0,0,0,.45)',
     hover: css(hover), pressed: css(pressed), line: css(mix(base, ink, .22)),
     muted: css(muted), accent: css(accent), 'accent-rgb': accent.join(','),
-    'surface-hi': css(surface(unit * 1.55)), 'surface-lo': css(surface(unit * .55)),
-    'inset-hi': css(surface(unit * 2.5)), 'inset-lo': css(surface(unit * 1.7)),
+    // Floating menus and modal dialogs are distinct elevations, not overlays
+    // of translucent tints. Every gradient occupies a non-overlapping band.
+    menu: css(surface(2)), dialog: css(surface(3)),
+    'surface-hi': css(surface(1.35)), 'surface-lo': css(surface(.65)),
+    'menu-hi': css(surface(2.35)), 'menu-lo': css(surface(1.65)),
+    'dialog-hi': css(surface(3.35)), 'dialog-lo': css(surface(2.65)),
+    'inset-hi': css(surface(2.5)), 'inset-lo': css(surface(1.7)),
     'sky-a': css(nebula), 'sky-b': css(cloud), 'sky-edge': css(mix(base, opposite, .10)),
-    'sky-ink': css(safeMix(ink, colored, .32, raised)),
+    'sky-ink': css(safeMix(ink, colored, .32, contrastSurface)),
     'sky-highlight': css(accent),
     glow: 'rgba(' + glowRGB.join(',') + ',' + g / 100 * .44 + ')'
   };
