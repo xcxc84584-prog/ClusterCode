@@ -34,21 +34,28 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
   const handlers={'iam.telemetry.accept':createTelemetryHandler({resolveIdentity:iam.ensure,audit}),'iam.visitor.ensure':iam.ensure,'iam.oauth.begin':iam.begin,'iam.oauth.complete':iam.complete,'iam.session.revoke':iam.logout,'iam.provider.list':iam.providers,'net.provider.list':network.list,'net.request.execute':(args,ctx)=>providerManifest.observe('google.oauth',()=>network.request(args,ctx),ctx)};
   // Coalesce the read-mostly IAM policy across concurrent requests. A failed
   // refresh is not treated as verified policy; the next call may retry.
-  let iamCached=null,iamRefresh=null,iamExpires=0;
+  let iamCached=null,iamRefresh=null,iamExpires=0,iamEpoch=0;
   const readPolicy=dbObserved('database.iam.policy');
   function cachedPolicy(args,ctx){
     if(sharedControl||ctx?.actor?.role==='admin')return readPolicy(args,ctx);
     if(iamCached&&now()<iamExpires)return iamCached;
     // An edge invocation must not wait for an unfinished I/O operation
     // owned by another request, which may have already been cancelled.
-    if(edge)return Promise.resolve(readPolicy(args,ctx)).then(value=>{iamCached=value;iamExpires=now()+5000;return value;});
-    if(!iamRefresh)iamRefresh=Promise.resolve().then(()=>readPolicy(args,{...ctx,signal:undefined})).then(value=>{iamCached=value;iamExpires=now()+5000;return value;}).finally(()=>{iamRefresh=null;});
+    const epoch=iamEpoch,cache=value=>{
+      if(epoch===iamEpoch&&(!iamCached||value.revision>=iamCached.revision)){iamCached=value;iamExpires=now()+effective.policyCacheMs;}
+      return value;
+    };
+    if(edge)return Promise.resolve(readPolicy(args,ctx)).then(cache);
+    if(!iamRefresh){
+      const pending=Promise.resolve().then(()=>readPolicy(args,{...ctx,signal:undefined})).then(cache).finally(()=>{if(iamRefresh===pending)iamRefresh=null;});
+      iamRefresh=pending;
+    }
     return iamRefresh;
   }
   for(const c of iamContracts){
     let handler=c.id.startsWith('database.iam.')?dbObserved(c.id):handlers[c.id];
     if(c.id==='database.iam.policy'&&handler)handler=cachedPolicy;
-    if(c.id==='database.iam.configure'&&handler){const write=handler;handler=async(args,ctx)=>{const value=await write(args,ctx);iamCached=null;iamExpires=0;return value;};}
+    if(c.id==='database.iam.configure'&&handler){const write=handler;handler=async(args,ctx)=>{const value=await write(args,ctx);iamEpoch++;iamCached=null;iamRefresh=null;iamExpires=0;return value;};}
     registry.register(c.id==='iam.provider.list'?{...c,allowedIdentities:['sapi','mapi'],defaultIdentity:'mapi'}:c,handler);
   }
   const cleanup=(args,ctx)=>createCleanupTask({call:invoke,rounds:effective.cleanupRounds,batch:effective.cleanupBatch})(args,ctx);
@@ -72,7 +79,7 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
           store.setRuntimePolicy?.(effective);
         }
       }catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}
-      finally{refreshAt=now()+5000;}
+      finally{refreshAt=now()+effective.policyCacheMs;}
     }
     // Cache only completed policy data at the edge; each invocation owns its
     // Neon fetch and cancellation. In-flight promises belong to the local

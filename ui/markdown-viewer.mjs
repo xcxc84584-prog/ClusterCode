@@ -7,7 +7,7 @@ import {downloadLocal} from './message-ui.mjs';
 import {attachmentSize} from './attachment.mjs';
 
 export const canPreviewMarkdown=file=>isMarkdown({kind:'file',name:file.name,mime:file.file?.type});
-const button=(id,glyph,label,extra='')=>'<button type="button" id="'+id+'" aria-label="'+esc(label)+'" title="'+esc(label)+'" '+extra+'>'+icon(glyph)+'</button>';
+const button=(id,glyph,label,extra='')=>UI.iconButton(glyph,label,{id,cls:'',extra});
 export async function openMarkdownFile(file,{t,logger,toast,back,save,locale='zh-TW',edit=false}){
   UI.modal('<header class="md-view-header"><div class="md-view-left">'+button('mdOutline','toc',t('markdownOutline'),'aria-expanded="false" aria-controls="mdOutlinePanel" disabled')+'</div>'+
     '<div class="md-view-meta" title="'+esc(file.name)+'"><strong>'+esc(file.name)+'</strong><small id="mdSize">'+attachmentSize(file.file.size,locale)+'</small></div><div class="md-view-right">'+button('mdDownload','download',t('downloadMessage'))+button('mdClose','close',t('close'))+'</div></header>'+

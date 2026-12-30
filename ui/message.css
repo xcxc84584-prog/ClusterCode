@@ -105,7 +105,7 @@
 #imageHint{min-height:1.4em;margin:0 0 5px;font-size:clamp(11px,3vw,13px)}
 .image-tools{display:flex;align-items:center;justify-content:center;gap:8px}
 .image-tools output{min-width:56px;font-size:14px;font-variant-numeric:tabular-nums}
-.image-dialog button,.attachment-control,.attachment-select-all{display:grid;place-items:center;flex:none;min-width:44px;min-height:44px;padding:0;border:1px solid color-mix(in srgb,var(--text) 48%,transparent);border-radius:10px;background:transparent;color:var(--text)}
+.image-dialog button,.attachment-control,.attachment-select-all{display:grid;place-items:center;flex:none;min-width:44px;min-height:44px;padding:0;border:1px solid var(--control-outline,color-mix(in srgb,var(--text) 48%,transparent));border-radius:10px;background:transparent;color:var(--text)}
 .image-dialog button:disabled,.attachment-control:disabled{opacity:.36}
 .image-dialog button .icon,.attachment-control .icon{color:currentColor}
 .image-navigation{position:absolute;inset:0;display:flex;align-items:center;justify-content:space-between;padding:0 12px;pointer-events:none}
@@ -181,7 +181,8 @@
 .md-view-meta{flex:1;min-width:0;text-align:center;display:grid;gap:2px}
 .md-view-meta strong,.md-view-meta small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
 .md-view-meta strong{font-size:15px}.md-view-meta small{color:var(--muted);font-size:12px}
-.markdown-dialog :is(.md-view-header,#mdDocumentControls)>button,.markdown-dialog .md-view-header button{display:grid;place-items:center;flex:0 0 var(--md-control);width:var(--md-control);height:var(--md-control);min-height:var(--md-control);padding:0;border:1px solid color-mix(in srgb,var(--text) 38%,transparent);border-radius:10px;background:var(--menu);color:var(--text)}
+.markdown-dialog :is(.md-view-header,#mdDocumentControls)>button,.markdown-dialog .md-view-header button{display:grid;place-items:center;flex:0 0 var(--md-control);width:var(--md-control);height:var(--md-control);min-height:var(--md-control);padding:0;border:1px solid var(--control-outline,color-mix(in srgb,var(--text) 38%,transparent));border-radius:10px;background:var(--menu);color:var(--text)}
+.image-dialog button.close-control,.markdown-dialog .md-view-header button.close-control{border-width:2px}
 .markdown-dialog button:disabled{opacity:.42}
 .markdown-dialog button:is([aria-expanded=true],[aria-pressed=true]){background:var(--pressed);border-color:var(--accent)}
 .md-view-main{position:relative;display:flex;min-width:0;min-height:0;overflow:hidden;background:var(--bg)}
@@ -196,7 +197,12 @@
 .md-outline-row{display:grid;grid-template-columns:30px minmax(0,1fr);gap:4px;align-items:start;min-width:0}
 .md-outline-children{padding-inline-start:8px}
 .md-outline-jump{min-height:44px;text-align:start;white-space:normal;overflow-wrap:anywhere;padding:7px 4px;font-size:14px;width:100%}
-.md-outline-branch{width:30px;height:44px;padding:0;display:grid;place-items:center}
+/* Branch state must not inherit the document toolbar's filled selected appearance. */
+.markdown-dialog .md-outline-branch{width:30px;height:44px;padding:0;display:grid;place-items:center;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--text)}
+.markdown-dialog .md-outline-branch[aria-expanded]{background:transparent;border-color:transparent}
+.md-outline-branch .icon{color:currentColor}
+@media(hover:hover){.markdown-dialog .md-outline-branch[aria-expanded]:hover{background:color-mix(in srgb,var(--text) 8%,var(--bg));border-color:var(--line)}}
+.markdown-dialog .md-outline-branch[aria-expanded]:active{background:color-mix(in srgb,var(--text) 14%,var(--bg));border-color:var(--line)}
 .md-outline-branch[aria-expanded=false] .icon{transform:rotate(-90deg)}
 .markdown-dialog #mdDocumentControls{border-top:1px solid var(--line);padding-bottom:max(6px,env(safe-area-inset-bottom))}
 .md-search{display:flex;align-items:center;flex:1;gap:3px;min-width:0;height:var(--md-control);padding-inline:6px 3px;border:1px solid color-mix(in srgb,var(--text) 38%,transparent);border-radius:10px;background:var(--bg)}

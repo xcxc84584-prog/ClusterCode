@@ -1,6 +1,6 @@
 // Cluster New-o2 image viewer: bounded local decoder, fit/zoom/pan and browse.
 // Local File handles replace its base64 transport. Never execute attachment SVG.
-import {UI,$,esc,icon} from './components.mjs';
+import {UI,$} from './components.mjs';
 import {imageMime} from './attachment.mjs';
 import {downloadLocal} from './message-ui.mjs';
 
@@ -34,7 +34,7 @@ export function anchorImageZoom(base,next,from,to=from){
 export function openImageViewer(files,initial,{t,back,logger}){
  if(!files.length||initial<0||initial>=files.length)return;
  let index=initial,generation=0,url='',closed=false,ready=false,pose={scale:1,x:0,y:0};
- const tool=(id,label,glyph)=>'<button type="button" id="'+id+'" title="'+esc(label)+'" aria-label="'+esc(label)+'">'+icon(glyph)+'</button>';
+ const tool=(id,label,glyph)=>UI.iconButton(glyph,label,{id,cls:''});
  UI.modal('<header class="image-header">'+tool('imageClose',t('close'),'close')+
   '<div class="image-meta"><strong id="imageName"></strong><small id="imageInfo"></small></div>'+tool('imageDownload',t('downloadMessage'),'download')+'</header>'+
   '<div id="imageStage" tabindex="0"><div class="image-holder"><img id="imageContent" draggable="false" alt="" hidden></div><span id="imageStatus" role="status"></span>'+

@@ -108,6 +108,18 @@ export function nativeFileNames(names) {
  });
 }
 
+// Abort pending reads, not just CPU work between chunks. Non-stream async
+// iterables remain supported by the existing native ZIP contract.
+async function* abortableChunks(chunks,signal){
+ if(!signal||typeof chunks?.getReader!=='function'){yield* chunks;return;}
+ const reader=chunks.getReader(),abort=()=>{void reader.cancel(signal.reason).catch(()=>{});};
+ signal.addEventListener('abort',abort,{once:true});
+ try{
+  if(signal.aborted)abort();
+  while(true){signal.throwIfAborted();const {done,value}=await reader.read();signal.throwIfAborted();if(done)return;yield value;}
+ }finally{signal.removeEventListener('abort',abort);void reader.cancel().catch(()=>{});reader.releaseLock();}
+}
+
 // A plain native-files ZIP for selected files, not a Chat import archive.
 export async function buildNativeFilesZip(files, readChunks, {maxBytes=MAX_BYTES, signal,onProgress=()=>{}}={}) {
  if (!Array.isArray(files) || !files.length) throw corrupt();
@@ -127,7 +139,7 @@ export async function buildNativeFilesZip(files, readChunks, {maxBytes=MAX_BYTES
  for (const [i, file] of files.entries()) {
   if (i && i % 256 === 0) await new Promise(resolve => setTimeout(resolve, 0));
   signal?.throwIfAborted();
-  await zip.add(names[i], file.size, await readChunks(file));
+  await zip.add(names[i], file.size, abortableChunks(await readChunks(file),signal));
   onProgress(i+1,files.length);
  }
  signal?.throwIfAborted();

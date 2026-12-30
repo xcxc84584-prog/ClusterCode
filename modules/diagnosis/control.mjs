@@ -63,15 +63,14 @@ export function createGlobalControl({call,registry,providers,probe,networkMetric
   return db('configure',{revision:a.revision,disabled},ctx);
  }
  const membership=(op,write=false)=>async(a,ctx)=>{admin(ctx);if(write&&!a.confirm)fail('CONFIRM_REQUIRED','Add -Confirm.');const {confirm,...args}=a;return db(op,args,ctx);};
- const inFlight=new Map();
  async function probeCapability(a,ctx){
   admin(ctx);const item=(await readProviders(ctx)).items.find(p=>p.capability===a.capability);
   if(!item?.enabled||!item.probe)fail('CAPABILITY_UNAVAILABLE','No enabled read-only probe for this capability.');
-  if(inFlight.has(a.capability))return inFlight.get(a.capability);
-  const task=(async()=>{let outcome='ok';try{await probe(a.capability,ctx);}catch{outcome='failed';}
-   return {outcome,items:providers.list().filter(p=>p.capability===a.capability)};
-  })().finally(()=>inFlight.delete(a.capability));
-  inFlight.set(a.capability,task);return task;
+  // Each request owns its probe and cancellation. A Worker cannot await an
+  // unresolved fetch created by a different invocation; admin admission already
+  // bounds the number of concurrent probes.
+  let outcome='ok';try{await probe(a.capability,ctx);}catch{outcome=ctx.signal?.aborted?'cancelled':'failed';}
+  return {outcome,items:providers.list().filter(p=>p.capability===a.capability)};
  }
  const handlers={
   'diagnosis.supplier.provider.probe':probeCapability,

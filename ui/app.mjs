@@ -424,6 +424,13 @@ export function mountApp({
         : UI.choice(t('historySelectAll'),'allMessages'))+
       '<button class="choice '+(selection.mode==='delete'?'history-danger':'')+'" data-act="confirmMessages" '+(!selection.ids.size||selectionBusy?'disabled':'')+'>'+esc(selectionLabel())+'</button></div>';
   }
+  async function runDownload(items,signal,progress,count=items.length){
+    const start=performance.now();let outcome='ok';
+    logger.emit('chat.download.started',{count});
+    try{await downloadMessages(items,t,L,{signal,onProgress:progress.update});}
+    catch(error){outcome=error.name==='AbortError'?'cancelled':'failed';throw error;}
+    finally{logger.emit('chat.download.finished',{count},{outcome,durationMs:performance.now()-start});}
+  }
   async function commitSelection(snapshot){
     if(selection!==snapshot||selectionBusy||snapshot.room!==agentId)return;
     const items=selectable().filter(m=>snapshot.ids.has(m.id));
@@ -433,22 +440,16 @@ export function mountApp({
     UI.close();refreshSelection();
     const downloading = snapshot.mode === 'download';
     const progress=inlineProgress.start(selectionLabel());
-    const start = performance.now();
-    if (downloading) logger.emit('chat.download.started', {count:items.length});
     try{
-      if(downloading)await downloadMessages(items,t,L,{signal:selectionAbort.signal,onProgress:progress.update});
+      if(downloading)await runDownload(items,selectionAbort.signal,progress);
       else if(snapshot.view==='favorites'){rooms.updateMessages(snapshot.room,items.map(m=>m.id),{favorite:false});for(const m of items)if(m.files?.some(f=>f.favorite))rooms.replaceAttachments(snapshot.room,m.id,m.files.map(f=>({...f,favorite:false})));}
       else {
         const ids=new Set(items.map(m=>m.id)),room=snapshot.room;
         rooms.removeMessages(room, ids);
         releasePreviews();
       }
-      if (downloading) logger.emit('chat.download.finished', {count:items.length}, {outcome:'ok', durationMs:performance.now()-start});
       if(selection===snapshot)endSelection();
     } catch (error) {
-      if (downloading) logger.emit('chat.download.finished', {count:items.length}, {
-        outcome:error.name === 'AbortError' ? 'cancelled' : 'failed', durationMs:performance.now()-start
-      });
       if (error.name !== 'AbortError') toast(t('batchFailed'));
     } finally {
       progress.finish();
@@ -684,17 +685,32 @@ export function mountApp({
       '<div class="attachment-list">'+files.map(f=>'<div class="attachment-row">'+(mode?
        '<label class="attachment-select-row">'+attachmentContent(f,lang)+'<input type="checkbox" data-collection-pick="'+esc(f.id)+'" '+(selected.has(f.id)?'checked':'')+' aria-label="'+esc(f.name)+'"></label>':
        attachmentRow(f,t,lang,'collectionFile:'+f.id))+'</div>').join('')+'</div>'+
+      (mode==='download'?'<div class="cc-inline-progress collection-progress" hidden role="status"><progress aria-label="'+esc(t('progress'))+'"></progress><span data-progress-label></span></div>':'')+
       '<div class="attachment-footer">'+control('plus',t('addFiles'),'collectionAdd',!canEdit||!!mode)+(mode==='download'?confirm:control('download',t('downloadMessage'),'collectionMode:download',!!mode))+
       (mode==='remove'?confirm:control('trash',t('removeAttachment'),'collectionMode:remove',!canEdit||!!mode,t('historyDelete')))+control(mode?'back':'close',t(mode?'cancel':'close'),mode?'collectionCancel':'close')+'</div>',
       false,'modal-stage-attachments'+(messageId===null?' attachment-draft':''));
     collectionContext={room,messageId,files:[...files],mode,selected:new Set(selected)};
-    UI.onModalDispose(()=>{collectionContext=null});
+    const context=collectionContext;
+    UI.onModalDispose(()=>{context.download?.abort();if(collectionContext===context)collectionContext=null;});
     for(const input of document.querySelectorAll('[data-collection-pick]'))input.onchange=()=>{
       const c=collectionContext;if(!c||c.room!==agentId)return;const next=new Set(c.selected);input.checked?next.add(input.dataset.collectionPick):next.delete(input.dataset.collectionPick);
       openAttachmentCollection(c.messageId,c.mode,next);
       [...document.querySelectorAll('[data-collection-pick]')].find(el=>el.dataset.collectionPick===input.dataset.collectionPick)?.focus();
     };
     if(!mode)logger.emit('attachment.collection.opened',{count:files.length},{outcome:'ok'});return true;
+  }
+  async function downloadCollection(c,files){
+    if(c.download)return;
+    const controller=c.download=new AbortController();
+    const host=$('.collection-progress'),progress=createInlineProgress(host,{delayMs:()=>globalConfig.snapshot().uiProgressDelayMs}).start(t('downloadMessage')+' ('+files.length+')');
+    const dialog=host?.closest('[role=dialog]');
+    for(const el of dialog?.querySelectorAll('button,input')??[])if(el.dataset.act!=='collectionCancel')el.disabled=true;
+    try{await runDownload([{id:'attachments',files}],controller.signal,progress,files.length);}
+    catch(error){if(error.name!=='AbortError')toast(t('batchFailed'));}
+    finally{
+      progress.finish();c.download=null;
+      if(collectionContext===c&&c.room===agentId)openAttachmentCollection(c.messageId);
+    }
   }
   function findAttachment(id){return draftFiles().find(f=>f.id===id)||rooms.file(agentId,id)}
   function fileTarget(id){
@@ -857,7 +873,7 @@ export function mountApp({
     close: UI.close,
     agentCard: cardUI.action,
     agentDelete:id=>{if(!agents.get(id))return;UI.close();removeAgent(id);restoreCurrent();},
-    pickMessage:id=>{if(!selection||selectionBusy||!selectable().some(m=>m.id===id))return;selection.ids.has(id)?selection.ids.delete(id):selection.ids.add(id);refreshSelection()},
+    pickMessage:id=>{if(!selection||selectionBusy||!(selection.view==='favorites'?selectable().some(m=>m.id===id):rooms.message(agentId,id)))return;selection.ids.has(id)?selection.ids.delete(id):selection.ids.add(id);refreshSelection()},
     cancelMessages: () => {
       if (selectionBusy) selectionAbort?.abort();
       else if (selection) endSelection();
@@ -897,10 +913,10 @@ export function mountApp({
     collectionAdd:()=>{const c=collectionContext;if(!c||c.room!==agentId||!editable())return;pickerRoom=agentId;pickerMessage=c.messageId;$('#files').click()},
     collectionMode:mode=>{const c=collectionContext;if(c?.room===agentId&&['remove','download'].includes(mode))openAttachmentCollection(c.messageId,mode)},
     collectionAll:()=>{const c=collectionContext;if(c?.room===agentId&&c.mode)openAttachmentCollection(c.messageId,c.mode,c.selected.size===c.files.length?new Set():new Set(c.files.map(f=>f.id)))},
-    collectionCancel:()=>{const c=collectionContext;if(c?.room===agentId)openAttachmentCollection(c.messageId)},
-    collectionConfirm:()=>{const c=collectionContext;if(!c||c.room!==agentId||!c.selected.size)return;
+    collectionCancel:()=>{const c=collectionContext;if(c?.room===agentId){if(c.download)c.download.abort();else openAttachmentCollection(c.messageId)}},
+    collectionConfirm:()=>{const c=collectionContext;if(!c||c.room!==agentId||c.download||!c.selected.size)return;
       const files=filesFor(c.messageId);if(!files||c.files.some(f=>!files.includes(f))){toast(t('fileChanged'));return;}
-      if(c.mode==='download'){void downloadMessages([{id:'attachments',files:files.filter(f=>c.selected.has(f.id))}],t,L).catch(()=>toast(t('batchFailed')));openAttachmentCollection(c.messageId);}
+      if(c.mode==='download')void downloadCollection(c,files.filter(f=>c.selected.has(f.id)));
       if(c.mode==='remove'&&replaceFiles(c.messageId,files.filter(f=>!c.selected.has(f.id)))){logger.emit('attachment.removed',{count:c.selected.size});if(!openAttachmentCollection(c.messageId))UI.close();}
     },
     downloadFile: id => {
@@ -1005,8 +1021,8 @@ export function mountApp({
   }
   void auth.ensure().finally(()=>{boot.update(authEnabled?2:1);boot.finish();attachTelemetry();if(authEnabled)logger.emit('ui.init');if(auth.callbackFailed())auth.show();});
   if(!authEnabled)logger.emit('ui.init');
-  window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}));
-  window.addEventListener('unhandledrejection', () => logger.emit('ui.runtime.error', {source:'unhandledrejection'}));
+  window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}, {outcome:'failed'}));
+  window.addEventListener('unhandledrejection', () => logger.emit('ui.runtime.error', {source:'unhandledrejection'}, {outcome:'failed'}));
   return {applyExecutionState,getLocale:()=>lang,setLocale,addLocalAttachments,openAttachmentCollection,openAttachment};
 }
 

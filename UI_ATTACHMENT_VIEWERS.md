@@ -26,3 +26,10 @@ of introducing a base64 store or duplicate parser.
   follow the existing page lifecycle.
 - Collection and image-view events use existing local logger and telemetry
   schemas. File names and contents do not cross telemetry.
+
+
+## PR38 後續改善
+
+- Markdown、圖片、設定、帳號及綁定等標題列關閉鍵共用單一 X glyph、明確圓角描邊與主題文字色；不改關閉動作及檢視器既有按鈕位置。
+- Markdown 目錄展開狀態僅改箭頭方向，操作時使用主題低階背景，保留 44px 高度及焦點提示。展開不再套用工具列高階 pressed 色塊。
+- 檔案集合 ZIP 與訊息批量下載共用進度與取消事件。集合下載期間保持原彈窗並暫停其他操作；取消或關閉中止後續 ZIP 工作，避免已離開的彈窗重新出現。已直接交付瀏覽器的單檔下載不可回收。

@@ -1,4 +1,4 @@
-import {readFileSync,readdirSync} from 'node:fs';
+import {readFileSync,readdirSync,existsSync} from 'node:fs';
 import {resolve,relative,dirname,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createModuleTree} from '../dcam/module/dependency-tree.mjs';
@@ -48,7 +48,8 @@ export function inspect(){
       for(const m of source.matchAll(/(?:\bfrom\s+|\bimport\s+(?=['\"])|\bimport\s*\(\s*)['"]([^'"]+)['"]/g)){
         const spec=m[1];if(!spec.startsWith('.')){if(owner(from)==='public-contract'||owner(from)==='ui')errors.push(from+' imports non-browser dependency '+spec);continue;}
         edges++;const to=relative(root,resolve(dirname(path),spec)).split(sep).join('/');
-        if(!allowed(from,to))errors.push(from+' -> '+to);else if(owner(to))graph.get(from).push(to);
+        if(!allowed(from,to))errors.push(from+' -> '+to);
+        else if(owner(to)){if(!existsSync(resolve(root,to)))errors.push('Missing import: '+from+' -> '+to);else graph.get(from).push(to);}
       }
       if(!owner(from))errors.push('Unowned source '+from);
     }

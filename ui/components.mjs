@@ -30,7 +30,7 @@ Object.entries({
   send: 'm4 4 17 8-17 8 4-8z M8 12h13',
   'arrow-right': 'M3 12h17m-6-6 6 6-6 6',
   stop: 'M6 6h12v12H6z',
-  close: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M8.5 8.5l7 7m0-7-7 7',
+  close: 'M6 6l12 12M18 6 6 18',
   clear: 'M3 13l9-9 8 8-8 8H9z M7 9l9 9M12 20h9',
   clip: 'm8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2M6 15l9-9',
   enter: 'M20 4v10H4m5-5-5 5 5 5',
@@ -69,7 +69,8 @@ function disposeModal(){const dispose=modalDispose;modalDispose=null;dispose?.()
 const UI = {
   onModalDispose: dispose => {modalDispose=dispose;},
   localize: t => {modalCloseLabel=t('close');},
-  btn: (i, label, action, cls = 'iconbtn') => '<button type="button" class="' + cls + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(i) + '</button>',
+  iconButton: (i,label,{id,action,cls='iconbtn',extra=''}={}) => '<button type="button" class="'+esc(cls+(i==='close'?' close-control':''))+'"'+(id?' id="'+esc(id)+'"':'')+(action?' data-act="'+esc(action)+'"':'')+' aria-label="'+esc(label)+'" title="'+esc(label)+'" '+extra+'>'+icon(i)+'</button>',
+  btn: (i,label,action,cls='iconbtn') => UI.iconButton(i,label,{action,cls}),
   choice: (v, k, on = false) => '<button class="choice" data-act="' + k + '" aria-pressed="' + on + '">' + esc(v) + '</button>',
   title: (v, more = '', closeAction = 'close') => '<div class="row"><strong class="grow">' + v + '</strong>' + more + UI.btn('close', modalCloseLabel, closeAction) + '</div>',
   modal(html, menu = false, variant = '') {

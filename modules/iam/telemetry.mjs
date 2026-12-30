@@ -5,7 +5,14 @@ export function createTelemetryHandler({resolveIdentity,audit=()=>{}}){
   if(!validTelemetryRows(rows))fail('INVALID_REQUEST','Invalid client event batch.');
   const {identity}=await resolveIdentity({visitorToken,userToken,touch:false,readOnly:true},ctx);
   if(!identity||identity.type==='blacklist')fail('INVALID_IDENTITY','Authenticated visitor or user required.');
-  for(const row of rows)audit({event:'ui.telemetry',reportedEvent:row.event,clientReported:true,traceId:ctx.traceId,principalId:identity.id,principalType:identity.type,...(row.outcome?{outcome:row.outcome}:{}),...(row.durationMs!==undefined?{durationMs:row.durationMs}:{})});
+  const groups=new Map();
+  for(const row of rows){
+   const outcome=row.outcome??(['ui.runtime.error','markdown.render.failed'].includes(row.event)?'failed':undefined);
+   const key=JSON.stringify([row.event,outcome,row.durationMs]),previous=groups.get(key);
+   if(previous){previous.count++;continue;}
+   groups.set(key,{event:'ui.telemetry',reportedEvent:row.event,clientReported:true,traceId:ctx.traceId,principalId:identity.id,principalType:identity.type,outcome,durationMs:row.durationMs,count:1});
+  }
+  for(const event of groups.values())try{audit(event);}catch{/* telemetry is best-effort, not authorization */}
   return {accepted:rows.length};
  };
 }

@@ -48,6 +48,16 @@ try:
             assert header.locator('[data-act="collectionAll"]').evaluate("el=>parseFloat(getComputedStyle(el).borderTopWidth)")>=1
             assert page.locator(".attachment-footer button").evaluate_all("els=>els.every(e=>e.textContent.trim()!==''&&e.getAttribute('aria-label')&&e.querySelector('svg')&&e.getBoundingClientRect().height>=44&&e.offsetTop===els[0].offsetTop)")
             page.locator('[data-act="collectionAll"]').click()
+            if width==390:
+                page.evaluate("""()=>{window.originalBlobStream=Blob.prototype.stream;Blob.prototype.stream=function(){return window.originalBlobStream.call(this).pipeThrough(new TransformStream({async transform(chunk,controller){await new Promise(r=>setTimeout(r,1000));controller.enqueue(chunk)}}))}}""")
+                page.locator('[data-act="collectionConfirm"]').click()
+                expect(page.locator(".collection-progress")).to_be_visible()
+                expect(page.locator('[data-act="collectionConfirm"]')).to_be_disabled()
+                page.locator('[data-act="collectionCancel"]').click()
+                expect(page.locator(".attachment-hit")).to_have_count(4)
+                page.evaluate("()=>{Blob.prototype.stream=window.originalBlobStream;delete window.originalBlobStream}")
+                page.locator('[data-act="collectionMode:download"]').click()
+                page.locator('[data-act="collectionAll"]').click()
             with page.expect_download() as result: page.locator('[data-act="collectionConfirm"]').click()
             with zipfile.ZipFile(result.value.path()) as z:
                 assert set(z.namelist())=={"photo.png","notes.md","next.png","paste.txt"}
@@ -55,6 +65,8 @@ try:
             page.locator(".attachment-hit",has_text="photo.png").click()
             page.locator('[data-file-action="view"]').click()
             expect(page.locator("#imageContent")).to_be_visible()
+            assert page.locator("#imageClose").evaluate("el=>el.classList.contains('close-control')&&parseFloat(getComputedStyle(el).borderTopWidth)===2")
+            assert page.locator("#imageClose svg path").get_attribute("d")=="M6 6l12 12M18 6 6 18"
             page.locator("#imagePlus").click();expect(page.locator("#imageFit")).to_have_text("125%")
             assert page.locator("#settingsDialog").evaluate("el=>el.getBoundingClientRect().width")==width
             expect(page.locator("#imageInfo")).to_have_text("1 / 2 · PNG")
@@ -78,6 +90,11 @@ try:
             assert page.locator("#settingsDialog").evaluate("el=>el.getBoundingClientRect().width")==width
             page.locator("#mdOutline").click()
             expect(page.locator("#mdOutlinePanel")).to_be_visible()
+            assert page.locator("#mdClose").evaluate("el=>el.classList.contains('close-control')&&parseFloat(getComputedStyle(el).borderTopWidth)===2")
+            assert page.locator("#mdClose svg path").get_attribute("d")=="M6 6l12 12M18 6 6 18"
+            branch=page.locator("#mdOutlinePanel .md-outline-branch").first
+            assert branch.evaluate("el=>getComputedStyle(el).backgroundColor")== "rgba(0, 0, 0, 0)"
+            assert branch.evaluate("""el=>{const root=document.documentElement,old=root.style.getPropertyValue('--text');root.style.setProperty('--text','#192b40');const light=getComputedStyle(el.querySelector('svg')).color;root.style.setProperty('--text','#f1e9ff');const dark=getComputedStyle(el.querySelector('svg')).color;if(old)root.style.setProperty('--text',old);else root.style.removeProperty('--text');return light==='rgb(25, 43, 64)'&&dark==='rgb(241, 233, 255)'}""")
             jump=page.locator("#mdOutlinePanel .md-outline-jump",has_text="Child")
             page.locator("#mdOutlinePanel .md-outline-branch").first.click();expect(jump).to_be_hidden()
             page.locator("#mdOutlinePanel .md-outline-branch").first.click();expect(jump).to_be_visible()

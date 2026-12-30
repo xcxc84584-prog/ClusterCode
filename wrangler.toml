@@ -24,7 +24,7 @@ name = "DIAGNOSIS_RATE_LIMITER"
 namespace_id = "481517"
 simple = { limit = 120, period = 60 }
 
-# Persist bounded application error records; do not store invocation metadata.
+# Persist bounded application errors and allowlisted UI reports; omit invocation metadata.
 [observability]
 enabled = true
 [observability.logs]

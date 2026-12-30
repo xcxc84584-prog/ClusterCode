@@ -77,3 +77,46 @@ test('attachment replacement preserves message identity and indexed ownership, r
  assert.equal(store.attachmentOwner('r','b'),undefined);
  assert.equal(store.replaceAttachments('r','m',[]),true);assert.equal(store.message('r','m').text,'note');
 });
+
+test('independent admin probes never inherit another request cancellation',async()=>{
+ const p=createProviderManifest({google:true});
+ let release,entered;const stalled=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ const calls=[],control=createGlobalControl({call:async()=>({revision:0,disabled:{}}),providers:p,probe:async(_cap,ctx)=>{
+  calls.push(ctx.traceId);if(ctx.traceId==='first'){entered();await stalled;ctx.signal.throwIfAborted();}
+ },registry:{},stats:()=>({}),effective:()=>({})});
+ const probe=control['diagnosis.supplier.provider.probe'],actor={id:'admin',role:'admin',actorType:'admin'},controller=new AbortController();
+ const first=probe({capability:'google.oauth'},{actor,traceId:'first',signal:controller.signal});
+ await started;let timer;
+ try{
+  const second=await Promise.race([probe({capability:'google.oauth'},{actor,traceId:'second'}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('probe cross-request wait')),500))]);
+  assert.equal(second.outcome,'ok');assert.deepEqual(calls,['first','second']);
+  controller.abort();
+ }finally{clearTimeout(timer);release();}
+ assert.equal((await first).outcome,'cancelled');
+});
+test('UI telemetry compresses repeats and preserves failure classification',async()=>{
+ const {createTelemetryHandler}=await import('./modules/iam/telemetry.mjs');
+ const events=[],handler=createTelemetryHandler({resolveIdentity:async()=>({identity:{id:'server-id',type:'visitor'}}),audit:event=>events.push(event)});
+ assert.deepEqual(await handler({rows:[{event:'ui.init'},{event:'ui.init'},{event:'ui.runtime.error'},{event:'chat.download.finished',outcome:'cancelled',durationMs:200}]},{traceId:'trace'}),{accepted:4});
+ assert.equal(events.length,3);assert.equal(events[0].count,2);assert.equal(events[0].principalId,'server-id');
+ assert.equal(events[1].outcome,'failed');assert.equal(events[2].outcome,'cancelled');
+ await assert.rejects(handler({rows:[{event:'ui.init',principalId:'forged'}]},{}),{code:'INVALID_REQUEST'});
+});
+test('no-op room removal preserves indexed room view and position',()=>{
+ const room=createRoomStore();room.append('r',{id:'a',text:'A'});room.append('r',{id:'b',text:'B'});
+ const view=room.messages('r');room.removeMessages('r',new Set(['missing']));
+ assert.equal(room.messages('r'),view);room.removeMessages('r',new Set(['a']));
+ room.updateMessages('r',['b'],{text:'updated'});assert.equal(room.messages('r')[0].text,'updated');
+});
+
+test('native ZIP cancels a stalled stream read without waiting for its next chunk',async()=>{
+ const {buildNativeFilesZip}=await import('./ui/native-zip.mjs');
+ const controller=new AbortController();let entered,cancelled=false;
+ const started=new Promise(r=>entered=r),stream=new ReadableStream({pull(){entered();return new Promise(()=>{});},cancel(){cancelled=true;}});
+ const pending=buildNativeFilesZip([{name:'stalled.txt',size:1}],()=>stream,{signal:controller.signal});
+ await started;controller.abort();
+ let timer;try{
+  await assert.rejects(Promise.race([pending,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('ZIP did not abort pending read')),500))]),{name:'AbortError'});
+  assert.equal(cancelled,true);
+ }finally{clearTimeout(timer);}
+});

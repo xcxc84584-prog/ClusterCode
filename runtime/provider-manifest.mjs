@@ -9,10 +9,11 @@ export function createProviderManifest({google,passwordConfigured,neonConfigured
   {id:'neon',capability:'database.identity',configured:!!neonConfigured,kind:'database',probe:true},
   {id:'github',capability:'deployment',configured:null,kind:'deployment',probe:false}
  ];
+ const byCapability=new Map(rows.map(row=>[row.capability,row]));
  const states=new Map(rows.map(r=>[r.capability,{active:0,requests:0,failed:0,cancelled:0,durationMs:0,last:null,lastHealthy:null}]));
  const capacity=2048,samples=new Array(capacity);let cursor=0,length=0;
  function observe(capability,work,ctx={}){
-  const state=states.get(capability),row=rows.find(r=>r.capability===capability);
+  const state=states.get(capability),row=byCapability.get(capability);
   if(!state)throw Error('Unregistered provider capability');
   const start=now();state.active++;
   const finish=(outcome,error)=>{
@@ -31,9 +32,11 @@ export function createProviderManifest({google,passwordConfigured,neonConfigured
  function readSamples(){return Array.from({length},(_,i)=>samples[(cursor-length+i+capacity)%capacity]);}
  function metrics(minutes=60){
   const since=now()-minutes*60000,window=readSamples().filter(s=>s.ts>=since);
+  const grouped=new Map(rows.map(row=>[row.capability,[]]));
+  for(const sample of window)grouped.get(sample.capability).push(sample);
   const percentile=(values,p)=>values.length?values[Math.max(0,Math.ceil(values.length*p)-1)]:null;
   return {source:'current-runtime-bounded-samples',minutes,sampleLimit:capacity,oldestSampleAt:window[0]?.ts??null,truncated:length===capacity&&samples[cursor]?.ts>=since,items:rows.map(row=>{
-   const list=window.filter(s=>s.capability===row.capability),values=list.map(s=>s.durationMs).sort((a,b)=>a-b),failed=list.filter(s=>s.outcome==='failed').length;
+   const list=grouped.get(row.capability),values=list.map(s=>s.durationMs).sort((a,b)=>a-b),failed=list.filter(s=>s.outcome==='failed').length;
    return {id:row.id,capability:row.capability,count:list.length||null,failed:list.length?failed:null,cancelled:list.length?list.filter(s=>s.outcome==='cancelled').length:null,meanLatencyMs:values.length?values.reduce((a,b)=>a+b,0)/values.length:null,p50Ms:percentile(values,.5),p95Ms:percentile(values,.95),p99Ms:percentile(values,.99),errorRate:values.length?100*failed/values.length:null};
   })};
  }
