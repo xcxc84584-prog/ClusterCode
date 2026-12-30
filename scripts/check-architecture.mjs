@@ -8,7 +8,7 @@ const config=JSON.parse(readFileSync(resolve(root,'config/module-tree.json'),'ut
 const tree=createModuleTree(config);
 const rules=[
  ['dcam/address/','address'],['dcam/data/','storage'],['providers/google/','account'],['providers/cloudflare/','net'],['providers/neon/','storage'],
- ['dcam/control/','parameter'],['dcam/module/','system'],['modules/database/','database'],['modules/iam/','iam'],['modules/net/','net'],['modules/task/','task'],
+ ['dcam/control/','parameter'],['dcam/module/','system'],['modules/database/','database'],['modules/iam/','iam'],['modules/diagnosis/','management'],['modules/net/','net'],['modules/task/','task'],
  ['ui/','ui'],['contracts/public/','public-contract'],['contracts/','contract'],
  ['fabric/','fabric'],['config/','runtime'],['runtime/','runtime'],['infrastructure/','infrastructure'],
  ['backend/','entry']
@@ -18,7 +18,7 @@ const owner=file=>rules.find(([prefix])=>file.startsWith(prefix))?.[1];
 const composition={
  'runtime/core.mjs':new Set(['dcam/module/dependency-tree.mjs','dcam/address/api-address.mjs','dcam/module/api-registry.mjs','fabric/dispatch.mjs']),
  'runtime/database-profile.mjs':new Set(['modules/database/identity-capability.mjs','modules/database/index.mjs','providers/neon/neon.mjs','providers/neon/neon-control.mjs']),
- 'runtime/iam-runtime.mjs':new Set(['modules/iam/telemetry.mjs','modules/task/cleanup.mjs','modules/database/identity-capability.mjs','modules/net/transport.mjs','modules/iam/service.mjs','providers/google/oidc.mjs','modules/net/gateway.mjs']),
+ 'runtime/iam-runtime.mjs':new Set(['modules/iam/telemetry.mjs','modules/task/cleanup.mjs','modules/database/identity-capability.mjs','modules/net/transport.mjs','modules/iam/service.mjs','providers/google/oidc.mjs','modules/net/gateway.mjs','modules/iam/diagnosis-identity.mjs','modules/diagnosis/engine.mjs','modules/net/diagnosis-gateway.mjs']),
  'backend/cloudflare-worker.mjs':new Set(['runtime/iam-runtime.mjs','providers/neon/identity-store.mjs','providers/cloudflare/entry.mjs']),
  'runtime/system.mjs':new Set(['dcam/module/api-registry.mjs','dcam/control/reset-registry.mjs','runtime/ui-catalog.mjs']),
  'backend/admin.mjs':new Set(['modules/iam/admin-password.mjs','modules/iam/management.mjs','providers/neon/identity-store.mjs','runtime/system.mjs','dcam/control/parameter-system.mjs','runtime/database-profile.mjs','ui/diagnosis-core.mjs','backend/admin-web.mjs','infrastructure/persistence/state-file.mjs'])

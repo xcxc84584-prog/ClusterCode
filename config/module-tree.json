@@ -44,6 +44,7 @@
   },
   "apiOwners": {
     "system": "system",
+    "diagnosis": "management",
     "fabric": "system",
     "parameter": "parameter",
     "database": "database",

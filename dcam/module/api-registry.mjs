@@ -76,8 +76,8 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
         (!states.length||states.includes(status(r)))&&(!q||(c.id+' '+c.description).toLowerCase().includes(q));
     }).sort((a,b)=>a.contract.id.localeCompare(b.contract.id));
   }
-  function list(query={},view='list') {
-    const selected=select(query);
+  function list(query={},view='list',visible=()=>true) {
+    const selected=select(query).filter(r=>visible(r.contract));
     if(view!=='list'&&!selected.length)fail('UNKNOWN_API','No matching APIs.');
     function dependencies(id,path=new Set()){
       if(path.has(id))return {missing:[],cycles:[id]};

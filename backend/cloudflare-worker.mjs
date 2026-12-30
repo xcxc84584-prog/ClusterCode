@@ -9,15 +9,17 @@ function runtime(env){
   if(!runtimes.has(env)){
     const store=createNeonIdentityStore({url:env.DATABASE_URL_2});
     const google=env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET?{clientId:env.GOOGLE_CLIENT_ID,clientSecret:env.GOOGLE_CLIENT_SECRET}:null;
-    runtimes.set(env,createIamRuntime({store,origin:env.CLUSTER_ORIGIN,google,audit:event=>console.info(JSON.stringify({ts:new Date().toISOString(),instanceId,...event}))}));
+    runtimes.set(env,createIamRuntime({store,origin:env.CLUSTER_ORIGIN,google,passwordHash:env.CLUSTER_ADMIN_PASSWORD_HASH,audit:event=>console.info(JSON.stringify({ts:new Date().toISOString(),instanceId,...event}))}));
   }return runtimes.get(env);
 }
 export default {
  async fetch(request,env){
   const path=new URL(request.url).pathname;
-  if(path.startsWith('/api/')){
+  if(path.startsWith('/api/')||path==='/mcp/diagnosis'){
     try{
-      if(env.AUTH_RATE_LIMITER&&request.method==='POST'){const result=await env.AUTH_RATE_LIMITER.limit({key:(request.headers.get('CF-Connecting-IP')??'unknown')+(path==='/api/auth/telemetry'?':telemetry':':auth')});if(!result.success)return new Response(JSON.stringify({code:'BACKPRESSURE'}),{status:429,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});}
+      if(path==='/api/diagnosis/admin'&&env.ADMIN_RATE_LIMITER){const result=await env.ADMIN_RATE_LIMITER.limit({key:request.headers.get('CF-Connecting-IP')??'unknown'});if(!result.success)return new Response(JSON.stringify({code:'BACKPRESSURE'}),{status:429});}
+      const diagnosis=path.startsWith('/api/diagnosis/')||path==='/mcp/diagnosis',limiter=diagnosis?env.DIAGNOSIS_RATE_LIMITER:env.AUTH_RATE_LIMITER;
+      if(limiter&&request.method==='POST'){const result=await limiter.limit({key:(request.headers.get('CF-Connecting-IP')??'unknown')+(path==='/api/auth/telemetry'?':telemetry':diagnosis?':diagnosis':':auth')});if(!result.success)return new Response(JSON.stringify({code:'BACKPRESSURE'}),{status:429,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});}
       return await runtime(env).handle(request);
     }catch{return new Response(JSON.stringify({code:'SERVICE_UNAVAILABLE'}),{status:503,headers:{'Content-Type':'application/json','Cache-Control':'no-store'}});}
   }

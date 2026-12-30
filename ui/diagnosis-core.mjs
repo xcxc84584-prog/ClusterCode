@@ -15,7 +15,9 @@ const id=integer('Id',true);
 const xy=[str('X',true),str('Y',true)];
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
 // Reserved transport commands, separate from the extensible diagnosis registry.
-export const isAdminLogin=line=>/^\s*\/admin(?=$|[\s"'])/i.test(line);
+export const isAdminLogin=line=>/^\s*\/?admin(?=$|[\s"'])/i.test(line);
+export const isAgentLogin=line=>/^\s*agent\s+(?:["']|[A-Za-z0-9_-]{43}(?:\s|$))/i.test(line);
+export const isCredentialCommand=line=>isAdminLogin(line)||isAgentLogin(line);
 const adminHelp='SYNTAX\n  /admin "password" (or /admin for password prompt)\n  /logout\n\nFull administrator session. Password authentication required.';
 const table=(rows,columns)=>{
   if(!rows.length)return '—';
@@ -70,25 +72,28 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   remote('system resource list','List registered resources.',listParams);
   async function execute(line,context={}){
     if(isAdminLogin(line)){
-      if(/^\s*\/admin\s+-\?\s*$/i.test(line))return adminHelp;
-      const match=line.trim().match(/^\/admin(?:\s+(?:"([^"]*)"|'([^']*)'))?$/i);
+      if(/^\s*\/?admin\s+-\?\s*$/i.test(line))return adminHelp;
+      const match=line.trim().match(/^\/?admin(?:\s+(?:"([^"]*)"|'([^']*)'))?$/i);
       if(!match)fail('INVALID_SYNTAX','Use /admin "" or /admin.');
       if(typeof source?.login!=='function')fail('SOURCE_UNAVAILABLE','No administrator login service connected.');
       const password=match[1]??match[2]??await context.readPassword?.();
       if(!password)fail('PASSWORD_REQUIRED','Administrator password required.');
       return source.login(password,context);
     }
-    if(/^\s*\/logout\s*$/i.test(line)){
+    if(isAgentLogin(line)){const m=/^agent\s+(?:"([A-Za-z0-9_-]{43})"|'([A-Za-z0-9_-]{43})')$/i.exec(line.trim());if(!m)fail('INVALID_SYNTAX','Use agent "token".');if(typeof source?.agent!=='function')fail('SOURCE_UNAVAILABLE','Agent login unavailable.');return source.agent(m[1]??m[2],context);}
+    if(/^\s*(?:user|\/?logout)\s*$/i.test(line)){
       if(typeof source?.logout!=='function')fail('SOURCE_UNAVAILABLE','No administrator login service connected.');
       return source.logout(context);
     }
     if(/^\s*(?:help|get-help|\?)\s+\/(?:admin|logout)(?:\s+-(?:full|detailed|examples|\?))?\s*$/i.test(line))return adminHelp;
+    if(source?.remote&&!/^\s*(?:(?:diagnosis\s+)?chart\s|(?:clear-host|cls)\s*$)/i.test(line))return source.executeLine(line,context);
     return registry.execute(line,context);
   }
   function complete(line){
     const reserved=['/admin','/logout'];
     if(/^\s*\/\S*$/i.test(line))return reserved.filter(cmd=>cmd.startsWith(line.trim().toLowerCase()));
-    if(isAdminLogin(line))return [];
+    if(isCredentialCommand(line))return [];
+    if(source?.remote){const prefix=line.trim().toLowerCase();if(!/\s/.test(prefix))return [...new Set([...source.complete(line),...['user','admin','agent','diagnosis','cls'].filter(x=>x.startsWith(prefix))])];if(!/^\s*(?:diagnosis\s+)?chart\s/i.test(line))return source.complete(line);}
     return registry.complete(line);
   }
   return {execute,complete,help:registry.help,registerCommand:registry.register,registerData:charts.registerData,snapshot:charts.snapshot,listCommands:registry.list,listData:charts.listData,query:charts.query,compatibility:charts.pair,resetChart(){charts.clear();charts.setLayout('auto');},dispose:charts.dispose};

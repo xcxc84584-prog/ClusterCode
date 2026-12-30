@@ -50,3 +50,5 @@ diagnosis chart window clear
 ## 第二階段：System API / Reset
 
 `system` 是 `diagnosis system` 的簡寫；命令註冊表接受 2–8 層路徑，支援逗號批量參數及 API 篩選。System API／Reset 管理命令透過既有 source.execute 執行，無服務時保持 SOURCE_UNAVAILABLE。管理 WEB CLI 以 `/admin ""`（或 `/admin`）登入，`/logout` 登出；未登入無法執行後端管理命令，空密碼登入適用於已接入的管理服務（本機或配置的遠端 origin），密碼實作前須限制入口存取；公開靜態頁不開放此能力。完整操作、狀態區別及部署限制見 [SYSTEM_API.md](SYSTEM_API.md)。
+
+See [Diagnosis CLI V2](DIAGNOSIS_V2.md) for public edge identity, delegation, MCP and password deployment.
