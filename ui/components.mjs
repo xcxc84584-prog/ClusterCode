@@ -54,6 +54,11 @@ Object.entries({
   toc: 'M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10',
   source: 'm8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16',
   save: 'M4 3h13l3 3v15H4zM8 3v7h8V3M8 21v-7h8v7',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  fit: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
+  'download-check': 'M12 3v9m-4-4 4 4 4-4M4 15v6h16v-6M9 16l2 2 4-4',
+  'trash-check': 'M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M9 13l2 2 4-4',
   up: 'm6 15 6-6 6 6',
   down: 'm6 9 6 6 6-6',
   back: 'M20 12H4m6-6-6 6 6 6'

@@ -675,16 +675,17 @@ export function mountApp({
     if(work!=='chat'||selection)return false;
     const room=agentId,files=filesFor(messageId);if(!files?.length)return false;
     const picked=files.filter(f=>selected.has(f.id)),canEdit=editable();
-    const text=(key,act,disabled=false)=>'<button type="button" class="choice" data-act="'+act+'" '+(disabled?'disabled':'')+'>'+esc(t(key))+'</button>';
-    const confirm=mode?'<button type="button" class="choice" data-act="collectionConfirm" '+(!picked.length?'disabled':'')+'>'+esc(t(mode==='remove'?'removeSelected':'downloadSelected').replace('{n}',picked.length))+'</button>':'';
-    UI.modal('<div class="row attachment-header"><strong class="grow">'+esc(t('attachmentCollection'))+'</strong>'+(mode?text(picked.length===files.length?'historyDeselectAll':'historySelectAll','collectionAll'):UI.btn('close',t('close'),'close'))+'</div>'+
-      '<p class="small">'+esc(t('attachmentCount').replace('{n}',files.length)+' · '+attachmentSize(totalBytes(files),lang))+'</p>'+
-      (mode?'<p class="small" aria-live="polite">'+esc(t('selectionFiles').replace('{n}',picked.length)+' · '+attachmentSize(totalBytes(picked),lang))+'</p>':'')+
+    const control=(glyph,label,act,disabled=false)=>'<button type="button" class="attachment-control" data-act="'+act+'" title="'+esc(label)+'" aria-label="'+esc(label)+'" '+(disabled?'disabled':'')+'>'+icon(glyph)+'</button>';
+    const allLabel=t(picked.length===files.length?'historyDeselectAll':'historySelectAll');
+    const confirm=mode?control(mode==='remove'?'trash-check':'download-check',t(mode==='remove'?'removeSelected':'downloadSelected').replace('{n}',picked.length),'collectionConfirm',!picked.length):'';
+    UI.modal('<div class="attachment-header"><strong title="'+esc(t('attachmentCollection'))+'">'+esc(t('attachmentCollection'))+'</strong>'+(mode?'<button type="button" class="attachment-select-all" data-act="collectionAll" aria-pressed="'+(picked.length===files.length)+'" title="'+esc(allLabel)+'">'+esc(allLabel)+'</button>':'')+'</div>'+
+      '<div class="attachment-summary"><p class="small">'+esc(t('attachmentCount').replace('{n}',files.length)+' · '+attachmentSize(totalBytes(files),lang))+'</p>'+
+      (mode?'<p class="small" aria-live="polite">'+esc(t('selectionFiles').replace('{n}',picked.length)+' · '+attachmentSize(totalBytes(picked),lang))+'</p>':'')+'</div>'+
       '<div class="attachment-list">'+files.map(f=>'<div class="attachment-row">'+(mode?
        '<label class="attachment-select-row">'+attachmentContent(f,lang)+'<input type="checkbox" data-collection-pick="'+esc(f.id)+'" '+(selected.has(f.id)?'checked':'')+' aria-label="'+esc(f.name)+'"></label>':
        attachmentRow(f,t,lang,'collectionFile:'+f.id))+'</div>').join('')+'</div>'+
-      '<div class="attachment-footer">'+text('addFiles','collectionAdd',!canEdit||!!mode)+(mode==='download'?confirm:text('downloadMessage','collectionMode:download',!!mode))+
-      (mode==='remove'?confirm:text('removeAttachment','collectionMode:remove',!canEdit||!!mode))+text(mode?'cancel':'close',mode?'collectionCancel':'close')+'</div>',
+      '<div class="attachment-footer">'+control('plus',t('addFiles'),'collectionAdd',!canEdit||!!mode)+(mode==='download'?confirm:control('download',t('downloadMessage'),'collectionMode:download',!!mode))+
+      (mode==='remove'?confirm:control('trash',t('removeAttachment'),'collectionMode:remove',!canEdit||!!mode))+control('close',t(mode?'cancel':'close'),mode?'collectionCancel':'close')+'</div>',
       false,'modal-stage-attachments'+(messageId===null?' attachment-draft':''));
     collectionContext={room,messageId,files:[...files],mode,selected:new Set(selected)};
     UI.onModalDispose(()=>{collectionContext=null});
@@ -712,7 +713,7 @@ export function mountApp({
     const target=fileTarget(id);if(!target)return;
     const {file,messageId}=target,kind=attachmentKind(file),context=collectionContext?.room===agentId?collectionContext:null;
     const back=context?()=>openAttachmentCollection(context.messageId):()=>UI.close();
-    const item=(glyph,key,action,disabled=false,pressed=null)=>'<button type="button" data-file-action="'+action+'" '+(disabled?'disabled':'')+(pressed===null?'':' aria-pressed="'+pressed+'"')+'>'+icon(glyph)+'<span>'+esc(t(key))+'</span></button>';
+    const item=(glyph,key,action,disabled=false,pressed=null)=>'<button type="button" data-file-action="'+action+'" title="'+esc(t(key))+'" '+(disabled?'disabled':'')+(pressed===null?'':' aria-pressed="'+pressed+'"')+'>'+icon(glyph)+'<span>'+esc(t(key))+'</span></button>';
     const canEdit=editable(),items=[];
     if(kind!=='download')items.push(item(kind==='image'?'image':'document','viewAttachment','view'));
     if(kind==='markdown')items.push(item('edit','editFile','edit',!canEdit));
@@ -729,10 +730,10 @@ export function mountApp({
         case 'download':downloadLocal(file.file,file.name);break;
         case 'favorite':if(changeFile(target,{...file,favorite:!file.favorite}))back();break;
         case 'delete':
-          UI.modal(UI.title(esc(file.name))+'<p>'+esc(t('removeAttachment'))+'?</p><div class="history-actions">'+UI.choice(t('cancel'),'close')+'<button type="button" id="fileRemoveConfirm" class="choice">'+esc(t('historyConfirm'))+'</button></div>',false,'modal-stage-file-delete');
+          UI.modal(UI.title(esc(file.name))+'<p>'+esc(t('removeAttachment'))+'?</p><div class="history-actions">'+UI.btn('close',t('cancel'),'close','attachment-control')+'<button type="button" id="fileRemoveConfirm" class="attachment-control" title="'+esc(t('historyConfirm'))+'" aria-label="'+esc(t('historyConfirm'))+'">'+icon('trash-check')+'</button></div>',false,'modal-stage-file-delete');
           $('#fileRemoveConfirm').onclick=()=>{if(changeFile(target,null)){logger.emit('attachment.removed',{count:1});if(context&&!openAttachmentCollection(context.messageId))UI.close();else if(!context)UI.close();}};break;
         case 'rename':
-          UI.modal(UI.title(esc(t('renameFile')))+'<form id="fileRenameForm" class="agent-rename-form"><input id="fileRename" maxlength="240" required aria-label="'+esc(t('renameFile'))+'"><div class="history-actions">'+UI.choice(t('cancel'),'close')+'<button type="submit" class="choice">'+esc(t('save'))+'</button></div></form>',false,'modal-stage-file-rename');
+          UI.modal(UI.title(esc(t('renameFile')))+'<form id="fileRenameForm" class="agent-rename-form"><input id="fileRename" maxlength="240" required aria-label="'+esc(t('renameFile'))+'"><div class="history-actions">'+UI.btn('close',t('cancel'),'close','attachment-control')+'<button type="submit" class="attachment-control" title="'+esc(t('save'))+'" aria-label="'+esc(t('save'))+'">'+icon('check')+'</button></div></form>',false,'modal-stage-file-rename');
           $('#fileRename').value=file.name;$('#fileRenameForm').onsubmit=e=>{e.preventDefault();const name=$('#fileRename').value.trim();if(!name||/[\\/\u0000-\u001f]/.test(name))return;if(changeFile(target,{...file,name,file:new File([file.file],name,{type:file.file.type,lastModified:file.file.lastModified})}))back();};break;
         case 'copy':try{if(imageMime(file)==='image/png'){const data=await validateImage(file);await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else await navigator.clipboard.writeText(await file.file.text());toast(t('copiedMessage'));}catch{toast(t('copyFailed'))}break;
       }

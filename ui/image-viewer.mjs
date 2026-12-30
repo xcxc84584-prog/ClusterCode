@@ -1,7 +1,7 @@
 // Cluster New-o2 image viewer: bounded local decoder, fit/zoom/pan and browse.
 // Local File handles replace its base64 transport. Never execute attachment SVG.
 import {UI,$,esc,icon} from './components.mjs';
-import {imageMime,attachmentSize} from './attachment.mjs';
+import {imageMime} from './attachment.mjs';
 import {downloadLocal} from './message-ui.mjs';
 
 const MAX_FILE=20*1024*1024, MAX_PIXELS=24000000;
@@ -25,46 +25,79 @@ export async function validateImage(file){
  if(!w||!h||w>16384||h>16384||w*h>MAX_PIXELS)throw Error('INVALID_IMAGE');
  return {blob:blob.slice(0,blob.size,mime),width:w,height:h};
 }
-export function openImageViewer(files,initial,{t,locale,back,logger}){
- let index=initial, generation=0, url='', closed=false, scale=1,x=0,y=0;
- const tool=(id,label,content)=>'<button type="button" id="'+id+'" title="'+esc(label)+'" aria-label="'+esc(label)+'">'+content+'</button>';
- UI.modal(UI.title('<span id="imageName"></span>',(back?tool('imageBack',t('toolBack'),icon('back')):'')+tool('imageDownload',t('downloadMessage'),icon('download')))+
- '<div id="imageStage" tabindex="0"><img id="imageContent" alt="" hidden><span id="imageStatus" role="status"></span></div><div class="image-tools">'+tool('imagePrev',t('markdownPrevious'),'‹')+tool('imageMinus',t('zoomOut'),'−')+tool('imageFit',t('zoomReset'),'100%')+tool('imagePlus',t('zoomIn'),'+')+tool('imageNext',t('markdownNext'),'›')+'</div><p id="imageInfo" class="small"></p>',false,'modal-stage-image image-dialog');
+// Anchor the transform to the finger/mouse position instead of zooming the
+// whole page or jumping to the centre during a two-finger gesture.
+export function anchorImageZoom(base,next,from,to=from){
+ const scale=Math.max(1,Math.min(8,next)),ratio=scale/base.scale;
+ return {scale,x:to.x-(from.x-base.x)*ratio,y:to.y-(from.y-base.y)*ratio};
+}
+export function openImageViewer(files,initial,{t,back,logger}){
+ if(!files.length||initial<0||initial>=files.length)return;
+ let index=initial,generation=0,url='',closed=false,ready=false,pose={scale:1,x:0,y:0};
+ const tool=(id,label,glyph)=>'<button type="button" id="'+id+'" title="'+esc(label)+'" aria-label="'+esc(label)+'">'+icon(glyph)+'</button>';
+ UI.modal('<header class="image-header">'+tool('imageClose',t('close'),'close')+
+  '<div class="image-meta"><strong id="imageName"></strong><small id="imageInfo"></small></div>'+tool('imageDownload',t('downloadMessage'),'download')+'</header>'+
+  '<div id="imageStage" tabindex="0"><div class="image-holder"><img id="imageContent" draggable="false" alt="" hidden></div><span id="imageStatus" role="status"></span>'+
+  (files.length>1?'<div class="image-navigation">'+tool('imagePrev',t('markdownPrevious'),'back')+tool('imageNext',t('markdownNext'),'arrow-right')+'</div>':'')+'</div>'+
+  '<footer class="image-footer"><p id="imageHint" class="small"></p><div class="image-tools">'+tool('imageMinus',t('zoomOut'),'minus')+'<output id="imageFit">100%</output>'+tool('imagePlus',t('zoomIn'),'plus')+tool('imageReset',t('zoomReset'),'fit')+'</div></footer>',false,'modal-stage-image image-dialog');
  const stage=$('#imageStage'),img=$('#imageContent'),status=$('#imageStatus'),points=new Map();
+ const name=$('#imageName'),info=$('#imageInfo'),hint=$('#imageHint'),minus=$('#imageMinus'),plus=$('#imagePlus'),reset=$('#imageReset'),readout=$('#imageFit'),prev=$('#imagePrev'),next=$('#imageNext');
  const revoke=()=>{if(url)URL.revokeObjectURL(url);url=''};
- UI.onModalDispose(()=>{closed=true;generation++;revoke();});
+ let gesture=null,pinched=false;
+ function cancelGesture(){for(const id of points.keys())if(stage.hasPointerCapture(id))stage.releasePointerCapture(id);points.clear();gesture=null;pinched=false}
  function paint(){
-  const maxX=Math.max(0,(img.clientWidth*scale-stage.clientWidth)/2),maxY=Math.max(0,(img.clientHeight*scale-stage.clientHeight)/2);
-  x=Math.max(-maxX,Math.min(maxX,x));y=Math.max(-maxY,Math.min(maxY,y));
-  img.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
-  $('#imageFit').textContent=Math.round(scale*100)+'%';
+  if(ready){
+   const fit=Math.min(stage.clientWidth/img.naturalWidth,stage.clientHeight/img.naturalHeight,1),w=img.naturalWidth*fit,h=img.naturalHeight*fit;
+   const maxX=Math.max(0,(w*pose.scale-stage.clientWidth)/2),maxY=Math.max(0,(h*pose.scale-stage.clientHeight)/2);
+   pose.x=Math.max(-maxX,Math.min(maxX,pose.x));pose.y=Math.max(-maxY,Math.min(maxY,pose.y));
+   img.style.width=w+'px';img.style.height=h+'px';img.style.transform='translate3d('+pose.x+'px,'+pose.y+'px,0) scale('+pose.scale+')';
+  }
+  readout.textContent=Math.round(pose.scale*100)+'%';
+  hint.textContent=ready?t(pose.scale>1?'imagePanHint':'imageBrowseHint'):'';
+  minus.disabled=reset.disabled=!ready||pose.scale<=1;plus.disabled=!ready||pose.scale>=8;
+  if(prev)prev.disabled=index===0;if(next)next.disabled=index===files.length-1;
  }
- function zoom(next){scale=Math.max(1,Math.min(8,next));paint()}
+ const resize=new ResizeObserver(paint);resize.observe(stage);
+ UI.onModalDispose(()=>{closed=true;generation++;resize.disconnect();cancelGesture();revoke()});
  async function show(i){
   if(i<0||i>=files.length)return;index=i;const file=files[i],token=++generation;
-  revoke();img.hidden=true;img.removeAttribute('src');status.textContent=t('loading');scale=1;x=y=0;
-  $('#imageName').textContent=file.name;$('#imageInfo').textContent=(i+1)+' / '+files.length+' · '+attachmentSize(file.file.size,locale);
-  $('#imagePrev').disabled=i===0;$('#imageNext').disabled=i===files.length-1;paint();
+  cancelGesture();ready=false;revoke();img.hidden=true;img.removeAttribute('src');status.textContent=t('loading');pose={scale:1,x:0,y:0};
+  name.textContent=file.name;name.title=file.name;info.textContent=(i+1)+' / '+files.length+' · '+(imageMime(file)==='image/png'?'PNG':'JPG');paint();
   try{
    const result=await validateImage(file);if(closed||token!==generation)return;
    url=URL.createObjectURL(result.blob);
-   img.onload=()=>{if(closed||token!==generation)return;img.hidden=false;status.textContent='';paint();logger?.emit('image.document.opened',{}, {outcome:'ok'})};
-   img.onerror=()=>{if(closed||token!==generation)return;revoke();status.textContent=t('imageUnavailable');logger?.emit('image.document.opened',{}, {outcome:'failed'})};
+   img.onload=()=>{if(closed||token!==generation)return;ready=true;img.hidden=false;status.textContent='';paint();logger?.emit('image.document.opened',{}, {outcome:'ok'})};
+   img.onerror=()=>{if(closed||token!==generation)return;ready=false;revoke();status.textContent=t('imageUnavailable');paint();logger?.emit('image.document.opened',{}, {outcome:'failed'})};
    img.alt=file.name;img.src=url;
   }catch{if(!closed&&token===generation){status.textContent=t('imageUnavailable');logger?.emit('image.document.opened',{}, {outcome:'failed'})}}
  }
- $('#imagePrev').onclick=()=>show(index-1);$('#imageNext').onclick=()=>show(index+1);
- $('#imagePlus').onclick=()=>zoom(scale*1.25);$('#imageMinus').onclick=()=>zoom(scale/1.25);$('#imageFit').onclick=()=>{x=y=0;zoom(1)};
+ const relative=e=>{const r=stage.getBoundingClientRect();return{x:e.clientX-r.left-r.width/2,y:e.clientY-r.top-r.height/2}};
+ function zoom(value,point={x:0,y:0}){if(!ready)return;pose=anchorImageZoom(pose,value,point);paint()}
+ if(prev)prev.onclick=()=>show(index-1);if(next)next.onclick=()=>show(index+1);
+ plus.onclick=()=>zoom(pose.scale*1.25);minus.onclick=()=>zoom(pose.scale/1.25);reset.onclick=()=>zoom(1);
  $('#imageDownload').onclick=()=>downloadLocal(files[index].file,files[index].name);
- if(back)$('#imageBack').onclick=back;
- stage.onwheel=e=>{e.preventDefault();zoom(scale*(e.deltaY<0?1.15:1/1.15))};
+ $('#imageClose').onclick=()=>back?back():UI.close();
+ stage.onwheel=e=>{e.preventDefault();zoom(pose.scale*(e.deltaY<0?1.15:1/1.15),relative(e))};
  stage.onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();show(index+(e.key==='ArrowLeft'?-1:1))}};
- stage.ondblclick=()=>zoom(scale===1?2:1);
- let start=null,pinch=false;
- const distance=()=>{const [a,b]=points.values();return Math.hypot(a.x-b.x,a.y-b.y)};
- stage.onpointerdown=e=>{stage.setPointerCapture(e.pointerId);points.set(e.pointerId,{x:e.clientX,y:e.clientY});if(points.size===1){start={x:e.clientX,y:e.clientY};pinch=false}else pinch=true};
- stage.onpointermove=e=>{const old=points.get(e.pointerId);if(!old)return;const before=points.size===2?distance():0;points.set(e.pointerId,{x:e.clientX,y:e.clientY});if(before)zoom(scale*distance()/before);else if(scale>1){x+=e.clientX-old.x;y+=e.clientY-old.y;paint()}};
- stage.onpointerup=e=>{points.delete(e.pointerId);if(!points.size&&!pinch&&scale===1&&start&&Math.abs(e.clientX-start.x)>55&&Math.abs(e.clientY-start.y)<80)show(index+(e.clientX<start.x?1:-1))};
- stage.onpointercancel=e=>{points.delete(e.pointerId);pinch=true};
- void show(initial);
+ stage.ondblclick=e=>zoom(pose.scale===1?2:1,relative(e));
+ function pair(){const [a,b]=points.values();return{mid:{x:(a.x+b.x)/2,y:(a.y+b.y)/2},distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))}}
+ stage.onpointerdown=e=>{
+  if(!ready||e.button!==0||points.size>=2||e.target.closest('button'))return;
+  e.preventDefault();stage.setPointerCapture(e.pointerId);const p=relative(e);points.set(e.pointerId,p);
+  if(points.size===2){pinched=true;gesture={...pair(),pose:{...pose}}}
+  else{pinched=false;gesture={start:p,pose:{...pose}}}
+ };
+ stage.onpointermove=e=>{
+  if(!points.has(e.pointerId))return;const p=relative(e);points.set(e.pointerId,p);
+  if(points.size===2){const q=pair();pose=anchorImageZoom(gesture.pose,gesture.pose.scale*q.distance/gesture.distance,gesture.mid,q.mid);paint()}
+  else if(pose.scale>1&&gesture.start){pose={...gesture.pose,x:gesture.pose.x+p.x-gesture.start.x,y:gesture.pose.y+p.y-gesture.start.y};paint()}
+ };
+ stage.onpointerup=e=>{
+  if(!points.has(e.pointerId))return;const p=relative(e);points.delete(e.pointerId);
+  if(points.size===1){gesture={start:[...points.values()][0],pose:{...pose}};return}
+  if(!pinched&&pose.scale===1&&gesture?.start&&Math.abs(p.x-gesture.start.x)>55&&Math.abs(p.y-gesture.start.y)<80)show(index+(p.x<gesture.start.x?1:-1));
+  gesture=null;
+ };
+ stage.onpointercancel=cancelGesture;
+ void show(initial);stage.focus({preventScroll:true});
 }

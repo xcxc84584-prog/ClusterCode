@@ -14,13 +14,13 @@ Thread(target=server.serve_forever,daemon=True).start()
 try:
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
-        for width in (390,1280):
+        for width in (320,390,1280):
             page=browser.new_page(viewport={"width":width,"height":800},reduced_motion="reduce",has_touch=width<900)
             page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
             page.wait_for_function("typeof document.querySelector('#draft')?.oninput==='function'")
             page.locator("#files").set_input_files([
                 {"name":"photo.png","mimeType":"image/png","buffer":png()},
-                {"name":"notes.md","mimeType":"text/markdown","buffer":b"# Chapter\n\n**hello**"},
+                {"name":"notes.md","mimeType":"text/markdown","buffer":b"# Chapter\n\n**hello** world\n\n## Child\n\nhello world\n\n# End"},
                 {"name":"report.pdf","mimeType":"application/pdf","buffer":b"pdf fixture"}])
             page.locator("#chips .attachment-group").click()
             expect(page.locator(".attachment-list .attachment-row")).to_have_count(3)
@@ -40,6 +40,11 @@ try:
             expect(page.locator(".attachment-list .attachment-row")).to_have_count(4)
             assert page.locator(".message-entry.user .msg").count()==0
             page.locator('[data-act="collectionMode:download"]').click()
+            header=page.locator(".attachment-header")
+            title=header.locator("strong").bounding_box();all_button=header.locator('[data-act="collectionAll"]').bounding_box()
+            assert title["width"]>0 and title["x"]+title["width"]<=all_button["x"]
+            assert header.locator('[data-act="collectionAll"]').evaluate("el=>parseFloat(getComputedStyle(el).borderTopWidth)")>=1
+            assert page.locator(".attachment-footer button").evaluate_all("els=>els.every(e=>e.textContent.trim()===''&&e.getAttribute('aria-label')&&e.querySelector('svg')&&e.getBoundingClientRect().height>=44)")
             page.locator('[data-act="collectionAll"]').click()
             with page.expect_download() as result: page.locator('[data-act="collectionConfirm"]').click()
             with zipfile.ZipFile(result.value.path()) as z:
@@ -49,22 +54,54 @@ try:
             page.locator('[data-file-action="view"]').click()
             expect(page.locator("#imageContent")).to_be_visible()
             page.locator("#imagePlus").click();expect(page.locator("#imageFit")).to_have_text("125%")
-            page.locator("#imageNext").click();expect(page.locator("#imageName")).to_have_text("next.png")
-            page.locator("#imageBack").click()
+            assert page.locator("#settingsDialog").evaluate("el=>el.getBoundingClientRect().width")==width
+            expect(page.locator("#imageInfo")).to_have_text("1 / 2 · PNG")
+            expect(page.locator("#imageHint")).to_be_visible()
+            page.locator("#imageReset").click();expect(page.locator("#imageFit")).to_have_text("100%")
+            if width<900:
+                stage=page.locator("#imageStage").bounding_box()
+                cdp=page.context.new_cdp_session(page)
+                y=stage["y"]+stage["height"]/2
+                cdp.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":stage["x"]+stage["width"]*.8,"y":y}]})
+                cdp.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":stage["x"]+stage["width"]*.2,"y":y}]})
+                cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+                cdp.detach()
+            else:
+                page.locator("#imageNext").click()
+            expect(page.locator("#imageName")).to_have_text("next.png")
+            page.locator("#imageClose").click()
             page.locator(".attachment-hit",has_text="notes.md").click()
             page.locator('[data-file-action="view"]').click()
-            expect(page.locator("#mdDocumentBody h1")).to_have_text("Chapter")
+            expect(page.locator("#mdDocumentBody h1").first).to_have_text("Chapter")
             assert page.locator("#settingsDialog").evaluate("el=>el.getBoundingClientRect().width")==width
             page.locator("#mdOutline").click()
             expect(page.locator("#mdOutlinePanel")).to_be_visible()
-            page.locator("#mdOutlinePanel .md-outline-jump").first.click()
-            page.locator("#mdMode").click();expect(page.locator("#mdSource")).to_have_value("# Chapter\n\n**hello**")
+            jump=page.locator("#mdOutlinePanel .md-outline-jump",has_text="Child")
+            page.locator("#mdOutlinePanel .md-outline-branch").first.click();expect(jump).to_be_hidden()
+            page.locator("#mdOutlinePanel .md-outline-branch").first.click();expect(jump).to_be_visible()
+            jump.click();expect(jump).to_have_attribute("aria-current","location")
+            expect(page.locator("#mdOutlinePanel")).to_be_visible()
+            assert page.locator("#mdSearch").bounding_box()["width"]>=80
+            page.locator("#mdSearch").click();page.locator("#mdSearch").fill("hello world")
+            expect(page.locator("#mdCount")).to_have_text("2")
+            expect(page.locator("#mdOutlinePanel")).to_be_hidden()
+            page.locator("#mdFind").click();expect(page.locator("#mdCount")).to_have_text("1/2")
+            assert page.locator(".md-match[data-current]").count()==2 # spans inline bold boundary
+            page.locator("#mdFind").click();expect(page.locator("#mdCount")).to_have_text("2/2")
+            page.locator("#mdPrev").click();expect(page.locator("#mdCount")).to_have_text("1/2")
+            page.locator("#mdSearch").fill("no such text");expect(page.locator("#mdCount")).to_have_text("0/0")
+            expect(page.locator("#mdFind")).to_be_disabled()
+            page.locator("#mdMode").click();expect(page.locator("#mdSource")).to_have_value("# Chapter\n\n**hello** world\n\n## Child\n\nhello world\n\n# End")
+            page.locator("#mdOutline").click();expect(page.locator("#mdOutlinePanel")).to_be_visible()
+            page.keyboard.press("Escape");expect(page.locator("#mdOutlinePanel")).to_be_hidden()
+            expect(page.locator("#mdSource")).to_be_visible()
+            page.locator("#mdSearch").fill("**");expect(page.locator("#mdCount")).to_have_text("2")
             page.locator("#mdSearch").fill("hello");page.locator("#mdFind").click()
             assert page.locator("#mdSource").evaluate("el=>el.value.slice(el.selectionStart,el.selectionEnd)")=="hello"
             page.locator("#mdSource").fill("# Updated\n\nhello")
             page.locator("#mdSave").click()
             page.locator("#mdMode").click();expect(page.locator("#mdDocumentBody h1")).to_have_text("Updated")
-            page.locator("#mdBack").click();expect(page.locator(".attachment-list .attachment-row")).to_have_count(4)
+            page.locator("#mdClose").click();expect(page.locator(".attachment-list .attachment-row")).to_have_count(4)
             page.locator(".attachment-hit",has_text="notes.md").click()
             page.locator('[data-file-action="rename"]').click();page.locator("#fileRename").fill("renamed.md")
             page.locator("#fileRenameForm").press("Enter")
@@ -88,6 +125,7 @@ try:
             assert row.locator(".msg .attachment-image").count()==0
             row.locator(".attachment-image").click()
             expect(page.locator('[data-file-action="view"]')).to_be_visible()
+            assert page.locator(".file-op-grid button").evaluate_all("els=>els.every(e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'&&e.getBoundingClientRect().height<=60)")
             page.keyboard.press("Escape")
             if width<900:
                 row.locator(".attachment-image").tap()
