@@ -14,7 +14,8 @@
 .auth-entry p{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .auth-entry-page footer{position:fixed;top:calc(50vh + 5vh);left:0;right:0;color:var(--muted);font-size:12px}
 /* Settings identity is one bottom row with a separator and an optional truncated name. */
-.dialog.menu.settings-menu{width:min(300px,calc(100% - max(10px,env(safe-area-inset-left)) - max(10px,env(safe-area-inset-right))))}
+.dialog.menu.settings-menu{width:min(300px,calc(100vw - max(10px,env(safe-area-inset-left)) - max(10px,env(safe-area-inset-right))));left:auto;right:max(10px,env(safe-area-inset-right));transition:opacity 170ms ease}
+.overlay.show .dialog.menu.settings-menu,.dialog.menu.settings-menu{transform:none}
 .settings-menu .account-section{border-top:1px solid var(--line);margin:6px 4px 0;padding-top:6px}
 .settings-menu .account-section .item{gap:10px;padding-inline:5px}
 .settings-menu .account-section .grow{flex:0 1 auto}

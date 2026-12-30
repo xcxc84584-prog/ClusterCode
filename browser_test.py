@@ -763,7 +763,7 @@ def verify_settings_loader_layout(browser):
         assert rows.last.get_attribute("data-act")=="account"
         row, icon_box, label_box, name_box, menu_box=(x.bounding_box() for x in (
             account,account.locator(".icon"),account.locator(".grow"),detail,menu))
-        assert menu_box["x"]>=0 and menu_box["x"]+menu_box["width"]<=width+1
+        assert menu_box["x"]>=0 and menu_box["x"]+menu_box["width"]<=width+1, (width,height,menu_box)
         assert abs(icon_box["y"]+icon_box["height"]/2-name_box["y"]-name_box["height"]/2)<1.5
         assert label_box["x"]+label_box["width"]<=name_box["x"]+1
         assert name_box["x"]+name_box["width"]<=row["x"]+row["width"]
