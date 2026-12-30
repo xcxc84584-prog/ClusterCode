@@ -17,6 +17,7 @@ export function createLoader(host=globalThis.document?.getElementById?.('globalL
     if(known){bar.value=current.reduce((n,job)=>n+job.done,0)/current.reduce((n,job)=>n+job.total,0)*100;setBrandProgress(mark,bar.value,100,true);}
     else {bar.removeAttribute('value');setBrandProgress(mark,NaN);}
     bar.setAttribute('aria-label',label.textContent);
+    host.setAttribute('aria-label',label.textContent);
     if(!host.open){openedAt=performance.now();host.showModal();}
   }
   host.addEventListener('cancel',event=>event.preventDefault());

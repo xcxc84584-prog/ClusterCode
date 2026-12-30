@@ -47,7 +47,7 @@
 #tools {
   display:grid; grid-template-columns:repeat(var(--tool-count,5),minmax(0,1fr)); align-items:stretch;
   width:100%; min-height:0; max-height:0; overflow:hidden; margin:0; padding:0 2px; gap:2px;
-  border:0; border-radius:10px; background:var(--raised);
+  border:0; border-radius:10px; background:var(--menu);
   opacity:0; transform:translateY(-3px);
   visibility:hidden; pointer-events:none;
   transition:max-height var(--motion-normal) var(--motion-ease),
@@ -83,7 +83,6 @@
 .star .composer:focus-within,.star .composer.open {
   border-color:var(--accent); box-shadow:0 0 0 3px rgba(var(--accent-rgb),.09),0 0 20px var(--glow);
 }
-.star #tools { background:linear-gradient(220deg,var(--inset-hi),var(--inset-lo)); }
 @media(max-width:899px) {
   .composerwrap { padding:5px 10px max(8px,env(safe-area-inset-bottom)); }
   .composer { --composer-control:46px; }

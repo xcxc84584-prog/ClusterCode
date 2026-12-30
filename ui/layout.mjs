@@ -20,6 +20,7 @@ export function createLayout({
     $('#sideToggle').setAttribute('aria-expanded', String(show));
     $('#sideToggle').title = layoutText(show ? 3 : 4);
     $('#sideToggle').setAttribute('aria-label', layoutText(show ? 3 : 4));
+    $('#resize').setAttribute('aria-label',layoutText(2));
     $('#backdrop').classList.toggle('show', show && compact.matches);
     if (shown !== undefined && show !== shown) onVisibility(show);
     shown = show;

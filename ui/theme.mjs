@@ -42,7 +42,7 @@ export function createAppearance({
       const ink = palette({ ...pref, star:false, color:c }).values.text;
       return '<button aria-pressed="' + selected + '" data-act="' + (style ? 'style' : 'color') + ':' + i + '"><span class="preview' + (starCard ? ' star-preview' : '') + '" style="background:' + c + ';color:' + ink + '"><b>' + (selected ? '✓' : starCard ? '✦' : '') + '</b><i></i></span>' + L((style ? 10 : 26) + i) + '</button>';
     }).join('');
-    UI.modal(UI.title(tabs) + (custom ? '<div id="sv"><i></i></div><input id="hue" type="range" min="0" max="360"><div class="row rgb">' + ['R', 'G', 'B'].map(v => v + '<input aria-label="' + v + '" type="number" min="0" max="255">').join('') + '</div>' + UI.choice(L(18), 'palette') + UI.choice(t('save'), 'saveColor') : '<div class="grid">' + cards + '</div>' + (style ? UI.choice(L(12), 'tune') : UI.choice(L(8), 'custom'))),
+    UI.modal(UI.title(tabs) + (custom ? '<div id="sv"><i></i></div><input id="hue" type="range" aria-label="' + esc(L(13)) + '" min="0" max="360"><div class="row rgb">' + ['R', 'G', 'B'].map(v => v + '<input aria-label="' + v + '" type="number" min="0" max="255">').join('') + '</div>' + UI.choice(L(18), 'palette') + UI.choice(t('save'), 'saveColor') : '<div class="grid">' + cards + '</div>' + (style ? UI.choice(L(12), 'tune') : UI.choice(L(8), 'custom'))),
       false, 'settings-panel ' + (custom ? 'settings-stage-custom' : 'settings-stage-appearance'));
     // The cards are rebuilt when switching tabs, so carry the previous pill
     // position into the new switch instead of relying on a lost CSS transition.
@@ -123,9 +123,11 @@ export function createAppearance({
     const sliders = [...document.querySelectorAll('#settingsDialog input')];
     function preview() {
       const pv = palette({ ...pref, params, star: true }).values;
-      const demo = $('#demo');
+      const demo = $('#demo'), dialog = $('#settingsDialog');
+      dialog.dataset.themePreview = 'true';
+      for (const [key,value] of Object.entries(pv)) dialog.style.setProperty('--'+key,value);
       demo.style.cssText = 'background:radial-gradient(ellipse at 78% 17%,' + pv['sky-a'] + ',transparent 70%),' + pv.bg + ';color:' + pv.text + ';box-shadow:inset 0 0 22px ' + pv.glow;
-      demo.innerHTML = '<b>✦　Agent</b><div>' + t('pending') + '　·　' + t('working') + '</div><div style="background:' + pv.panel + ';padding:5px;border-radius:7px">' + esc(t('agent')) + '　●</div><div class="row" style="margin-top:10px">' + ['bg', 'panel', 'surface-hi', 'raised', 'pressed', 'accent'].map(k => '<i class="grow" style="height:20px;border-radius:4px;background:' + pv[k] + '"></i>').join('') + '</div>';
+      demo.innerHTML = '<b>✦　'+esc(t('agent'))+'</b><div>' + t('pending') + '　·　' + t('working') + '</div><div style="background:' + pv.panel + ';padding:5px;border-radius:7px">' + esc(t('agent')) + '　●</div><div class="row" style="margin-top:10px">' + ['bg', 'panel', 'menu', 'dialog', 'raised', 'pressed'].map(k => '<i class="grow" style="height:20px;border-radius:4px;background:' + pv[k] + '"></i>').join('') + '</div>';
       sliders.forEach((e, i) => {
         e.previousElementSibling.value = params[i] + (i ? '%' : '°');
       });

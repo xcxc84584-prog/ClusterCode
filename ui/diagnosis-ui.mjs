@@ -3,6 +3,7 @@ import {createInlineProgress} from './progress.mjs';
 import { createDiagnosis,isCredentialCommand,isAdminLogin } from './diagnosis-core.mjs';
 import { plotMarkup } from './diagnosis-plot.mjs';
 import { palette, normalizeAppearance } from './starlight.mjs';
+import {translations,localePackIssues} from './locale.mjs';
 
 import {createPreferenceStore} from './preference-store.mjs';
 const {get,set}=createPreferenceStore();
@@ -26,6 +27,7 @@ const passwordStrings={
  hi:['प्रशासक लॉगिन','प्रशासक पासवर्ड','लॉगिन','रद्द करें','पासवर्ड कमांड इतिहास में सहेजा नहीं जाता।','पहचान सत्यापित हो रही है…']
 };
 
+export const diagnosisLocalizationIssues=()=>[...localePackIssues(strings,12),...localePackIssues(passwordStrings,6)];
 export function mountDiagnosis({source=null,dataDefinitions,root=document.querySelector('#diagnosis')}={}){
   const $=id=>root.querySelector('#'+id),charts=$('diagCharts'),divider=$('diagDivider'),terminal=$('diagTerminal'),output=$('diagOutput'),input=$('diagInput'),prompt=$('diagPromptLine');
   const lang=get('lang','zh-TW'),t=strings[lang]||strings['zh-TW'];
@@ -35,7 +37,13 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   const appearance=palette(pref);
   for(const [k,v] of Object.entries(appearance.values))document.documentElement.style.setProperty('--'+k,v);
   document.documentElement.style.colorScheme=appearance.light?'light':'dark';
+  const labels=translations(lang).t;
   input.setAttribute('aria-label',t[11]);
+  charts.setAttribute('aria-label',labels('diagCharts'));
+  divider.setAttribute('aria-label',labels('diagResize'));
+  terminal.setAttribute('aria-label',labels('diagTerminal'));
+  $('diagProgress')?.querySelector('progress')?.setAttribute('aria-label',labels('progress'));
+  const heading=document.querySelector('.diag-head span');if(heading)heading.textContent=labels('diagTitle');
   let split=clamp(Number(get('diagnosis.split',60))||60,20,80),drag=null,batch=null,total=0,history=[],historyIndex=0,draft='',state={mode:'auto',windows:[]},disposed=false;
   const panels=new Map(),entries=[];
   const applySplit=(value,persist=false)=>{split=clamp(Math.round(value),20,80);root.style.setProperty('--diag-split',split+'%');divider.setAttribute('aria-valuenow',String(split));if(persist)set('diagnosis.split',split);};
@@ -129,7 +137,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
           const result=await core.execute(line,{signal:controller.signal,readPassword:promptPassword});
           if(controller.signal.aborted)break;
           if(result?.mode&&result?.identity){clear();core.resetChart();history=[];historyIndex=0;draft='';root.querySelector('.diag-prompt').textContent='['+result.mode.toUpperCase()+':'+result.identity.role.toUpperCase()+'] >';append(result);}else if(result?.clear)clear();else if(result!=null)append(result);
-        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}finally{job.update(++done);if(verifying){verifying=false;if(done<lines.length&&!controller.signal.aborted)startProgress(t[5]);}}
+        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:labels('diagCommandFailed')),'diag-error');}finally{job.update(++done);if(verifying){verifying=false;if(done<lines.length&&!controller.signal.aborted)startProgress(t[5]);}}
       }
       if(controller.signal.aborted)append(t[10]);
     }finally{job.finish();batch=null;prompt.removeAttribute('aria-busy');if(!disposed)focusInput();}

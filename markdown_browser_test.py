@@ -10,7 +10,7 @@ try:
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         for width in (390,1280):
-            page=browser.new_page(viewport={"width":width,"height":800})
+            page=browser.new_page(viewport={"width":width,"height":800},reduced_motion="reduce")
             url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
             page.goto(url)
             result=page.evaluate(r"""async () => {
@@ -34,15 +34,94 @@ try:
             draft.fill("**test bold**")
             page.locator('[data-act="submit"]').click()
             expect(page.locator(".msg.user .markdown-body strong")).to_have_text("test bold")
-            page.locator("#files").set_input_files({"name":"notes.md","mimeType":"text/markdown","buffer":b"# File heading\n\n**File body**"})
+            # Clipboard adapter records the exact text sent to the native API
+            # and supports deterministic permission-denial coverage.
+            page.evaluate("""() => {
+              window.ccCopied=[];
+              Object.defineProperty(navigator,'clipboard',{configurable:true,
+                value:{writeText:async text=>{if(window.ccCopyDenied)throw Error('denied');window.ccCopied.push(text)}}});
+            }""")
+            source=(
+                "| A | B |\n| :--- | ---: |\n| **bold** | $x^2$ |\n\n"
+                "```js\nconst x = 1;\n```\n\n"
+                '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><circle r="2"/></svg>\n\n'
+                '$$x+1$$\n\n'
+                '![pixel](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nV8AAAAASUVORK5CYII=)'
+            )
+            draft.fill(source)
             page.locator('[data-act="submit"]').click()
-            # Open the document library via the existing tools menu.
+            message=page.locator(".msg.user").last
+            buttons=message.locator(".mdCopy")
+            expect(buttons).to_have_count(4)
+            expect(buttons.first).to_have_text("複製")
+            expect(message.locator(".mdMath .mdCopy")).to_have_count(0)
+            for i in range(4):
+                buttons.nth(i).click()
+                expect(page.locator("#toast")).to_have_text("已複製區塊")
+                assert not page.locator("#overlay").evaluate("el=>el.classList.contains('show')")
+            copies=page.evaluate("window.ccCopied")
+            assert copies[0]=="| A | B |\n| :--- | ---: |\n| **bold** | $x^2$ |",copies[0]
+            assert copies[1].strip()=="const x = 1;",copies[1]
+            assert '<circle' in copies[2] and '<script' not in copies[2],copies[2]
+            assert copies[3].startswith('![pixel](<data:image/png;base64,'),copies[3]
+            page.evaluate("window.ccCopyDenied=true")
+            buttons.first.click()
+            expect(page.locator("#toast")).to_have_text("複製失敗")
+            page.evaluate("window.ccCopyDenied=false")
+            bounds=message.locator(".mdCopyBlock").evaluate_all("""els=>els.every(el=>{
+              const a=el.getBoundingClientRect(),b=el.querySelector('.mdCopy').getBoundingClientRect();
+              return b.right<=a.right+1 && b.left>=a.left-1;
+            })""")
+            assert bounds,"copy pill exceeds block"
+            # Six-locale switching must replace mounted labels and preserve
+            # language-neutral cached Markdown content.
+            for index,label in [(1,"Copy"),(2,"Copier"),(3,"コピー"),(4,"Copiar"),(5,"कॉपी"),(0,"複製")]:
+                page.locator("#settings").click()
+                page.locator('[data-act="language"]').click()
+                page.locator(f'[data-act="lang:{index}"]').click()
+                expect(page.locator(".msg.user").last.locator(".mdCopy").first).to_have_text(label)
+
+            # Same surface roles on the actual menu and modal. Star mode
+            # gradients never reuse the toolbar's or the other overlay's band.
+            page.locator("#settings").click()
+            dialog=page.locator("#settingsDialog")
+            bg=lambda selector:page.locator(selector).evaluate("el=>getComputedStyle(el).backgroundColor")
+            gradient=lambda selector:page.locator(selector).evaluate("el=>getComputedStyle(el).backgroundImage")
+            menu=bg("#settingsDialog")
+            assert menu!=bg(".toolbar") and gradient("#settingsDialog")=="none"
+            dialog.locator('[data-act="palette"]').click()
+            assert bg("#settingsDialog")!=menu
+            dialog.locator('[data-act="styles"]').click()
+            dialog.locator('[data-act="style:1"]').click()
+            star_modal=gradient("#settingsDialog")
+            assert "linear-gradient" in star_modal and star_modal!=gradient(".toolbar")
+            dialog.locator('[data-act="tune"]').click()
+            saved=page.evaluate("document.documentElement.style.getPropertyValue('--dialog')")
+            dialog.locator('input[type="range"]').nth(3).evaluate("(el)=>{el.value=12;el.dispatchEvent(new Event('input',{bubbles:true}))}")
+            assert gradient("#settingsDialog")!=star_modal
+            assert page.evaluate("document.documentElement.style.getPropertyValue('--dialog')")==saved
+            dialog.locator('[data-act="styles"]').click()
+            assert gradient("#settingsDialog")==star_modal
+            page.keyboard.press("Escape")
+            page.locator("#settings").click()
+            star_menu=gradient("#settingsDialog")
+            assert "linear-gradient" in star_menu and star_menu!=star_modal and star_menu!=gradient(".toolbar")
+            page.keyboard.press("Escape")
+
+            # The viewer uses the exact same controls (not a separate parser).
+            page.locator("#files").set_input_files({"name":"notes.md","mimeType":"text/markdown","buffer":("# File heading\n\n**File body**\n\n"+source).encode("utf-8")})
+            page.locator('[data-act="submit"]').click()
             page.locator('[data-act="tools"]').click()
             page.locator('[data-act="chatMenu"]').click()
             page.locator('[data-act="chatView:documents"]').click()
             page.locator('[data-act^="previewMarkdown:"]').click()
             expect(page.locator("#mdDocumentBody h1")).to_have_text("File heading")
-            expect(page.locator("#mdDocumentBody strong")).to_have_text("File body")
+            expect(page.locator("#mdDocumentBody strong").first).to_have_text("File body")
+            expect(page.locator("#mdDocumentBody .mdCopy")).to_have_count(4)
+            page.locator("#mdDocumentBody .mdCopy").first.click()
+            expect(page.locator("#toast")).to_have_text("已複製區塊")
+            assert page.evaluate("window.ccCopied.at(-1)")==copies[0]
+            print(f"{width}px: Markdown block copy, six languages, overlay elevations and document preview passed",flush=True)
             page.close()
         browser.close()
 finally:

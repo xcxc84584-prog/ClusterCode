@@ -102,11 +102,19 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .toast.show { transform:translateY(0); }
 
 /* Starlight consumes palette-derived absolute surfaces, avoiding accumulated tint. */
-.star #toolbarHost,.star .toolbar,.star .sidebar,.star .dialog,.star .sheet,.star .composer,.star #tools {
+.star #toolbarHost,.star .toolbar,.star .sidebar,.star .sheet,.star .composer {
   background-color:var(--panel);
   background-image:linear-gradient(220deg,var(--surface-hi),var(--surface-lo));
 }
-.star .switch,.star .msg.user {
+.star .dialog:not(.menu):not(.auth-screen),.settings-stage-tune[data-theme-preview] {
+  background-color:var(--dialog);
+  background-image:linear-gradient(220deg,var(--dialog-hi),var(--dialog-lo));
+}
+.star .dialog.menu,.star .agent-card-menu,.star #tools {
+  background-color:var(--menu);
+  background-image:linear-gradient(220deg,var(--menu-hi),var(--menu-lo));
+}
+.star .switch,.star .msg.user,.settings-stage-tune[data-theme-preview] .switch {
   background-color:var(--raised);
   background-image:linear-gradient(220deg,var(--inset-hi),var(--inset-lo));
 }
