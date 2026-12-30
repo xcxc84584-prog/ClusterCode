@@ -34,3 +34,7 @@ logger.dispose();
 每個 logger 同時至多有一批在途。替換或解除 sink 時丟棄舊的待送佇列，已開始的一批在期限內結束。過期的 sink 物件會隔離。sink 丟例外或逾時皆計數，且不重試。預設單批逾時為 1,500 ms。過期的 Promise 無法由核心取消，sink 應負責停止自己的工作。舊的解除函式只解除自己建立的掛載。
 
 `flush()` 處理呼叫時已進入佇列的資料。傳回本次交付、丟棄、sink 錯誤及剩餘筆數。並行呼叫共用同一次輸出。 `stats()` 傳回累計 `emitted`、`delivered`、`dropped`、`sinkErrors`，以及目前 `queued` 與 `inFlight`。無 sink 時合法事件直接計為丟棄。 `dispose()` 停止排程並丟棄等待項目。此接口供本地最佳努力觀測使用。
+
+## 第二階段擴寫
+
+可信模組可用 `registerEvent({id,module,level,fields})` 註冊自有命名空間內的事件，欄位只接受 count／boolean，設有事件數與欄位上限。返回的解除函式只解除自己的註冊。 `resetBuffer()` 丟棄等待中的記錄但保留單調累計計數及已在途的輸出，不刪除持久化審計。

@@ -2,7 +2,7 @@
 
 ## 範圍
 
-回退原 PR #6 的 /log、/supplier 圖形管理頁；統一在 `/diagnosis/`（GitHub Pages: `/ClusterCode/diagnosis/`）運作。一般設定不提供 Diagnosis 入口，保留獨立診斷頁供後續管理員系統接入。現階段隱藏入口不等於存取控制，後端身份驗證與管理員授權尚未實作。本地 /diagnosis 轉址至獨立頁。
+回退原 PR #6 的 /log、/supplier 圖形管理頁；統一在 `/diagnosis/`（GitHub Pages: `/ClusterCode/diagnosis/`）運作。一般設定不提供 Diagnosis 入口，保留獨立診斷頁供後續管理員系統接入。現階段隱藏入口不等於存取控制，正式後端身份驗證尚未實作；本機開發管理服務另有工作階段授權。本地 /diagnosis 轉址至獨立頁。
 
 - 沒有圖表時終端使用全部工作區。新增 1–9 個圖表後，上方顯示圖表、下方顯示命令終端。中間只有 1px 分隔線與 9px 透明拖曳區，無光效、動畫。支援滑鼠、觸控拖動和鍵盤方向鍵；比例限制 20–80%，只保存比例偏好。
 - Auto 依數量使用方格、長方形，Custom 使用 3×3 格線並允許跨格，禁止重疊、越界。窄螢幕自動流式排列，保留桌面位置設定。
@@ -39,9 +39,14 @@ diagnosis chart window clear
 - 命令：`{path:"diagnosis parent child point", description, params:[{name,type,required,values?}], run(args,context), example?}`。具名參數型別 string/integer/enum/switch，參數與命令不區分大小寫。run 由受信任的已部署程式碼提供，使用者輸入不能註冊可執行程式碼。
 - 資料：`{id,label,kind:"time"|"category"|"number",dataset,unit?,grain:[...]} `。Y 為數值，X 可為時間、類別或數值。資料集與共同粒度均相容才允許配對，通用時間使用 dataset "*"。數值對數值預設散點圖、時間對數值折線圖、類別對數值柱狀圖。缺測 null 不重建、不視為零；折線保留缺測斷點。
 - Source query: `query({dataset,grain,x,y,range,maxPoints},{signal}) -> {points:[{x,y}]}`。資料時間應為 ISO 8601 或 Unix 毫秒；Y 數值或 null。後端須按共同維度與聚合粒度回傳對齊結果、正確單位、最多 120 點，不允許瀏覽器自行拼接任意資料庫的資料。
+- Source session: 本機開發 transport 提供 `login(password,{signal})`、`logout({signal})`；保留登入命令與擴充命令註冊表隔離，後端強制檢查工作階段。靜態頁不注入這兩個方法。
 - Source execute: `execute({path,args},{signal})`。日誌、用戶、供應商、資料庫、系統管理命令由未來後端處理。修改使用者或供應商的命令要求 -Revision、-Confirm；後端仍須驗證管理員身份、權限、版本、冪等、資源狀態與合法切換資格、持久化審計。AbortSignal 不能保證已提交的服務端操作取消。
 - 預設 metadata 只是待接入的能力契約，而不是已部署資源或測量值。正式入口 `source=null`，圖表显示來源未接入，遠端命令返回 SOURCE_UNAVAILABLE，沒有虛構資料或成功回應。現有 logger、主頁功能不改變。靜態 CSP 保留 connect-src 'none'；正式管理後端接入須獨立審查，並由伺服器強制授權。
 
 ## 驗證
 
 `node --test test.mjs diagnosis_test.mjs`、`python -m unittest test_build.py`、`python diagnosis_browser_test.py`（Playwright + Chromium）。測試注入資料只存在於測試檔，正式建置不包含測試資產。
+
+## 第二階段：System API / Reset
+
+`system` 是 `diagnosis system` 的簡寫；命令註冊表接受 2–8 層路徑，支援逗號批量參數及 API 篩選。System API／Reset 管理命令透過既有 source.execute 執行，無服務時保持 SOURCE_UNAVAILABLE。本機開發 WEB CLI 以 `/admin ""`（或 `/admin`）登入，`/logout` 登出；未登入無法執行後端管理命令，空密碼登入僅限本機開發服務，公開靜態頁不開放此能力。完整操作、狀態區別及部署限制見 [SYSTEM_API.md](SYSTEM_API.md)。

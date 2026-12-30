@@ -5,6 +5,8 @@ export function createLayout({
   compact,
   onVisibility = () => {}
 }) {
+  const listeners=new AbortController();
+  const listen=(target,type,handler)=>target?.addEventListener(type,handler,{signal:listeners.signal});
   let toolbarCollapsed = store.get('toolbarCollapsed', false) === true,
     sidebarBeforeCollapse = !compact.matches;
   let sideHidden = compact.matches;
@@ -62,7 +64,7 @@ export function createLayout({
     if (cancel) setSideWidth(g.width);else if (g.moved) setSideWidth(sideWidth, true);
     document.body.classList.remove('side-dragging');
   }
-  divider.addEventListener('pointerdown', e => {
+  listen(divider,'pointerdown', e => {
     if (sideHidden || toolbarCollapsed || sideGesture || e.button !== 0 || !e.isPrimary) return;
     e.preventDefault();
     divider.setPointerCapture(e.pointerId);
@@ -74,23 +76,23 @@ export function createLayout({
     };
     document.body.classList.add('side-dragging');
   });
-  divider.addEventListener('pointermove', e => {
+  listen(divider,'pointermove', e => {
     const g = sideGesture;
     if (!g || g.id !== e.pointerId) return;
     const delta = e.clientX - g.start;
     if (Math.abs(delta) > 3) g.moved = true;
     if (g.moved) setSideWidth(g.width + delta);
   });
-  divider.addEventListener('pointerup', e => {
+  listen(divider,'pointerup', e => {
     if (sideGesture?.id === e.pointerId) finishResize();
   });
-  for (const event of ['pointercancel', 'lostpointercapture']) divider.addEventListener(event, e => {
+  for (const event of ['pointercancel', 'lostpointercapture']) listen(divider,event, e => {
     if (sideGesture?.id === e.pointerId) finishResize(true);
   });
-  divider.addEventListener('dblclick', () => {
+  listen(divider,'dblclick', () => {
     if (!sideHidden && !toolbarCollapsed) setSideWidth(compact.matches ? Math.min(310, innerWidth * .78) : 288, true);
   });
-  divider.addEventListener('keydown', e => {
+  listen(divider,'keydown', e => {
     if (sideHidden || toolbarCollapsed || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
     const b = sideBounds();
@@ -129,12 +131,12 @@ export function createLayout({
       geometryChanged();
     });
   }
-  window.addEventListener('resize', queueResize);
-  visual?.addEventListener('resize', queueResize);
-  visual?.addEventListener('scroll', queueResize);
+  listen(window,'resize', queueResize);
+  listen(visual,'resize', queueResize);
+  listen(visual,'scroll', queueResize);
   fitViewport();
-  window.addEventListener('blur', () => finishResize(true));
-  document.addEventListener('visibilitychange', () => {
+  listen(window,'blur', () => finishResize(true));
+  listen(document,'visibilitychange', () => {
     if (document.hidden) finishResize(true);
   });
   function applyToolbar() {
@@ -163,7 +165,7 @@ export function createLayout({
   $('#toolbarToggle').onclick = toggleToolbar;
   sidebarBeforeCollapse = store.get('sidebarBeforeCollapse', sidebarBeforeCollapse) === true;
   if (toolbarCollapsed) sideHidden = true;
-  $('#sideToggle').onclick = () => {
+  const toggleSide = $('#sideToggle').onclick = () => {
     finishResize(true);
     sideHidden = !sideHidden;
     updateSideVisibility();
@@ -174,7 +176,7 @@ export function createLayout({
     updateSideVisibility();
   }
   $('#backdrop').onclick = hide;
-  document.addEventListener('keydown', event => {
+  listen(document,'keydown', event => {
     if (event.key === 'Escape' && !$('#overlay').classList.contains('show') && !$('#tools')?.classList.contains('open') && compact.matches && !sideHidden) {
       hide();
       $('#sideToggle').focus();
@@ -187,6 +189,24 @@ export function createLayout({
     updateSideVisibility,
     localize: applyToolbar,
     viewportBounds,
-    onGeometry: listener => { geometryChanged = listener; }
+    onGeometry: listener => { geometryChanged = listener;return ()=>{if(geometryChanged===listener)geometryChanged=()=>{};}; },
+    status:()=>({toolbarCollapsed,sidebarOpen:!sideHidden&&!toolbarCollapsed,sideWidth}),
+    reset(){
+      finishResize(true);toolbarCollapsed=false;sidebarBeforeCollapse=!compact.matches;sideHidden=compact.matches;sidePrefs={};
+      for(const key of ['toolbarCollapsed','sidebarBeforeCollapse','sideWidthRatios'])store.reset(key);
+      fitSidebar();applyToolbar();geometryChanged();
+    },
+    dispose(){
+      finishResize(true);listeners.abort();if(resizeFrame)cancelAnimationFrame(resizeFrame);resizeFrame=0;
+      for(const [selector,handler] of [['#toolbarToggle',toggleToolbar],['#sideToggle',toggleSide],['#backdrop',hide]])if($(selector)?.onclick===handler)$(selector).onclick=null;
+      geometryChanged=()=>{};
+    }
   };
 }
+
+import {localApi} from './api-contract.mjs';
+export const apiContracts=[
+  localApi('ui.layout.status','status','Read sidebar and toolbar state.',{}, {toolbarCollapsed:'boolean',sidebarOpen:'boolean',sideWidth:'number'}, {},{toolbarCollapsed:false,sidebarOpen:true,sideWidth:288}),
+  localApi('ui.layout.reset','reset','Restore responsive defaults and clear layout preferences.',{},'void',{},null),
+  localApi('ui.layout.dispose','dispose','Release this layout instance listeners and pending resize frame.',{},'void',{},null)
+];

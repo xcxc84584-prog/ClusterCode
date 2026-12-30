@@ -1,9 +1,9 @@
-import { createDiagnosis } from './diagnosis-core.mjs';
+import { createDiagnosis,isAdminLogin } from './diagnosis-core.mjs';
 import { plotMarkup } from './diagnosis-plot.mjs';
 import { palette, normalizeAppearance } from './starlight.mjs';
 
-const get=(key,fallback)=>{try{return JSON.parse(localStorage.getItem('cluster-code.ui.'+key))??fallback;}catch{return fallback;}};
-const set=(key,value)=>{try{localStorage.setItem('cluster-code.ui.'+key,JSON.stringify(value));}catch{}};
+import {createPreferenceStore} from './preference-store.mjs';
+const {get,set}=createPreferenceStore();
 const MAX_COMMANDS=100,MAX_BATCH_CHARS=32768,MAX_OUTPUT=140000,MAX_ENTRIES=400;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const strings={
@@ -32,7 +32,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   function append(value,kind=''){
     let text;
     try{text=typeof value==='string'?value:JSON.stringify(value,null,2)??'—';}catch{text='[Unserializable response]';}
-    text=text.slice(0,12000);
+    if(text.length>120000)text=text.slice(0,119900)+'\n[OUTPUT_LIMIT: request a smaller page using -Limit and -Cursor.]';
     const node=document.createElement('span');if(kind)node.className=kind;
     node.textContent=text+'\n';output.append(node);entries.push({node,size:text.length+1});total+=text.length+1;
     while(entries.length>MAX_ENTRIES||total>MAX_OUTPUT){const old=entries.shift();old.node.remove();total-=old.size;}
@@ -76,13 +76,15 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     if(raw.length>MAX_BATCH_CHARS){append('BATCH_LIMIT: 32768 characters.','diag-error');return;}
     const lines=raw.split(/\r?\n/).map(s=>s.trim()).filter(s=>s&&!s.startsWith('#'));
     if(lines.length>MAX_COMMANDS){append('BATCH_LIMIT: 100 commands.','diag-error');return;}
-    history.push(raw);if(history.length>100)history.shift();historyIndex=history.length;draft='';
+    const safeLines=raw.split(/\r?\n/).filter(line=>!isAdminLogin(line)).join('\n');
+    if(safeLines.trim()){history.push(safeLines);if(history.length>100)history.shift();}
+    historyIndex=history.length;draft='';
     writeInput('');prompt.setAttribute('aria-busy','true');
     const controller=batch=new AbortController();
     try{
       for(const line of lines){
         if(controller.signal.aborted)break;
-        append('CC:\\> '+line,'diag-command');
+        append('CC:\\> '+(isAdminLogin(line)?'/admin [redacted]':line),'diag-command');
         try{
           const result=await core.execute(line,{signal:controller.signal});
           if(controller.signal.aborted)break;
@@ -175,7 +177,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
       const raw=readInput();
       if(raw.includes('\n')&&!e.altKey)return;
       e.preventDefault();if(!history.length)return;
-      if(historyIndex===history.length)draft=raw;
+      if(historyIndex===history.length)draft=raw.split(/\r?\n/).filter(line=>!isAdminLogin(line)).join('\n');
       historyIndex=clamp(historyIndex+(e.key==='ArrowUp'?-1:1),0,history.length);
       writeInput(historyIndex===history.length?draft:history[historyIndex]);
     }
@@ -208,6 +210,6 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   }
   input.addEventListener('keydown',inputKey);input.addEventListener('beforeinput',beforeInput);input.addEventListener('paste',paste);input.addEventListener('input',scrolledInput);terminal.addEventListener('click',clickedTerminal);
   divider.addEventListener('pointerdown',down);divider.addEventListener('pointermove',move);divider.addEventListener('pointerup',end);divider.addEventListener('pointercancel',end);divider.addEventListener('lostpointercapture',end);divider.addEventListener('keydown',dividerKey);
-  append(t[2]);focusInput();
+  append(t[2]);if(source?.login)append('/admin ""  ·  /logout  ·  help /admin');focusInput();
   return {...core,executeBatch,dispose(){disposed=true;stopBatch();core.dispose();observer?.disconnect();input.removeEventListener('keydown',inputKey);input.removeEventListener('beforeinput',beforeInput);input.removeEventListener('paste',paste);input.removeEventListener('input',scrolledInput);terminal.removeEventListener('click',clickedTerminal);divider.removeEventListener('pointerdown',down);divider.removeEventListener('pointermove',move);divider.removeEventListener('pointerup',end);divider.removeEventListener('pointercancel',end);divider.removeEventListener('lostpointercapture',end);divider.removeEventListener('keydown',dividerKey);}};
 }

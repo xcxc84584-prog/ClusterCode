@@ -33,7 +33,7 @@ export function downloadLocal(blob,name) {
   const url=URL.createObjectURL(blob), a=document.createElement('a');
   a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
-export function createMessageUI({t,L,interactions,getMessage,changed,beginSelection,isSelecting,pick,toast}) {
+export function createMessageUI({t,L,interactions,getMessage,updateMessage,changed,beginSelection,isSelecting,pick,toast}) {
   let releaseUntil=0;
   const item=(glyph,label,action,disabled=false,pressed=null)=>'<button type="button" data-message-action="'+action+'" title="'+esc(label)+'"'+
     (disabled?' disabled':'')+(pressed!==null?' aria-pressed="'+pressed+'"':'')+'>'+icon(glyph)+'<span>'+esc(label)+'</span></button>';
@@ -43,7 +43,7 @@ export function createMessageUI({t,L,interactions,getMessage,changed,beginSelect
     UI.modal(UI.title(esc(t('editMessage')))+'<form id="messageEditForm" class="agent-rename-form"><textarea id="messageEditText" rows="5" aria-label="'+esc(t('editMessage'))+
       '"></textarea><div class="history-actions"><button type="button" class="choice" data-act="close">'+esc(t('cancel'))+'</button><button class="choice" type="submit">'+esc(t('save'))+'</button></div></form>');
     const input=$('#messageEditText');input.value=messageText(m,t,L);input.focus();
-    $('#messageEditForm').onsubmit=e=>{e.preventDefault();const latest=getMessage(id);if(!latest||(!input.value.trim()&&!latest.files?.length))return;latest.text=input.value;UI.close();changed()};
+    $('#messageEditForm').onsubmit=e=>{e.preventDefault();const latest=getMessage(id);if(!latest||(!input.value.trim()&&!latest.files?.length))return;if(updateMessage(id,{text:input.value})){UI.close();changed()}};
   }
   function open(id){
     const m=getMessage(id);if(!m||isSelecting())return;
@@ -81,7 +81,7 @@ export function createMessageUI({t,L,interactions,getMessage,changed,beginSelect
       case 'edit':edit(m);break;
       case 'delete':
       case 'download':UI.close();beginSelection(button.dataset.messageAction,id);break;
-      case 'favorite':m.favorite=!m.favorite;UI.close();changed();break;
+      case 'favorite':if(updateMessage(id,{favorite:!m.favorite})){UI.close();changed();}break;
       case 'copy':
         try{await navigator.clipboard.writeText(exportText(m,t,L));toast(t('copiedMessage'));UI.close()}catch{toast(t('copyFailed'))}break;
 
