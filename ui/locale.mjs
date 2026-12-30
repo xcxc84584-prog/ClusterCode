@@ -95,14 +95,14 @@ const attachmentWords={
  es:['Adjuntos','Acciones del archivo','Añadir','Renombrar','Editar','Descargar ({n})','Confirmar eliminación ({n})','{n} archivos seleccionados','Copiar','Guardado','El archivo cambió; inténtalo de nuevo'],
  hi:['अटैचमेंट','फ़ाइल कार्रवाइयाँ','जोड़ें','नाम बदलें','संपादित करें','डाउनलोड करें ({n})','हटाने की पुष्टि ({n})','{n} फ़ाइलें चुनी गईं','कॉपी','सहेजा गया','फ़ाइल बदल गई; फिर प्रयास करें']
 };
-const viewerKeys=['imageBrowseHint','imagePanHint','outlineEmpty','outlineExpand','outlineCollapse','previousMatch','nextMatch'];
+const viewerKeys=['imageBrowseHint','imagePanHint','outlineEmpty','outlineExpand','outlineCollapse','previousMatch','nextMatch','clearSearch'];
 const viewerWords={
- 'zh-TW':['左右滑動切換・雙指縮放','雙指縮放・拖曳移動圖片','沒有標題','展開','收合','上一個結果','下一個結果'],
- en:['Swipe to browse · Pinch to zoom','Pinch to zoom · Drag to pan','No headings','Expand','Collapse','Previous match','Next match'],
- fr:['Glisser pour changer · Pincer pour zoomer','Pincer pour zoomer · Glisser pour déplacer','Aucun titre','Développer','Réduire','Résultat précédent','Résultat suivant'],
- ja:['左右にスワイプ・ピンチで拡大','ピンチで拡大・ドラッグで移動','見出しなし','展開','折りたたむ','前の一致','次の一致'],
- es:['Desliza para cambiar · Pellizca para ampliar','Pellizca para ampliar · Arrastra para mover','Sin encabezados','Expandir','Contraer','Coincidencia anterior','Coincidencia siguiente'],
- hi:['बदलने के लिए स्वाइप करें · ज़ूम के लिए पिंच करें','ज़ूम के लिए पिंच करें · हिलाने के लिए खींचें','कोई शीर्षक नहीं','विस्तार करें','समेटें','पिछला परिणाम','अगला परिणाम']
+ 'zh-TW':['左右滑動切換・雙指縮放','雙指縮放・拖曳移動圖片','沒有標題','展開','收合','上一個結果','下一個結果','清除搜尋'],
+ en:['Swipe to browse · Pinch to zoom','Pinch to zoom · Drag to pan','No headings','Expand','Collapse','Previous match','Next match','Clear search'],
+ fr:['Glisser pour changer · Pincer pour zoomer','Pincer pour zoomer · Glisser pour déplacer','Aucun titre','Développer','Réduire','Résultat précédent','Résultat suivant','Effacer la recherche'],
+ ja:['左右にスワイプ・ピンチで拡大','ピンチで拡大・ドラッグで移動','見出しなし','展開','折りたたむ','前の一致','次の一致','検索をクリア'],
+ es:['Desliza para cambiar · Pellizca para ampliar','Pellizca para ampliar · Arrastra para mover','Sin encabezados','Expandir','Contraer','Coincidencia anterior','Coincidencia siguiente','Borrar búsqueda'],
+ hi:['बदलने के लिए स्वाइप करें · ज़ूम के लिए पिंच करें','ज़ूम के लिए पिंच करें · हिलाने के लिए खींचें','कोई शीर्षक नहीं','विस्तार करें','समेटें','पिछला परिणाम','अगला परिणाम','खोज साफ़ करें']
 };
 export const locales = Object.keys(langs);
 const groups=[
