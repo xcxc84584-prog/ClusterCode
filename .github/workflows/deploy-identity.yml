@@ -6,6 +6,10 @@ on:
         description: "Deploy the clustercode Worker after DB02 migration (requires Cloudflare and Google settings)"
         type: boolean
         default: false
+      verify_live_only:
+        description: "Only verify the already deployed Worker; no migration, secret update or redeployment"
+        type: boolean
+        default: false
       confirm_db02:
         description: "Confirm additive migration of the existing dedicated ClusterCode DB02"
         type: boolean
@@ -18,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' && inputs.confirm_db02
+    if: github.ref == 'refs/heads/main' && inputs.confirm_db02 && !inputs.verify_live_only
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: neon-database
@@ -91,27 +95,21 @@ jobs:
         if: inputs.deploy_worker
         env:
           CLUSTER_ORIGIN: ${{ vars.CLUSTER_ORIGIN }}
-        run: |
-          node --input-type=module <<'JS'
-          const origin=process.env.CLUSTER_ORIGIN;
-          const check=async()=>{
-            const home=await fetch(origin+'/',{redirect:'error',signal:AbortSignal.timeout(10000)});
-            if(!home.ok||!(await home.text()).includes('cc-auth-enabled'))throw Error('Worker UI not activated');
-            const providers=await fetch(origin+'/api/auth/provider',{signal:AbortSignal.timeout(10000)});
-            if(!providers.ok||!JSON.stringify(await providers.json()).includes('google'))throw Error('Google provider not configured');
-            const session=await fetch(origin+'/api/auth/session',{signal:AbortSignal.timeout(10000)});
-            if(!session.ok||!Object.hasOwn(await session.json(),'identity'))throw Error('DB02 identity lookup unavailable');
-            const diagnosis=await fetch(origin+'/diagnosis/',{signal:AbortSignal.timeout(10000)});
-            if(!diagnosis.ok||!(await diagnosis.text()).includes('cc-auth-enabled'))throw Error('Diagnosis Worker UI not activated');
-            const denied=await fetch(origin+'/api/diagnosis/execute',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json','X-CC-Diagnosis-Mode':'admin'},body:JSON.stringify({line:'whoami'}),signal:AbortSignal.timeout(10000)});
-            if(denied.status!==401)throw Error('Diagnosis admin authentication gate failed');
-          };
-          for(let i=0;i<6;i++){try{await check();console.log('Live edge, Google provider and read-only IAM session passed. Full OAuth callback requires a real user.');break;}catch(e){if(i===5)throw e;await new Promise(r=>setTimeout(r,5000));}}
-          // One random synthetic incorrect candidate drives the actual hosted
-          // crypto path. An unexplained 503/CPU limit is NOT a successful deployment.
-          const random=crypto.getRandomValues(new Uint8Array(32));
-          const synthetic=Array.from(random,b=>b.toString(16).padStart(2,'0')).join('');
-          const login=await fetch(origin+'/api/diagnosis/admin',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({password:synthetic}),signal:AbortSignal.timeout(30000)});
-          if(login.status!==401||(await login.json()).code!=='INVALID_CREDENTIALS'||login.headers.has('set-cookie'))throw Error('Live hosted administrator cryptographic verification failed');
-          console.log('Live hosted administrator verifier rejected a random synthetic password. Real password requires owner acceptance.');
-          JS
+        run: node scripts/verify-live-edge.mjs
+  verify_live:
+    if: github.ref == 'refs/heads/main' && inputs.verify_live_only && !inputs.deploy_worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: neon-database
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python build.py
+      - name: Verify already deployed Worker (no migrations or secret access)
+        env:
+          CLUSTER_ORIGIN: ${{ vars.CLUSTER_ORIGIN }}
+        run: node scripts/verify-live-edge.mjs
