@@ -29,9 +29,10 @@ def assert_edge_slide(dialog,direction,width,height,reduced=False):
         assert 'start' not in motion,motion
     else:
         assert motion['duration']==180,motion
-        axis=0 if direction=='right' else 1
-        assert motion['start'][axis]>=(width if axis==0 else height)-1,motion
-        assert motion['start'][axis]>motion['middle'][axis]>motion['end'][axis],motion
+        axes=(0,1) if direction=='diagonal' else (0,) if direction=='right' else (1,)
+        for axis in axes:
+            assert motion['start'][axis]>=(width if axis==0 else height)-1,motion
+            assert motion['start'][axis]>motion['middle'][axis]>motion['end'][axis],motion
     x,y,w,h=motion['end']
     assert x>=-1 and y>=-1 and x+w<=width+1 and y+h<=height+1,motion
 
@@ -887,11 +888,20 @@ def verify_settings_loader_layout(browser):
         panel_pop="none" if i==3 else "modal-edge-in"
         menu.locator('[data-act="language"]').click()
         assert animation_name()==panel_pop
-        assert_edge_slide(menu,"bottom",width,height,i==3)
+        assert_edge_slide(menu,"diagonal",width,height,i==3)
         expect(menu.locator('[data-act="lang:0"]')).to_be_visible()
         menu.locator('[data-act="close"]').click()
         assert page.locator("#overlay").evaluate("el=>el.inert")
         assert animation_name()==("none" if i==3 else "modal-edge-out")
+        if i!=3:
+            exit_motion=menu.evaluate("""el=>{
+              const a=el.getAnimations().find(a=>a.animationName==='modal-edge-out');
+              const xy=()=>{const r=el.getBoundingClientRect();return [r.x,r.y]};
+              a.pause();a.currentTime=0;const start=xy();a.currentTime=60;const mid=xy();a.finish();
+              return [start,mid,xy()];
+            }""")
+            assert all(exit_motion[0][axis]<exit_motion[1][axis]<exit_motion[2][axis] for axis in (0,1)),exit_motion
+            assert exit_motion[2][0]>=width-1 and exit_motion[2][1]>=height-1,exit_motion
         page.locator("#settings").click()
         menu.locator('[data-act="palette"]').click()
         assert animation_name()==panel_pop
