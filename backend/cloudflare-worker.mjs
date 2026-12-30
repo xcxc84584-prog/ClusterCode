@@ -1,8 +1,11 @@
 import {createIamRuntime} from '../runtime/iam-runtime.mjs';
 import {createNeonIdentityStore} from '../providers/neon/identity-store.mjs';
 import {serveAsset} from '../providers/cloudflare/entry.mjs';
-const runtimes=new WeakMap(),instanceId=crypto.randomUUID();
+const runtimes=new WeakMap();
+let instanceId;
 function runtime(env){
+  // Workers disallow random values during module evaluation; initialize within a handler.
+  instanceId??=crypto.randomUUID();
   if(!runtimes.has(env)){
     const store=createNeonIdentityStore({url:env.DATABASE_URL_2});
     const google=env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET?{clientId:env.GOOGLE_CLIENT_ID,clientSecret:env.GOOGLE_CLIENT_SECRET}:null;

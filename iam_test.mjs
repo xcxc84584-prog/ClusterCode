@@ -96,3 +96,22 @@ test('telemetry is bound to server-resolved visitor and rejects forged principal
  assert.equal(event.principalId,identity.id);assert.equal(event.clientReported,true);
  assert.doesNotMatch(JSON.stringify(events),/__Host-cc_visitor/);
 });
+
+test('Cloudflare worker import and static assets do not generate random values outside runtime handlers',async t=>{
+ const original=crypto.randomUUID.bind(crypto);let inHandler=false,calls=0;
+ t.mock.method(crypto,'randomUUID',()=>{
+   assert.ok(inHandler,'Cloudflare prohibits crypto.randomUUID during module evaluation');
+   calls++;return original();
+ });
+ const {default:worker}=await import('./backend/cloudflare-worker.mjs');
+ assert.equal(calls,0);
+ const staticRes=await worker.fetch(new Request(origin+'/'),{ASSETS:{fetch:async()=>new Response('<head></head>',{headers:{'Content-Type':'text/html'}})}});
+ assert.equal(staticRes.status,200);assert.match(await staticRes.text(),/cc-auth-enabled/);assert.equal(calls,0);
+ inHandler=true;
+ // Missing configuration fails closed, without using real database or credentials.
+ const res=await worker.fetch(new Request(origin+'/api/auth/session'),{CLUSTER_ORIGIN:origin});
+ assert.equal(res.status,503);assert.equal((await res.json()).code,'SERVICE_UNAVAILABLE');
+ assert.equal(calls,1,'Instance identifier is created lazily inside the handler');
+ const again=await worker.fetch(new Request(origin+'/api/auth/session'),{CLUSTER_ORIGIN:origin});
+ assert.equal(again.status,503);assert.equal(calls,1,'One identifier is retained for the isolate');
+});
