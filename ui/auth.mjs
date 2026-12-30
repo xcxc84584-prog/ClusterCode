@@ -15,19 +15,20 @@ const texts={
 export function createAuthUI({enabled=false,locale=()=> 'zh-TW',fetcher=globalThis.fetch,navigate=url=>location.assign(url),loader={start:()=>({finish(){}})},onChange}={}){
   const client=createAuthClient({enabled,fetcher,onChange});
   let callbackFailed=globalThis.location?.search&&new URLSearchParams(location.search).get('auth')==='failed';
+  const blockedLabels={'zh-TW':'黑名單：服務已停用',en:'Blacklisted: service blocked',fr:'Accès bloqué',ja:'利用停止',es:'Acceso bloqueado',hi:'सेवा अवरुद्ध'};
   const t=()=>texts[locale()]??texts.en;
   const ensure=client.ensure;
   function markup(){
-    const {identity,error}=client.snapshot(),w=t(),user=identity?.type==='user';
-    const name=user?(identity.name||identity.id):identity?.id?w[2]+' · '+identity.id:'';
+    const {identity,error}=client.snapshot(),w=t(),user=identity&&identity.type!=='visitor';
+    const name=identity?.type==='blacklist'?(blockedLabels[locale()]??blockedLabels.en):user?([identity.name||identity.id,identity.memberName].filter(Boolean).join(' · ')):identity?.id?w[2]+' · '+identity.id:'';
     const status=!enabled?(preview[locale()]??preview.en):error?w[5]:'',summary=[name,status].filter(Boolean).join(' · ');
     const detail=summary?'<span class="account-identity ellipsis" title="'+esc(summary)+'">'+esc(status||name)+'</span>':'';
     return '<div class="account-section">'+UI.item(user?'exit':'login',user?w[1]:w[0],'account',detail)+'</div>';
   }
   function show(){
-    const {identity,error}=client.snapshot();const w=t(),user=identity?.type==='user';
+    const {identity,error}=client.snapshot();const w=t(),user=identity&&identity.type!=='visitor';
     const button=(label,action,type)=>'<button data-act="'+action+'"'+(!enabled?' disabled':'')+'>'+icon(type)+'<span>'+esc(label)+'</span></button>';
-    UI.modal(UI.btn('close','×','close','iconbtn auth-close')+'<div class="auth-entry-page"><div class="auth-brand"><div data-portal-host>'+portalMarkup('boot')+'</div><h1>Cluster Code</h1></div><div class="auth-entry"><div class="auth-actions">'+(user?button(w[1],'authLogout','exit'):button(w[3],'authGoogle','login')+button(w[4],'authVisitor','visitor'))+'</div><p role="status">'+esc(!enabled?(preview[locale()]??preview.en):error?w[5]:callbackFailed?w[6]:user?identity.name||identity.id:'')+'</p></div><footer>Cluster Code</footer></div>',false,'auth-screen');
+    UI.modal(UI.btn('close','×','close','iconbtn auth-close')+'<div class="auth-entry-page"><div class="auth-brand"><div data-portal-host>'+portalMarkup('boot')+'</div><h1>Cluster Code</h1></div><div class="auth-entry"><div class="auth-actions">'+(user?button(w[1],'authLogout','exit'):button(w[3],'authGoogle','login')+button(w[4],'authVisitor','visitor'))+'</div><p role="status">'+esc(!enabled?(preview[locale()]??preview.en):error?w[5]:callbackFailed?w[6]:identity?.type==='blacklist'?(blockedLabels[locale()]??blockedLabels.en):user?[identity.name||identity.id,identity.memberName].filter(Boolean).join(' · '):'')+'</p></div><footer>Cluster Code</footer></div>',false,'auth-screen');
   }
   let busy=false;
   async function action(op){if(!enabled||busy)return;callbackFailed=false;busy=true;const job=loader.start(op==='authLogout'?t()[1]:t()[0]);try{

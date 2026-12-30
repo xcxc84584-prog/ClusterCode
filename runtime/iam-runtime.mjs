@@ -24,15 +24,18 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
   let effective={...defaults,...policy},revision=-1,refresh=null,refreshAt=0;
   const network=createNetwork({fetcher,maxResponseBytes:()=>effective.networkResponseBytes});if(google)for(const route of googleRoutes)network.register(...route);
   const providers=google?[createGoogleProvider({...google,redirectUri:origin+'/api/auth/google/callback',request:(args,ctx)=>invoke('net.request.execute',args,ctx),now,jwksCacheMs:()=>effective.jwksCacheMs})]:[];
+  const providerManifest=createProviderManifest({google,passwordConfigured:createEdgeVerifier(passwordHash).configured,neonConfigured:typeof store.policy==='function',edge,now,audit,freshMs:()=>effective.providerHealthMaxAgeMs});
+  const observe=(capability,handler)=>handler&&(async(args,ctx={})=>providerManifest.observe(capability,()=>handler(args,ctx),ctx));
+  const dbObserved=id=>id.startsWith('database.identity.')?identityHandler(store,id):observe('database.identity',identityHandler(store,id));
   const sharedControl=typeof store.controlGet==='function';
   const readControl=ctx=>invoke('database.control.get',{},ctx);
   const enabled=async(id,ctx)=>!sharedControl||!(await readControl(ctx)).disabled[id+'.oauth'];
   const iam=createIam({call:invoke,providers,enabled,now});
-  const handlers={'iam.telemetry.accept':createTelemetryHandler({resolveIdentity:iam.ensure,audit}),'iam.visitor.ensure':iam.ensure,'iam.oauth.begin':iam.begin,'iam.oauth.complete':iam.complete,'iam.session.revoke':iam.logout,'iam.provider.list':iam.providers,'net.provider.list':network.list,'net.request.execute':network.request};
+  const handlers={'iam.telemetry.accept':createTelemetryHandler({resolveIdentity:iam.ensure,audit}),'iam.visitor.ensure':iam.ensure,'iam.oauth.begin':iam.begin,'iam.oauth.complete':iam.complete,'iam.session.revoke':iam.logout,'iam.provider.list':iam.providers,'net.provider.list':network.list,'net.request.execute':(args,ctx)=>providerManifest.observe('google.oauth',()=>network.request(args,ctx),ctx)};
   // Coalesce the read-mostly IAM policy across concurrent requests. A failed
   // refresh is not treated as verified policy; the next call may retry.
   let iamCached=null,iamRefresh=null,iamExpires=0;
-  const readPolicy=identityHandler(store,'database.iam.policy');
+  const readPolicy=dbObserved('database.iam.policy');
   function cachedPolicy(args,ctx){
     if(sharedControl||ctx?.actor?.role==='admin')return readPolicy(args,ctx);
     if(iamCached&&now()<iamExpires)return iamCached;
@@ -40,18 +43,18 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
     return iamRefresh;
   }
   for(const c of iamContracts){
-    let handler=c.id.startsWith('database.iam.')?identityHandler(store,c.id):handlers[c.id];
+    let handler=c.id.startsWith('database.iam.')?dbObserved(c.id):handlers[c.id];
     if(c.id==='database.iam.policy'&&handler)handler=cachedPolicy;
     if(c.id==='database.iam.configure'&&handler){const write=handler;handler=async(args,ctx)=>{const value=await write(args,ctx);iamCached=null;iamExpires=0;return value;};}
     registry.register(c.id==='iam.provider.list'?{...c,allowedIdentities:['sapi','mapi'],defaultIdentity:'mapi'}:c,handler);
   }
   const cleanup=(args,ctx)=>createCleanupTask({call:invoke,rounds:effective.cleanupRounds,batch:effective.cleanupBatch})(args,ctx);
-  for(const c of taskContracts)registry.register(c,c.id.startsWith('database.task.')?identityHandler(store,c.id):c.id==='task.cleanup.run'?cleanup:(args,ctx)=>invoke('database.task.status',args,ctx));
+  for(const c of taskContracts)registry.register(c,c.id.startsWith('database.task.')?dbObserved(c.id):c.id==='task.cleanup.run'?cleanup:(args,ctx)=>invoke('database.task.status',args,ctx));
   for(const c of runtimePolicyContracts){
-    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{const p=await invoke('database.runtime.get',{},ctx);return {revision:p.revision,uiProgressDelayMs:p.values.uiProgressDelayMs};}:identityHandler(store,c.id);
+    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{const p=await invoke('database.runtime.get',{},ctx);return {revision:p.revision,uiProgressDelayMs:p.values.uiProgressDelayMs};}:dbObserved(c.id);
     registry.register(c,c.id==='database.runtime.configure'&&handler?async(args,ctx)=>{const v=await handler(args,ctx);refreshAt=0;return v;}:handler);
   }
-  for(const c of controlContracts)registry.register(c,identityHandler(store,c.id));
+  for(const c of controlContracts)registry.register(c,dbObserved(c.id));
   // A small per-instance cache prevents repeated policy SQL requests. Only
   // admission of new calls changes; running calls keep their existing limits.
   async function refreshPolicy(ctx={},force=false){
@@ -70,18 +73,23 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
     })();
     await refresh;
   }
-  const identity=createDiagnosisIdentity({call:invoke,resolveBrowser:iam.ensure,passwordHash,policy:()=>effective,now,auditSink:audit});
+  const identity=createDiagnosisIdentity({call:invoke,resolveBrowser:iam.ensure,passwordHash,policy:()=>effective,now,auditSink:audit,observePassword:(work,ctx)=>providerManifest.observe('password.verify',work,ctx)});
   const identityHandlers={'iam.admin.authenticate':identity.authenticate,'iam.admin.logout':identity.logout,'iam.diagnosis.resolve':identity.resolve,'iam.agent.token.create':identity.create,'iam.agent.token.validate':identity.validate,'iam.agent.token.list':identity.list,'iam.agent.token.describe':identity.describe,'iam.agent.token.revoke':identity.revoke,'iam.agent.token.history':identity.history};
-  for(const c of diagnosisIdentityContracts)registry.register(c,(c.id.startsWith('database.diagnosis.')||c.id.startsWith('database.identity.'))?identityHandler(store,c.id):identityHandlers[c.id]);
-  const providerManifest=createProviderManifest({google,passwordConfigured:createEdgeVerifier(passwordHash).configured,network,edge});
-  const controlHandlers=sharedControl?createGlobalControl({call:invoke,registry,providers:providerManifest,stats:fabric.stats,manifest:opts=>moduleManifest({...opts,commands:engine.catalog({}, {actor:{role:'admin',actorType:'admin',scopes:['identity.read','log.read','agent.manage','system.read','parameter.read','parameter.write','iam.manage','net.read','task.read','task.run']}}).commands}),commands:controlCommands,effective:()=>({runtimeRevision:revision,controlPlanSeconds:effective.controlPlanSeconds})}):{};
+  for(const c of diagnosisIdentityContracts)registry.register(c,(c.id.startsWith('database.diagnosis.')||c.id.startsWith('database.identity.'))?dbObserved(c.id):identityHandlers[c.id]);
+  const controlHandlers=sharedControl?createGlobalControl({call:invoke,registry,providers:providerManifest,probe:async(capability,ctx)=>{
+    const timeout=AbortSignal.timeout(effective.providerProbeTimeoutMs);ctx={...ctx,signal:ctx.signal?AbortSignal.any([ctx.signal,timeout]):timeout,deadlineAt:Math.min(ctx.deadlineAt??Infinity,Date.now()+effective.providerProbeTimeoutMs)};
+    if(capability==='google.oauth')return invoke('net.request.execute',{id:'google.jwks',timeoutMs:Math.min(effective.providerProbeTimeoutMs,60000)},ctx);
+    if(capability==='database.identity')return invoke('database.iam.policy',{},ctx);
+    throw Object.assign(Error('No safe active probe for this capability'),{code:'CAPABILITY_UNAVAILABLE'});
+  },networkMetrics:network.metrics,stats:fabric.stats,manifest:opts=>moduleManifest({...opts,commands:engine.catalog({}, {actor:{role:'admin',actorType:'admin',scopes:['identity.read','log.read','agent.manage','system.read','parameter.read','parameter.write','iam.manage','net.read','task.read','task.run']}}).commands}),commands:controlCommands,effective:()=>({runtimeRevision:revision,controlPlanSeconds:effective.controlPlanSeconds})}):{};
   const apiList=async(a,view,visible,ctx)=>{if(sharedControl)registry.replaceState(await readControl(ctx));return registry.list(a,view,visible);};
-  const engine=createDiagnosisEngine({call:invoke,apiList,controlHandlers,policy:()=>effective,stats:fabric.stats,audit,available:id=>id==='diagnosis.supplier.metrics.query'?!!identityHandler(store,'database.control.metrics'):!id.startsWith('database.identity.')||!!identityHandler(store,id)});
+  const membershipBindings={'diagnosis.iam.level.list':'database.control.memberlevels','diagnosis.iam.level.register':'database.control.memberregister','diagnosis.iam.identity.get':'database.control.principal','diagnosis.iam.identity.set':'database.control.principalset'};
+  const engine=createDiagnosisEngine({call:invoke,apiList,controlHandlers,policy:()=>effective,stats:fabric.stats,audit,available:id=>membershipBindings[id]?!!identityHandler(store,membershipBindings[id]):id==='diagnosis.supplier.metrics.query'?!!identityHandler(store,'database.control.metrics'):!id.startsWith('database.identity.')||!!identityHandler(store,id)});
   const engineHandlers={'diagnosis.execute':engine.execute,'diagnosis.catalog':engine.catalog,'diagnosis.complete':engine.complete,...engine.handlers};
   for(const c of engineContracts)registry.register(c,engineHandlers[c.id]);
   registry.register(diagnosisContract('mcp.dispatch','Dispatch authenticated stateless MCP Diagnosis JSON-RPC.',{message:'JSON-RPC request',version:'MCP version?'},{status:'HTTP status',body:'JSON-RPC reply or null'},{message:{jsonrpc:'2.0',id:1,method:'tools/list'}},{status:200,body:{jsonrpc:'2.0',id:1,result:{tools:[]}}},['diagnosis.execute','diagnosis.complete']),createMcpDispatcher(invoke));
   const diagnosisGateway=createDiagnosisGateway({origin,invoke,policy:()=>effective,prepare:ctx=>refreshPolicy(ctx,true)});
   const gateway=createGateway({origin,invoke,audit,prepare:refreshPolicy});
-  return {async handle(request){const path=new URL(request.url).pathname;if(path.startsWith('/api/diagnosis/')||path==='/mcp/diagnosis')return diagnosisGateway(request);return gateway(request);},
-    async invokeExtension(principal,id,args,ctx={}){if(sharedControl)registry.replaceState(await readControl(ctx));return registry.invokeExtension(principal,id,args,ctx);},async runScheduled(){await refreshPolicy();return invoke('task.cleanup.run',{});},invoke,stats:fabric.stats};
+  return {async handle(request){const path=new URL(request.url).pathname;const ctx={traceId:crypto.randomUUID(),signal:request.signal};const run=()=>path.startsWith('/api/diagnosis/')||path==='/mcp/diagnosis'?diagnosisGateway(request,ctx):gateway(request,ctx);return edge?providerManifest.observe('edge.runtime',run,ctx):run();},
+    async invokeExtension(principal,id,args,ctx={}){if(principal?.role==='blacklist'||principal?.type==='blacklist')throw Object.assign(Error('Blocked principal'),{code:'PERMISSION_DENIED'});if(sharedControl)registry.replaceState(await readControl(ctx));return registry.invokeExtension(principal,id,args,ctx);},async runScheduled(){await refreshPolicy();return invoke('task.cleanup.run',{});},invoke,stats:fabric.stats};
 }

@@ -19,6 +19,8 @@ import {createLoader} from './loader.mjs';
 import {createPublicConfig} from './global-config.mjs';
 import {createInlineProgress} from './progress.mjs';
 import {createTelemetrySink} from './telemetry-client.mjs';
+import {hydrateMarkdown} from './markdown.mjs';
+import {canPreviewMarkdown,openMarkdownFile} from './markdown-viewer.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 export function mountApp({
   agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger({intervalMs:5000,timeoutMs:10000}),
@@ -65,7 +67,7 @@ export function mountApp({
     opened = false,
     expanded = new Set(expandedIds),
     sheetHeight = 190;
-  const rooms = createRoomStore(), clearedHistory = new Set();
+  const rooms = createRoomStore(), clearedHistory = new Set(), activeStreams = new Map();
   let messageSequence=0, fileSequence=0, toolMenu='main';
   const nextMessage=()=>String(++messageSequence);
   for (const [id, items] of messages) {
@@ -353,7 +355,7 @@ export function mountApp({
   function clearRoom(id) {
     execution?.remove?.(id);
     if (id === agentId) releasePreviews();
-    rooms.delete(id);
+    activeStreams.delete(id);rooms.delete(id);
   }
   function removeAgent(id) {
     const a=agents.get(id);if(!a)return;
@@ -509,7 +511,7 @@ export function mountApp({
   }
   function fileMarkup(file) {
     const preview = isImage(file) ? '<img data-preview="'+esc(file.id)+'" alt="">' : icon('document');
-    return '<button type="button" data-act="downloadFile:'+esc(file.id)+'" title="'+esc(file.name)+
+    return '<button type="button" data-act="'+(canPreviewMarkdown(file)?'previewMarkdown:':'downloadFile:')+esc(file.id)+'" title="'+esc(file.name)+
       '" aria-label="'+esc(t('downloadMessage')+': '+file.name)+'">'+preview+
       '<span class="ellipsis">'+esc(file.name)+'</span></button>';
   }
@@ -568,7 +570,7 @@ export function mountApp({
         '<div class="messages"><div class="chatinner"><p class="small execution-status" id="chatStatus"></p>' +
         '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
         composerMarkup({t,L})+'<div id="messageControls"></div></div>';
-      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80});
+      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onMount:node=>void hydrateMarkdown(node,{onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})});
       chatLanguage = lang;
     }
     const changedRoom = newShell || chatRoom !== id;
@@ -664,7 +666,7 @@ export function mountApp({
     changedMessages.clear();
   }
   // An execution adapter owns execution state and any asynchronous work.
-  function applyExecutionState(id, {status, busy = false, completed = false, message}) {
+  function applyExecutionState(id, {status, busy = false, completed = false, message, streamId}) {
     const a = agents.get(id);
     if (!a || !['running','waiting','error','idle'].includes(status)) return;
     const changed = a.status !== status || !!a.busy !== busy || !!a.completed !== completed;
@@ -672,7 +674,13 @@ export function mountApp({
     if (a.status !== status) changedAgents++;
     if (changed) agents.update(id,{status,busy,completed,reviewedCompletion:false});
     if (typeof message === 'string') {
-      rooms.append(id, {id:nextMessage(), role:'assistant', text:message});
+      const stream=activeStreams.get(id);
+      if(typeof streamId==='string'&&stream?.key===streamId&&rooms.message(id,stream.id))rooms.updateMessages(id,[stream.id],{text:message});
+      else{
+        const messageId=nextMessage();rooms.append(id,{id:messageId,role:'assistant',text:message});
+        if(typeof streamId==='string'&&busy)activeStreams.set(id,{key:streamId,id:messageId});
+      }
+      if(!busy)activeStreams.delete(id);
     }
     if (message !== undefined) changedMessages.add(id);
     if (!stateFrame) stateFrame = requestAnimationFrame(refreshExecution);
@@ -685,6 +693,7 @@ export function mountApp({
     return a;
   }
   function post() {
+    if(authEnabled&&auth.getIdentity()?.type==='blacklist'){auth.show();return;}
     if (viewOf(agentId) !== 'chat') return;
     const text = $('#draft').value.trim(), files = rooms.state(agentId).attachments || [];
     if (!text && !files.length) {
@@ -760,6 +769,7 @@ export function mountApp({
       renderSide();
       composer();
     },
+    previewMarkdown: id => {const file=rooms.file(agentId,id);if(file&&canPreviewMarkdown(file))void openMarkdownFile(file,{t,locale:lang,logger});},
     downloadFile: id => {
       if (!['images','documents'].includes(viewOf(agentId))) return;
       const file = rooms.file(agentId, id);
@@ -833,7 +843,7 @@ export function mountApp({
   const boot=loader.start(['載入中','Loading','Chargement','読み込み中','Cargando','लोड हो रहा है'][locales.indexOf(lang)]||'Loading', authEnabled?2:1);
   try{apply();render();boot.update(1);}catch(error){boot.finish();throw error;}
   let sinkErrors=-1;
-  const attachTelemetry=()=>{if(authEnabled&&auth.getIdentity()&&logger.stats().sinkErrors!==sinkErrors){sinkErrors=logger.stats().sinkErrors;logger.setSink(createTelemetrySink());}};
+  const attachTelemetry=()=>{if(authEnabled&&auth.getIdentity()&&auth.getIdentity()?.type!=='blacklist'&&logger.stats().sinkErrors!==sinkErrors){sinkErrors=logger.stats().sinkErrors;logger.setSink(createTelemetrySink());}};
   if(authEnabled){let lastTouch=Date.now();const touch=event=>{if(!event.isTrusted||Date.now()-lastTouch<300000)return;lastTouch=Date.now();void auth.ensure().then(attachTelemetry);};window.addEventListener('pointerdown',touch,{passive:true});window.addEventListener('keydown',touch,{passive:true});}
   void auth.ensure().finally(()=>{boot.update(authEnabled?2:1);boot.finish();attachTelemetry();if(authEnabled)logger.emit('ui.init');if(auth.callbackFailed())auth.show();});
   if(!authEnabled)logger.emit('ui.init');

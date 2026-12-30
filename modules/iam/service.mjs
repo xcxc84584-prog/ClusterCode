@@ -1,9 +1,10 @@
+import {identityType} from '../../contracts/public/identity-types.mjs';
 import {fail} from '../../contracts/primitives.mjs';
 const base64=b=>btoa(String.fromCharCode(...b)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const secret=()=>base64(crypto.getRandomValues(new Uint8Array(32)));
 const digest=async s=>base64(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))));
 const valid=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
-const publicIdentity=p=>p?{id:p.id,type:p.kind,name:p.display_name||'',expiresAt:p.expires_at}:null;
+const publicIdentity=p=>p?{id:p.id,type:identityType(p),name:p.display_name||'',expiresAt:p.expires_at,...(identityType(p)==='member'?{memberLevel:p.member_level,memberName:p.level_name}:{})}:null;
 export function createIam({call,providers,enabled=async()=>true,now=Date.now}){
   const registry=new Map();
   for(const provider of providers){if(!/^[a-z][a-z0-9-]{0,31}$/.test(provider.id)||registry.has(provider.id)||typeof provider.authorize!=='function'||typeof provider.exchange!=='function')fail('INVALID_PROVIDER','Invalid IAM provider.');registry.set(provider.id,provider);}

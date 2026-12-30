@@ -55,7 +55,7 @@ export function createMcpDispatcher(invoke){return async({message:msg,version},c
 };}
 export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}}){
  let active=0,adminActive=0;
- return async req=>{
+ return async (req,{traceId=crypto.randomUUID()}={})=>{
   const path=new URL(req.url).pathname,isMcp=path==='/mcp/diagnosis',auth=bearer(req),hasAuth=req.headers.has('authorization'),givenOrigin=req.headers.get('origin');
   if(new URL(req.url).origin!==origin||givenOrigin&&givenOrigin!==origin||!givenOrigin&&!hasAuth&&!isMcp||req.headers.get('sec-fetch-site')==='cross-site')return json(403,{code:'INVALID_ORIGIN'});
   if(!isMcp&&req.method!=='POST')return json(405,{code:'METHOD_NOT_ALLOWED'});
@@ -63,7 +63,7 @@ export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}
   const p=policy(),jar=credentials(req),adminLane=!hasAuth&&(path==='/api/diagnosis/admin'||path==='/api/diagnosis/logout'||req.headers.get('x-cc-diagnosis-mode')==='admin'&&!!jar[cookieName]);
   if(adminLane?adminActive>=(p.diagnosisAdminConcurrency??4):active>=p.diagnosisConcurrency)return json(429,{code:'BACKPRESSURE'});
   if(adminLane)adminActive++;else active++;const timeout=AbortSignal.timeout(p.diagnosisTimeoutMs),signal=AbortSignal.any([req.signal,timeout]);
-  const ctx={traceId:crypto.randomUUID(),signal,deadlineAt:Date.now()+p.diagnosisTimeoutMs,transport:isMcp?'mcp':givenOrigin?'web':'internal'};
+  const ctx={traceId,signal,deadlineAt:Date.now()+p.diagnosisTimeoutMs,transport:isMcp?'mcp':givenOrigin?'web':'internal'};
   const call=async(id,args,context=ctx)=>{if(context.signal?.aborted)throw Object.assign(Error('Request deadline exceeded'),{code:'CANCELLED'});const result=await invoke(id,args,context);if(context.signal?.aborted)throw Object.assign(Error('Request completed after deadline'),{code:['diagnosis.execute','iam.admin.authenticate','iam.admin.logout','mcp.dispatch'].includes(id)?'OUTCOME_UNKNOWN':'TIMEOUT'});return result;};
   try{
    // Ingress validation and admission precede configuration I/O; the overall

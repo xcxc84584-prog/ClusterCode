@@ -3,7 +3,7 @@
 import {fail} from '../../contracts/primitives.mjs';
 import {ADMIN_ID,uuid} from '../../contracts/public/diagnosis-policy.mjs';
 const controlOps=['policy','configure','runtimeGet','runtimeConfigure','taskClaim','taskSave','taskStatus'];
-const optionalControl=['controlGet','controlConfigure','controlPlan','controlReset','controlStatus','controlHistory','controlMetrics'];
+const optionalControl=['controlGet','controlConfigure','controlPlan','controlReset','controlStatus','controlHistory','controlMetrics','controlMemberlevels','controlMemberregister','controlPrincipal','controlPrincipalset'];
 const opaqueOps=['visitor','session','revoke','putFlow','consumeFlow','login','diagnosisResolve'];
 const ownerOps=['diagnosisIssue','diagnosisList','diagnosisDescribe','diagnosisRevoke','diagnosisAudit','diagnosisLogs','audit','logs','cleanup'];
 const readOps=new Set(['diagnosisLogs','logs']);
@@ -56,6 +56,7 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
   return g;
  }
  for(const op of [...all,...optionalControl.filter(op=>typeof placement.group(placement.control).primary.store[op]==='function')])adapter[op]=async(args={},ctx={})=>{
+  if(multi&&['controlMemberlevels','controlMemberregister','controlPrincipal','controlPrincipalset'].includes(op))fail('CAPABILITY_UNAVAILABLE','Membership requires an authority-wide identity coordinator.');
   if(multi&&(op==='cleanup'||globalRead(op,args)))return global.execute(op,args,{...ctx,revision:placement.revision});
   const group=await choose(op,args,ctx);
   if(multi&&op==='login'&&args.oldHash){

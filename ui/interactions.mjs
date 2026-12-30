@@ -8,7 +8,7 @@ export function trackPress(selector, {start = () => true, release, onDown = () =
     onDown();
     cancel();
     const node = e.target.closest(selector);
-    if (!node || !e.isPrimary || e.button !== 0 || !start(node)) return;
+    if (!node || !e.isPrimary || e.button !== 0 || !start(node,e)) return;
     press = {id:e.pointerId, x:e.clientX, y:e.clientY, at:performance.now(), type:e.pointerType, node};
   }, true);
   document.addEventListener('pointermove', e => {

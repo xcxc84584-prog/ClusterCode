@@ -4,7 +4,7 @@ import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
 const runtimeOwners={
  iamConcurrency:'iam',agentTokenDefaultSeconds:'iam',agentTokenMaxSeconds:'iam',agentTokenMaxActive:'iam',adminSessionSeconds:'iam',adminSessionMaxActive:'iam',jwksCacheMs:'iam',
  netConcurrency:'net',networkResponseBytes:'net',databaseConcurrency:'database',identityQueryTimeoutMs:'database',identityNodeMaxActive:'database',identityReplicaHealthMs:'database',identityReplicaMaxLagMs:'database',
- cleanupBatch:'task',cleanupRounds:'task',mcpConcurrency:'mcp',auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',uiProgressDelayMs:'ui',controlPlanSeconds:'system'
+ cleanupBatch:'task',cleanupRounds:'task',mcpConcurrency:'mcp',auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',uiProgressDelayMs:'ui',controlPlanSeconds:'system',providerHealthMaxAgeMs:'net',providerProbeTimeoutMs:'net'
 };
 const resetTargets=[
  ...iamPolicyFields.map(f=>({id:'parameter.iam.policy.'+f.key.toLowerCase(),module:'iam',key:f.key,value:f.value,group:'iam'})),
@@ -14,14 +14,13 @@ const resetTargets=[
 ];
 const byId=new Map(resetTargets.map(t=>[t.id,t]));
 const status=(configured,enabled)=>configured===null?'unknown':!configured?'unconfigured':enabled?'enabled':'disabled';
-export function createGlobalControl({call,registry,providers,stats,manifest,commands,effective}){
+export function createGlobalControl({call,registry,providers,probe,networkMetrics=()=>[],stats,manifest,commands,effective}){
  const db=(op,args,ctx)=>call('database.control.'+op,args,ctx);
  const state=ctx=>db('get',{},ctx);
  const admin=ctx=>{if(ctx.actor?.role!=='admin'||ctx.actor.actorType!=='admin')fail('PERMISSION_DENIED','Human administrator required.');};
  const readProviders=async ctx=>{
   const snap=await state(ctx);
-  const metrics=providers.metrics();
-  return {revision:snap.revision,items:providers.list().map(p=>{const enabled=p.configured===null?null:p.configured&&!snap.disabled[p.capability];return {...p,enabled,status:status(p.configured,enabled),health:'unknown',metrics:metrics[p.id]??null};})};
+  return {revision:snap.revision,items:providers.list().map(p=>{const enabled=p.configured===null?null:p.configured&&!snap.disabled[p.capability];return {...p,enabled,status:status(p.configured,enabled),health:enabled===true?p.health:'unknown',...(p.id==='google'?{routes:networkMetrics()}: {})};})};
  };
  const selectors=(scope,a)=>scope==='global'?[]:[...new Set((scope==='precise'?a.target:a.module).map(s=>s.toLowerCase()))].sort();
  function targets(scope,selected){
@@ -63,7 +62,24 @@ export function createGlobalControl({call,registry,providers,stats,manifest,comm
   const disabled={...snap.disabled};if(action==='disable')disabled[a.capability]=true;else delete disabled[a.capability];
   return db('configure',{revision:a.revision,disabled},ctx);
  }
+ const membership=(op,write=false)=>async(a,ctx)=>{admin(ctx);if(write&&!a.confirm)fail('CONFIRM_REQUIRED','Add -Confirm.');const {confirm,...args}=a;return db(op,args,ctx);};
+ const inFlight=new Map();
+ async function probeCapability(a,ctx){
+  admin(ctx);const item=(await readProviders(ctx)).items.find(p=>p.capability===a.capability);
+  if(!item?.enabled||!item.probe)fail('CAPABILITY_UNAVAILABLE','No enabled read-only probe for this capability.');
+  if(inFlight.has(a.capability))return inFlight.get(a.capability);
+  const task=(async()=>{let outcome='ok';try{await probe(a.capability,ctx);}catch{outcome='failed';}
+   return {outcome,items:providers.list().filter(p=>p.capability===a.capability)};
+  })().finally(()=>inFlight.delete(a.capability));
+  inFlight.set(a.capability,task);return task;
+ }
  const handlers={
+  'diagnosis.supplier.provider.probe':probeCapability,
+  'diagnosis.supplier.observations.query':a=>{if(!Number.isInteger(a.minutes)||a.minutes<5||a.minutes>43200)fail('INVALID_REQUEST','Invalid observation window.');return providers.metrics(a.minutes);},
+  'diagnosis.iam.level.list':membership('memberlevels'),
+  'diagnosis.iam.level.register':membership('memberregister',true),
+  'diagnosis.iam.identity.get':membership('principal'),
+  'diagnosis.iam.identity.set':membership('principalset',true),
   'diagnosis.system.config.status':async(_a,ctx)=>({desired:await state(ctx),applied:effective(),convergence:'authoritative-on-read'}),
   'diagnosis.system.module.list':async(_a,ctx)=>{registry.replaceState(await state(ctx));return manifest({apiList:registry.list,commands,resetTargets,stats});},
   'diagnosis.api.identity.set':(a,ctx)=>identity(a,ctx,false),
