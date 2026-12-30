@@ -20,3 +20,10 @@
 @keyframes portal-flow{from{stroke-dashoffset:0}to{stroke-dashoffset:-528}}
 @media(prefers-reduced-motion:reduce){.portal-mark .portal-core,.portal-mark[data-portal-mode] .portal-facet>path,.portal-mark[data-portal-mode] .portal-energy{animation:none}.portal-mark .portal-core{opacity:1}}
 [data-portal-host] > svg{width:100%;height:auto} [data-portal-host]{width:min(112px,100%);margin-inline:auto} .portal-mark{--portal-primary:var(--accent,#a970ff);--portal-highlight:var(--fg,#fff)}
+
+/* Loading facets breathe in sequence while task-progress opacity remains authoritative. */
+.global-loader .portal-mark[data-portal-mode="loading"] .portal-facet>path{animation:portal-loading-pulse 2.4s ease-in-out infinite;animation-delay:var(--portal-delay)}
+.global-loader .portal-mark[data-portal-mode="loading"] .portal-index-inner{transform-box:fill-box;transform-origin:center;animation:portal-orbit 4s linear infinite}
+@keyframes portal-loading-pulse{0%,100%{opacity:.65}45%{opacity:1}}
+@keyframes portal-orbit{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.global-loader .portal-mark[data-portal-mode="loading"] .portal-facet>path,.global-loader .portal-mark[data-portal-mode="loading"] .portal-index-inner{animation:none}}

@@ -13,12 +13,33 @@
 .auth-actions button span{text-decoration:underline;text-underline-offset:4px;overflow-wrap:anywhere}
 .auth-entry p{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .auth-entry-page footer{position:fixed;top:calc(50vh + 5vh);left:0;right:0;color:var(--muted);font-size:12px}
-.global-loader{position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;border:0;background:var(--bg);color:var(--text);padding:0;place-content:center;justify-items:center;gap:12px}
+/* Settings identity is one bottom row with a separator and an optional truncated name. */
+.dialog.menu.settings-menu{width:min(300px,calc(100vw - max(10px,env(safe-area-inset-left)) - max(10px,env(safe-area-inset-right))));left:auto;right:max(10px,env(safe-area-inset-right));transition:opacity 170ms ease}
+.overlay.show .dialog.menu.settings-menu,.dialog.menu.settings-menu{transform:none}
+.settings-menu .account-section{border-top:1px solid var(--line);margin:6px 4px 0;padding-top:6px}
+.settings-menu .account-section .item{gap:10px;padding-inline:5px}
+.settings-menu .account-section .grow{flex:0 1 auto}
+.account-identity{flex:1 1 0;text-align:end;color:var(--muted);font-size:.9em}
+.account-status{margin:0 5px 4px;overflow-wrap:anywhere}
+/* This noninteractive top-layer dialog must not inherit the UA focus rim. */
+.global-loader{--loader-mark:clamp(48px, min(28vw, 28dvh), 144px);position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;border:0;border-radius:0;outline:none;box-shadow:none;background:var(--bg);color:var(--text);padding:0;grid-template-rows:minmax(0,1fr) var(--loader-mark) minmax(0,1fr);justify-items:center;overflow:hidden}
+.global-loader:focus,.global-loader:focus-visible{outline:none}
 .global-loader[open]{display:grid}
 .global-loader:not([open]){display:none}
-.global-loader progress{width:160px;height:6px;accent-color:var(--accent)}
-.global-loader [data-loading-label]{font-size:13px;color:var(--muted);text-align:center}
+.global-loader > [data-portal-host]{grid-row:2;width:var(--loader-mark);height:var(--loader-mark);display:grid;place-items:center}
+.global-loader > [data-portal-host] > svg{width:100%;height:100%;display:block}
+.global-loader .portal-bg{fill:none}
+.loader-status{grid-row:3;align-self:start;display:grid;justify-items:center;gap:clamp(6px,2dvh,15px);margin-top:clamp(6px,2dvh,18px);width:min(42vw,220px);max-width:calc(100% - 24px);min-width:0}
+.global-loader progress{display:block;appearance:none;-webkit-appearance:none;width:100%;height:4px;border:0;border-radius:999px;background:var(--raised);accent-color:var(--accent);overflow:hidden}
+.global-loader progress::-webkit-progress-bar{background:var(--raised);border-radius:999px}
+.global-loader progress::-webkit-progress-value{background:var(--accent);border-radius:999px}
+.global-loader progress::-moz-progress-bar{background:var(--accent);border-radius:999px}
+.global-loader progress:indeterminate{background:linear-gradient(90deg,var(--raised) 0 30%,var(--accent) 50%,var(--raised) 70% 100%);background-size:200% 100%;animation:loader-track 1.6s linear infinite}
+.global-loader progress:indeterminate::-webkit-progress-bar{background:transparent}
+@keyframes loader-track{to{background-position:-200% 0}}
+.global-loader [data-loading-label]{font-size:clamp(11px,3vw,13px);color:var(--muted);text-align:center;overflow-wrap:anywhere}
 .global-loader::backdrop{background:var(--bg)}
+@media(prefers-reduced-motion:reduce){.global-loader progress:indeterminate{animation:none}}
 @media(max-width:400px){.auth-brand,.auth-entry{padding:8px 10px}.auth-actions button{font-size:12px;gap:8px;padding:10px 4px}}
 @media(max-height:450px){.auth-entry-page{transform:none}.auth-entry-page footer{display:none}}
 .overlay.show .dialog.auth-screen,.overlay .dialog.auth-screen{transform:none;left:0;top:0;right:0;bottom:0;background:var(--bg)}

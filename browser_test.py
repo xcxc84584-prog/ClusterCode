@@ -734,6 +734,63 @@ def verify_auth_brand(browser):
     print("Brand favicon, responsive sign-in, offline disabled state, visitor identity and loader passed")
 
 
+def verify_settings_loader_layout(browser):
+    # HTTP identity fixtures exercise real settings/loader code; no live provider call.
+    html=Path(__file__).with_name("index.html").read_text().replace(
+        "connect-src 'none'","connect-src 'self'").replace("</head>",'<meta name="cc-auth-enabled" content="true"></head>')
+    url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
+    locales=("zh-TW","en","fr","ja","es","hi")
+    sizes=((320,568),(390,844),(768,1024),(844,390),(1280,720),(1920,1080))
+    paths={"login":"M14 3h7v18h-7M3 12h13m-5-5 5 5-5 5","exit":"M10 3H3v18h7m-2-9h13m-5-5 5 5-5 5"}
+    long_name="XC XC · "+("Very long account name "*12)
+    for i,((width,height),locale) in enumerate(zip(sizes,locales)):
+        context=browser.new_context(viewport={"width":width,"height":height},reduced_motion="reduce" if i==3 else "no-preference")
+        page=context.new_page()
+        page.add_init_script(f"localStorage.setItem('cluster-code.ui.lang',JSON.stringify('{locale}'));"
+                             f"localStorage.setItem('cluster-code.ui.appearance4',JSON.stringify({{color:'{'#f6f6f6' if i%2 else '#141414'}'}}));")
+        page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
+        identity={"type":"user","id":"test-user","name":long_name} if i%2 else {"type":"visitor","id":"00000000-0000-4000-8000-000000000001"}
+        page.route("**/api/auth/visitor",lambda route:route.fulfill(json={"identity":identity}))
+        page.goto(url)
+        expect(page.locator("#globalLoader")).to_be_hidden()
+        page.locator("#settings").click()
+        menu=page.locator("#settingsDialog")
+        account=menu.locator('[data-act="account"]')
+        detail=account.locator(".account-identity")
+        expect(detail).to_have_attribute("title", long_name if i%2 else detail.inner_text())
+        expect(account.locator("svg path")).to_have_attribute("d",paths["exit" if i%2 else "login"])
+        rows=menu.locator(".item")
+        assert rows.last.get_attribute("data-act")=="account"
+        row, icon_box, label_box, name_box, menu_box=(x.bounding_box() for x in (
+            account,account.locator(".icon"),account.locator(".grow"),detail,menu))
+        assert menu_box["x"]>=0 and menu_box["x"]+menu_box["width"]<=width+1, (width,height,menu_box)
+        assert abs(icon_box["y"]+icon_box["height"]/2-name_box["y"]-name_box["height"]/2)<1.5
+        assert label_box["x"]+label_box["width"]<=name_box["x"]+1
+        assert name_box["x"]+name_box["width"]<=row["x"]+row["width"]
+        assert detail.evaluate("(el)=>getComputedStyle(el).textOverflow")=="ellipsis"
+        account.click()
+        screen=page.locator(".auth-screen")
+        expect(screen).to_be_visible()
+        expect(screen.locator('[data-act="authLogout"]' if i%2 else '[data-act="authGoogle"]')).to_be_enabled()
+        screen.locator(".auth-close").click()
+        page.evaluate("""async()=>{const {createLoader}=await import('./ui/loader.mjs');window.layoutJob=createLoader().start('Loading');}""")
+        loader=page.locator("#globalLoader")
+        expect(loader).to_be_visible()
+        box, logo, status=(x.bounding_box() for x in (loader,loader.locator("[data-portal-host]"),loader.locator(".loader-status")))
+        assert abs(logo["x"]+logo["width"]/2-width/2)<1 and abs(logo["y"]+logo["height"]/2-height/2)<1
+        assert status["y"]>=logo["y"]+logo["height"] and status["y"]+status["height"]<=height
+        assert box["x"]==box["y"]==0 and box["width"]==width and box["height"]==height
+        style=loader.evaluate("""el=>{const s=getComputedStyle(el);return [s.borderTopWidth,s.outlineStyle,s.boxShadow,s.backgroundColor,getComputedStyle(document.body).backgroundColor,getComputedStyle(el,'::backdrop').backgroundColor]}""")
+        assert style[:3]==["0px","none","none"] and len(set(style[3:]))==1,style
+        animation=loader.locator(".portal-index-inner").evaluate("el=>getComputedStyle(el).animationName")
+        assert animation==("none" if i==3 else "portal-orbit"),animation
+        assert loader.locator("progress").get_attribute("value") is None
+        page.evaluate("window.layoutJob.finish()")
+        expect(loader).to_be_hidden()
+        context.close()
+    print("Settings identity rows and exact-centered borderless loader passed six locales, six viewports, light/dark and reduced motion")
+
+
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
@@ -741,6 +798,7 @@ if __name__ == "__main__":
         with sync_playwright() as p:
             browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
             verify_auth_brand(browser)
+            verify_settings_loader_layout(browser)
             verify_production(browser)
             verify_responsive(browser)
             for viewport in [(1280, 720), (390, 844), (844, 390), (320, 568)]:
