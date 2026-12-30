@@ -12,5 +12,7 @@ export const apiContracts=[
   localApi('chat.draft.update','updateState','Change draft, view or scroll offset.',{id:'string|null',changes:{draft:'string?',view:'chat|images|documents|favorites?',scrollTop:'number?'}},'void',{id:'room-example',changes:{draft:'Example'}},null),
   localApi('chat.attachment.add','addAttachments','Add selected local File handles to the draft.',{id:'string|null',files:'attachment records with local File handles[]'},'void',{id:'room-example',files:[]},null),
   localApi('chat.attachment.remove','removeAttachment','Remove a draft attachment by index.',{id:'string|null',index:'integer >=0'},'boolean',{id:'room-example',index:0},true),
+  localApi('chat.attachment.replace','replaceAttachments','Atomically replace attachments of a draft or existing message and update its file index.',{id:'string|null',messageId:'string|null',files:'attachment records[]'},'boolean',{id:'room-example',messageId:'example-id',files:[]},true),
+  localApi('chat.attachment.owner','attachmentOwner','Resolve the owning message ID, null for draft, or undefined if absent.',{id:'string|null',fileId:'string'},'string|null|undefined',{id:'room-example',fileId:'file-example'},null),
   localApi('chat.attachment.list','files','List message attachment records in a local room.',{id:'string|null'},'readonly attachment records[]',{id:'room-example'},[])
 ];

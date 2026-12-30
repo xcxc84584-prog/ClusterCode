@@ -86,10 +86,19 @@ const extraWords={
  es:['Copiar tabla','Copiar SVG','Copiar imagen','Copiar código','Bloque copiado','Progreso','Cargando','Cargando Markdown…','Vista previa no disponible; descarga el archivo','Anterior','Siguiente','Índice','Gráficos','Terminal','Cambiar el tamaño de los gráficos y la terminal','Diagnóstico','Error al ejecutar el comando','Colección de adjuntos','{n} archivos','Descargar todo en ZIP','Ver adjunto','Alejar','Acercar','Restablecer zoom','No se puede mostrar la imagen','Código fuente','Vista previa','Buscar en el documento'],
  hi:['तालिका कॉपी करें','SVG कॉपी करें','चित्र कॉपी करें','कोड कॉपी करें','ब्लॉक कॉपी हुआ','प्रगति','लोड हो रहा है','Markdown लोड हो रहा है…','पूर्वावलोकन उपलब्ध नहीं; मूल फ़ाइल डाउनलोड करें','पिछला','अगला','सूची','चार्ट','टर्मिनल','चार्ट और टर्मिनल का आकार बदलें','निदान','कमांड विफल','अटैचमेंट संग्रह','{n} फ़ाइलें','सभी ZIP में डाउनलोड करें','अटैचमेंट देखें','ज़ूम घटाएँ','ज़ूम बढ़ाएँ','ज़ूम रीसेट करें','चित्र नहीं दिख सका','स्रोत','पूर्वावलोकन','दस्तावेज़ खोजें']
 };
+const attachmentKeys=['attachmentLabel','fileActions','addFiles','renameFile','editFile','downloadSelected','removeSelected','selectionFiles','copyFile','fileSaved','fileChanged'];
+const attachmentWords={
+ 'zh-TW':['附件','檔案操作','新增','重新命名','編輯','確認下載 ({n})','確認移除 ({n})','已選取 {n} 個檔案','複製','已儲存','檔案已變更，請重試'],
+ en:['Attachments','File actions','Add','Rename','Edit','Confirm download ({n})','Confirm removal ({n})','{n} files selected','Copy','Saved','File changed; try again'],
+ fr:['Pièces jointes','Actions sur le fichier','Ajouter','Renommer','Modifier','Télécharger ({n})','Supprimer ({n})','{n} fichiers sélectionnés','Copier','Enregistré','Fichier modifié ; réessayez'],
+ ja:['添付ファイル','ファイル操作','追加','名前を変更','編集','ダウンロード ({n})','削除を確認 ({n})','{n} ファイル選択中','コピー','保存しました','ファイルが変更されました。再試行してください'],
+ es:['Adjuntos','Acciones del archivo','Añadir','Renombrar','Editar','Descargar ({n})','Confirmar eliminación ({n})','{n} archivos seleccionados','Copiar','Guardado','El archivo cambió; inténtalo de nuevo'],
+ hi:['अटैचमेंट','फ़ाइल कार्रवाइयाँ','जोड़ें','नाम बदलें','संपादित करें','डाउनलोड करें ({n})','हटाने की पुष्टि ({n})','{n} फ़ाइलें चुनी गईं','कॉपी','सहेजा गया','फ़ाइल बदल गई; फिर प्रयास करें']
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

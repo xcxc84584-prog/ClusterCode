@@ -240,8 +240,10 @@ def verify_attachment_load(browser):
     assert 0 < int(page.locator("body").get_attribute("data-live-urls")) <= 48
     page.locator("#librarySearch").fill("picture-9876.svg")
     assert page.locator("#gallery button").count() == 1
+    page.locator("#gallery button").click()
     with page.expect_download() as download:
-        page.locator("#gallery button").click()
+        page.locator('[data-file-action="download"]').click()
+    page.keyboard.press("Escape")
     assert download.value.suggested_filename == "picture-9876.svg"
     page.locator('[data-act="chatBack"]').click()
     expect(page.locator("body")).to_have_attribute("data-live-urls", "0")
@@ -406,8 +408,8 @@ def verify(browser, width, height, dpr):
     else:
         message.click()
     page.locator('.message-ops').wait_for()
-    assert page.locator('.message-op-row button').count()==5
-    assert page.locator('.message-op-row button').evaluate_all("els=>els.every(e=>Math.abs(e.getBoundingClientRect().width-els[0].getBoundingClientRect().width)<1)")
+    assert page.locator('.file-op-grid button').count()==5
+    assert page.locator('.file-op-grid button').evaluate_all("els=>els.every(e=>Math.abs(e.getBoundingClientRect().width-els[0].getBoundingClientRect().width)<1)")
     page.locator('[data-message-action="favorite"]').click()
     plus.click();page.locator('[data-act="chatMenu"]').click()
     page.locator('[data-act="chatView:favorites"]').click()
@@ -503,8 +505,10 @@ def verify(browser, width, height, dpr):
     assert search.input_value()=='LOCAL'
     assert page.locator('.chat-library button .attachment-meta strong').inner_text()=='local.txt'
     assert search.bounding_box()['x']>=0 and search.bounding_box()['x']+search.bounding_box()['width']<=width
+    page.locator('.chat-library button').click()
     with page.expect_download() as download:
-        page.locator('.chat-library button').click()
+        page.locator('[data-file-action="download"]').click()
+    page.keyboard.press('Escape')
     assert download.value.suggested_filename=='local.txt'
     page.locator('[data-act="chatBack"]').click();page.keyboard.press('Escape')
     page.locator('#draft').fill('追加')

@@ -62,3 +62,18 @@ test('Markdown source stays intact and BVnote index protects inline/fenced math 
  assert.equal(protectMath(text).tokens.length,1);assert.equal(protectSvg(text).tokens.length,1);
  assert.equal(markdownTokens('const x = 1','javascript')[0][0].role,'keyword');
 });
+
+test('attachment replacement preserves message identity and indexed ownership, rejects collisions',()=>{
+ const store=createRoomStore(),a={id:'a',name:'a.md',file:new Blob(['a'])},b={id:'b',name:'b.png',file:new Blob(['b'])};
+ store.addAttachments('r',[a]);assert.equal(store.attachmentOwner('r','a'),null);
+ assert.equal(store.append('r',{id:'m',role:'user',text:'note',files:[a]}),true);store.clearDraft('r');
+ assert.equal(store.attachmentOwner('r','a'),'m');
+ assert.equal(store.append('r',{id:'other',role:'user',text:'',files:[b]}),true);
+ assert.equal(store.replaceAttachments('r','m',[a,b]),false);
+ assert.equal(store.replaceAttachments('r','m',[{...a,name:'renamed.md',favorite:true}]),true);
+ assert.equal(store.message('r','m').text,'note');assert.equal(store.file('r','a').name,'renamed.md');
+ assert.equal(store.replaceAttachments('r','other',[]),true);
+ assert.equal(store.message('r','other'),undefined);assert.equal(store.file('r','b'),undefined);
+ assert.equal(store.attachmentOwner('r','b'),undefined);
+ assert.equal(store.replaceAttachments('r','m',[]),true);assert.equal(store.message('r','m').text,'note');
+});
