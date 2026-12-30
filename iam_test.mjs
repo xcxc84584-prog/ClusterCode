@@ -214,3 +214,31 @@ test('registered identity lookup and cookie-free read do not depend on guest pol
  const denied=await request(rt,'/api/auth/visitor',{method:'POST',foreign:true});
  assert.equal(denied.status,403);assert.match(denied.headers.get('x-cc-trace-id'),/^[0-9a-f-]{36}$/i);
 });
+
+test('Workers policy refresh never lets a stalled invocation poison another request',async()=>{
+ const {runtimePolicyDefaults}=await import('./contracts/public/iam-policy.mjs');
+ let entered,release,calls=0;const started=new Promise(r=>entered=r),stalled=new Promise(r=>release=r);
+ const store=fixture(Date.now);
+ store.runtimeGet=async()=>{if(++calls===1){entered();await stalled;}return {revision:0,values:{...runtimePolicyDefaults}};};
+ const rt=createIamRuntime({store,origin,edge:true});
+ const first=request(rt,'/api/auth/session');
+ await started;
+ let timer;try{
+   const second=await Promise.race([request(rt,'/api/auth/session'),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('second request blocked by unrelated first')),500);})]);
+   assert.equal(second.status,200);assert.equal((await second.json()).identity,null);assert.equal(calls,2);
+   const next=await request(rt,'/api/auth/session');assert.equal(next.status,200);assert.equal(calls,2,'completed policy data can be reused');
+ }finally{clearTimeout(timer);release();await first;}
+});
+
+test('gateway logs safe stage and cross-request context cause without leaking error text',async()=>{
+ const {createGateway}=await import('./modules/net/gateway.mjs');const audit=[];
+ const gateway=createGateway({origin,prepare:async()=>{throw Error('Cannot perform I/O on behalf of a different request. private-cookie=must-not-log');},invoke(){assert.fail('must not dispatch');},audit:e=>audit.push(e)});
+ const response=await gateway(new Request(origin+'/api/auth/session'));
+ assert.equal(response.status,503);assert.equal(audit.at(-1).stage,'PREPARE');assert.equal(audit.at(-1).cause,'EDGE_REQUEST_CONTEXT');
+ assert.equal(response.headers.get('X-CC-Trace-ID'),audit.at(-1).traceId);
+ assert.doesNotMatch(JSON.stringify(audit),/private-cookie|must-not-log/);
+ const {safeErrorEvent}=await import('./backend/cloudflare-worker.mjs');
+ assert.equal(safeErrorEvent({outcome:'ok'}),null);
+ const safe=safeErrorEvent({...audit.at(-1),principalId:'secret-id',cookie:'secret-cookie',message:'secret-message',body:'secret-body'});
+ assert.deepEqual(safe,audit.at(-1));assert.doesNotMatch(JSON.stringify(safe),/secret/);
+});

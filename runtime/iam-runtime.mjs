@@ -23,7 +23,7 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
   const {fabric,api:registry}=createRuntimeCore({limits,audit,now}),invoke=registry.invokeInternal;
   let effective={...defaults,...policy},revision=-1,refresh=null,refreshAt=0;
   const network=createNetwork({fetcher,maxResponseBytes:()=>effective.networkResponseBytes});if(google)for(const route of googleRoutes)network.register(...route);
-  const providers=google?[createGoogleProvider({...google,redirectUri:origin+'/api/auth/google/callback',request:(args,ctx)=>invoke('net.request.execute',args,ctx),now,jwksCacheMs:()=>effective.jwksCacheMs})]:[];
+  const providers=google?[createGoogleProvider({...google,redirectUri:origin+'/api/auth/google/callback',request:(args,ctx)=>invoke('net.request.execute',args,ctx),now,shareInflight:!edge,jwksCacheMs:()=>effective.jwksCacheMs})]:[];
   const providerManifest=createProviderManifest({google,passwordConfigured:createEdgeVerifier(passwordHash).configured,neonConfigured:typeof store.policy==='function',edge,now,audit,freshMs:()=>effective.providerHealthMaxAgeMs});
   const observe=(capability,handler)=>handler&&(async(args,ctx={})=>providerManifest.observe(capability,()=>handler(args,ctx),ctx));
   const dbObserved=id=>id.startsWith('database.identity.')?identityHandler(store,id):observe('database.identity',identityHandler(store,id));
@@ -39,6 +39,9 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
   function cachedPolicy(args,ctx){
     if(sharedControl||ctx?.actor?.role==='admin')return readPolicy(args,ctx);
     if(iamCached&&now()<iamExpires)return iamCached;
+    // An edge invocation must not wait for an unfinished I/O operation
+    // owned by another request, which may have already been cancelled.
+    if(edge)return Promise.resolve(readPolicy(args,ctx)).then(value=>{iamCached=value;iamExpires=now()+5000;return value;});
     if(!iamRefresh)iamRefresh=Promise.resolve().then(()=>readPolicy(args,{...ctx,signal:undefined})).then(value=>{iamCached=value;iamExpires=now()+5000;return value;}).finally(()=>{iamRefresh=null;});
     return iamRefresh;
   }
@@ -59,7 +62,7 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
   // admission of new calls changes; running calls keep their existing limits.
   async function refreshPolicy(ctx={},force=false){
     if(!store.runtimeGet||!force&&now()<refreshAt)return;
-    if(!refresh)refresh=(async()=>{
+    async function read(){
       try{
         const next=await invoke('database.runtime.get',{},ctx);
         if(next.revision>revision){
@@ -68,9 +71,14 @@ export function createIamRuntime({store,origin,google,passwordHash,fetcher,edge=
           fabric.configure({...limits,iam:effective.iamConcurrency,net:effective.netConcurrency,database:effective.databaseConcurrency,services:effective.mcpConcurrency});
           store.setRuntimePolicy?.(effective);
         }
-      }catch{try{audit?.({event:'runtime.policy.refresh',outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}
-      finally{refreshAt=now()+5000;refresh=null;}
-    })();
+      }catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}
+      finally{refreshAt=now()+5000;}
+    }
+    // Cache only completed policy data at the edge; each invocation owns its
+    // Neon fetch and cancellation. In-flight promises belong to the local
+    // (non-Workers) profile only, where cross-request I/O is supported.
+    if(edge){await read();return;}
+    if(!refresh)refresh=read().finally(()=>{refresh=null;});
     await refresh;
   }
   const identity=createDiagnosisIdentity({call:invoke,resolveBrowser:iam.ensure,passwordHash,policy:()=>effective,now,auditSink:audit,observePassword:(work,ctx)=>providerManifest.observe('password.verify',work,ctx)});

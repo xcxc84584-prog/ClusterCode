@@ -15,8 +15,10 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
     const url=new URL(req.url),ctx={traceId,signal:req.signal},jar=cookies(req);
     if(url.origin!==base.origin)return response(403,{code:'INVALID_ORIGIN'},{'X-CC-Trace-ID':traceId});
     if(req.method==='POST'&&(req.headers.get('origin')!==origin||req.headers.get('sec-fetch-site')==='cross-site'))return response(403,{code:'INVALID_ORIGIN'},{'X-CC-Trace-ID':traceId});
+    let stage='PREPARE';
     try{
       await prepare(ctx);
+      stage='DISPATCH';
       const args={visitorToken:jar[names.visitor],userToken:jar[names.user]};
       if(url.pathname==='/api/auth/telemetry'&&req.method==='POST'){
         const rows=await readTelemetry(req);if(!rows)return response(400,{code:'INVALID_REQUEST'});
@@ -43,7 +45,9 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
       const status=code==='INVALID_IDENTITY'?401:code==='BACKPRESSURE'?429:code==='UNKNOWN_PROVIDER'?404:503;
       // Only fixed error codes and trace identifiers; never include cookies,
       // provider messages or request payloads.
-      try{audit({event:'iam.request.failed',outcome:'failed',traceId:ctx.traceId,code,status});}catch{}
+      const msg=typeof e?.message==='string'?e.message:'';
+      const cause=/I\/O on behalf of a different request|different request/i.test(msg)?'EDGE_REQUEST_CONTEXT':/promise.*never complete|promise.*will never resolve/i.test(msg)?'EDGE_ORPHAN_PROMISE':typeof e?.code==='string'&&/^[A-Z0-9_]{1,40}$/.test(e.code)?e.code:'UNCLASSIFIED';
+      try{audit({event:'iam.request.failed',outcome:'failed',traceId:ctx.traceId,code,status,stage,cause});}catch{}
       return response(status,{code},{'X-CC-Trace-ID':ctx.traceId});}
   };
 }

@@ -5,17 +5,18 @@ const invalid=()=>fail('INVALID_IDENTITY','Google identity verification failed.'
 const bytes=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
 const json=s=>JSON.parse(new TextDecoder().decode(bytes(s)));
 export const googleRoutes=[['google.token','https://oauth2.googleapis.com/token','POST'],['google.jwks','https://www.googleapis.com/oauth2/v3/certs','GET']];
-export function createGoogleProvider({clientId,clientSecret,redirectUri,request,now=Date.now,jwksCacheMs=defaults.jwksCacheMs}){
+export function createGoogleProvider({clientId,clientSecret,redirectUri,request,now=Date.now,jwksCacheMs=defaults.jwksCacheMs,shareInflight=true}){
   if(!clientId||!clientSecret||!redirectUri||typeof request!=='function')fail('SERVICE_UNAVAILABLE','Google OAuth is not configured.');
   let cached=null,refresh=null;
   async function key(kid,timeoutMs,ctx){
     if(!cached||cached.expires<=now()||!cached.keys.some(k=>k.kid===kid)){
-      if(!refresh)refresh=(async()=>{
-        const jwks=await request({id:'google.jwks',timeoutMs},{traceId:ctx?.traceId});
+      const load=async()=>{
+        const jwks=await request({id:'google.jwks',timeoutMs},{traceId:ctx?.traceId,signal:ctx?.signal});
         if(!Array.isArray(jwks.keys)||jwks.keys.length>32)invalid();
         cached={keys:jwks.keys,expires:now()+(typeof jwksCacheMs==='function'?jwksCacheMs():jwksCacheMs)};
-      })().finally(()=>{refresh=null;});
-      await refresh;
+      };
+      if(!shareInflight)await load();
+      else{if(!refresh)refresh=load().finally(()=>{refresh=null;});await refresh;}
     }
     const k=cached.keys.find(k=>k.kid===kid&&k.kty==='RSA'&&(!k.alg||k.alg==='RS256')&&(!k.use||k.use==='sig'));
     if(!k)invalid();return crypto.subtle.importKey('jwk',k,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);

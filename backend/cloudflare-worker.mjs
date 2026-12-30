@@ -3,13 +3,25 @@ import {createIdentityProfile} from '../runtime/identity-profile.mjs';
 import {serveAsset} from '../providers/cloudflare/entry.mjs';
 const runtimes=new WeakMap();
 let instanceId;
+// Durable IAM audit and in-memory provider counters are unchanged. Only
+// bounded, structured error fields reach the optional Workers Logs sink.
+export function safeErrorEvent(event){
+  if(!['failed','rejected','cancelled'].includes(event?.outcome))return null;
+  const out={outcome:event.outcome};
+  for(const key of ['event','api','owner','capability','providerId','code','stage','cause']){
+    const v=event[key];if(typeof v==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(v))out[key]=v;
+  }
+  if(/^[0-9a-f-]{36}$/i.test(event.traceId??''))out.traceId=event.traceId;
+  for(const key of ['durationMs','status'])if(Number.isFinite(event[key])&&event[key]>=0)out[key]=event[key];
+  return out;
+}
 function runtime(env){
   // Workers disallow random values during module evaluation; initialize within a handler.
   instanceId??=crypto.randomUUID();
   if(!runtimes.has(env)){
     const store=createIdentityProfile({url:env.DATABASE_URL_2});
     const google=env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET?{clientId:env.GOOGLE_CLIENT_ID,clientSecret:env.GOOGLE_CLIENT_SECRET}:null;
-    runtimes.set(env,createIamRuntime({store,edge:true,origin:env.CLUSTER_ORIGIN,google,passwordHash:env.CLUSTER_ADMIN_PASSWORD_HASH,audit:event=>console.info(JSON.stringify({ts:new Date().toISOString(),instanceId,...event}))}));
+    runtimes.set(env,createIamRuntime({store,edge:true,origin:env.CLUSTER_ORIGIN,google,passwordHash:env.CLUSTER_ADMIN_PASSWORD_HASH,audit:event=>{const record=safeErrorEvent(event);if(record)console.error(JSON.stringify({ts:new Date().toISOString(),instanceId,...record}));}}));
   }return runtimes.get(env);
 }
 export default {
