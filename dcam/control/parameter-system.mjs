@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {fail,paginate} from './api-registry.mjs';
-import {apiContract} from '../ui/api-contract.mjs';
-import {parameterCommands} from '../ui/parameter-commands.mjs';
+import {fail,paginate} from '../../contracts/primitives.mjs';
+import {apiContract} from '../../contracts/public/api-contract.mjs';
+import {parameterCommands} from '../../contracts/public/parameter-commands.mjs';
 
 const copy=structuredClone;
 const initialState=()=>({revision:0,jobs:[],history:[]});

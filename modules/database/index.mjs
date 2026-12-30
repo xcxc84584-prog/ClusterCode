@@ -1,10 +1,10 @@
-import {apiContract} from '../../ui/api-contract.mjs';
-import {databaseCommands} from '../../ui/database-commands.mjs';
-import {createAdapters} from './adapters.mjs';
-import {createNeonControlPlane} from './neon-control.mjs';
-import {createNeonAdapter} from './neon.mjs';
+import {apiContract} from '../../contracts/public/api-contract.mjs';
+import {databaseCommands} from '../../contracts/public/database-commands.mjs';
+import {createAdapters} from '../../dcam/data/adapters.mjs';
+import {createNeonControlPlane} from '../../providers/neon/neon-control.mjs';
+import {createNeonAdapter} from '../../providers/neon/neon.mjs';
 import {createCoordinator,parameterGroups} from './coordinator.mjs';
-import {fail} from '../api-registry.mjs';
+import {fail} from '../../contracts/primitives.mjs';
 const errors=['INVALID_REQUEST','PERMISSION_DENIED','SERVICE_UNAVAILABLE','REVISION_CONFLICT','CONFIRM_REQUIRED','DATABASE_BUSY','NODE_UNAVAILABLE','NO_ELIGIBLE_NODE','DATABASE_REQUEST_FAILED','CHECKSUM_MISMATCH','BACKPRESSURE','INVALID_TARGET','CAPABILITY_UNAVAILABLE','TOPOLOGY_FAULTED','BACKUP_NOT_READY','CONTROL_PLANE_UNCONFIGURED','PROVIDER_CONTROL_FAILED','REPLICA_UNVERIFIED'];
 const page={items:'array',total:'integer',nextCursor:'string|null',revision:'integer'};
 const examples={
@@ -19,7 +19,7 @@ const examples={
 };
 const nodeSchema={id:'string',cluster:'DB01|DB02|DB03',provider:'string',group:'string',endpoint:'string',role:'primary|replica',status:'pending|online|draining',observation:'runtime health, active, request and failure counts, latency, capacity and last check; nullable unknowns'};
 const nodeExample={id:'node01',cluster:'DB02',provider:'neon',group:'storage01',endpoint:'ep-example.neon.tech',role:'primary',status:'pending',observation:{health:'unknown',active:0,requests:0,failures:0,streak:0,latency:null,checked:null,until:0,usedBytes:null,capacityBytes:null}};
-const configSchema={maxActive:8,healthMaxAge:60000,breakerMs:30000,maxFailures:3,weights:[35,35,20,10]};
+const configSchema={maxActive:8,globalMaxActive:1024,healthMaxAge:60000,breakerMs:30000,maxFailures:3,weights:[35,35,20,10]};
 const policy={keep:'integer 1–100',maxAgeHours:'integer 1–87600',intervalMinutes:'0 (disabled) or 5–43200'};
 const storeStatus={revision:'integer',mode:'single-writer',durable:'boolean',reloadable:'boolean',faulted:'boolean'};
 const responses={

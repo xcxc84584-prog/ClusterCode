@@ -1,0 +1,47 @@
+import {randomUUID} from 'node:crypto';
+import {fail} from '../contracts/primitives.mjs';
+
+// One routing fabric per runtime; per-owner admission and failure counters.
+// Registry authorizes and supplies the exact registered handler, never callers.
+export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}){
+  const ports=new Map(),stats=new Map();
+  let auditErrors=0;
+  const emit=e=>{try{audit(e);}catch{auditErrors++;}};
+  function state(owner){if(!stats.has(owner))stats.set(owner,{active:0,accepted:0,completed:0,failed:0,rejected:0});return stats.get(owner);}
+  function mount(id){
+    const children=new Map(tree.children(id).map(child=>[child,mount(child)]));
+    const port=(packet,index,handler,args,context)=>{
+      if(packet.path[index]!==id)fail('FABRIC_ROUTE_INVALID','Unexpected bridge.');
+      if(index<packet.path.length-1){
+        const next=packet.path[index+1],child=children.get(next);
+        if(!child||!tree.direct(id,next))fail('FABRIC_ROUTE_INVALID','Only direct child bridges are permitted.');
+        return child(packet,index+1,handler,args,context);
+      }
+      const s=state(id),limit=limits[id]??Infinity;
+      if(context.signal?.aborted){s.rejected++;fail('CANCELLED','Request cancelled before execution.');}
+      if(s.active>=limit){s.rejected++;fail('BACKPRESSURE','Module port is saturated.');}
+      s.active++;s.accepted++;
+      const start=now();
+      const finish=(outcome,error)=>{s.active--;s[outcome==='ok'?'completed':'failed']++;emit({event:'fabric.result',ts:new Date(now()).toISOString(),api:packet.id,owner:id,traceId:packet.traceId,outcome,durationMs:Math.max(0,now()-start),...(error?{code:error.code??'ERROR'}:{})});};
+      emit({event:'fabric.request',ts:new Date(start).toISOString(),api:packet.id,owner:id,traceId:packet.traceId});
+      try{
+        const result=handler(args,{...context,traceId:packet.traceId});
+        if(result&&typeof result.then==='function')return Promise.resolve(result).then(value=>{finish('ok');return value;},error=>{finish('failed',error);throw error;});
+        finish('ok');return result;
+      }catch(error){finish('failed',error);throw error;}
+    };
+    ports.set(id,port);return port;
+  }
+  for(const [id,value] of Object.entries(limits))if(!tree.path(id)||!Number.isSafeInteger(value)||value<1)fail('INVALID_CONFIG','Port limit must be a positive integer.');
+  const root=mount(tree.root);
+  return Object.freeze({
+    dispatch(id,handler,args,context={}){
+      if(typeof handler!=='function')fail('SERVICE_UNAVAILABLE','No registered handler.');
+      const route=resolver.resolve(id),packet={...route,traceId:context.traceId??randomUUID()};
+      return root(packet,0,handler,args,context);
+    },
+    describe:()=>({topology:tree.describe(),ports:ports.size}),
+    resolve:id=>resolver.resolve(id),
+    stats:()=>({ports:[...stats].map(([owner,s])=>({owner,...s})),auditErrors})
+  });
+}

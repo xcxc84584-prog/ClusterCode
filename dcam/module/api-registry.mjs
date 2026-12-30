@@ -1,6 +1,5 @@
-import {createHash} from 'node:crypto';
-
-export const fail = (code, message) => { throw Object.assign(new Error(message), {code}); };
+import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
+export {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
 const identityTypes = ['sapi','mapi'];
 const idPattern = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/;
 const plain = value => value && typeof value === 'object' && !Array.isArray(value) &&
@@ -8,11 +7,6 @@ const plain = value => value && typeof value === 'object' && !Array.isArray(valu
 const clone = value => JSON.parse(JSON.stringify(value));
 const revisionOf = value => Number.isSafeInteger(value) && value >= 0;
 const unique = values => [...new Set(values)];
-export function exactIds(value) {
-  const ids = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
-  if (!ids.length || ids.length > 100 || !ids.every(id=>typeof id==='string' && idPattern.test(id))) fail('INVALID_TARGET','Use 1–100 exact API IDs.');
-  return unique(ids);
-}
 function filters(value, glob=false) {
   if (value===undefined) return [];
   const values=Array.isArray(value)?value:typeof value==='string'?value.split(','):[];
@@ -31,18 +25,6 @@ function match(pattern, value) {
   while(pattern[p]==='*')p++;
   return p===pattern.length;
 }
-export function paginate(rows, {limit=20,cursor}={}, stamp='') {
-  if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail('INVALID_LIMIT','Limit must be 1–100.');
-  const signature=createHash('sha256').update(JSON.stringify([stamp,rows.map(r=>r.id)])).digest('hex').slice(0,16);
-  let offset=0;
-  if(cursor!==undefined){
-    if(typeof cursor!=='string'||!/^\d{1,9}:[a-f0-9]{16}$/.test(cursor))fail('INVALID_CURSOR','Invalid cursor.');
-    const [position,version]=cursor.split(':');
-    offset=Number(position);
-    if(version!==signature||offset>rows.length)fail('STALE_CURSOR','Refresh the list.');
-  }
-  return {items:rows.slice(offset,offset+limit),total:rows.length,nextCursor:offset+limit<rows.length? (offset+limit)+':'+signature:null};
-}
 export function validateContract(input) {
   if (!plain(input)) fail('INVALID_CONTRACT','Contract must be data.');
   // Reject non-JSON values instead of accidentally exposing function handles.
@@ -60,7 +42,7 @@ export function validateContract(input) {
     fail('INVALID_CONTRACT','Missing or invalid API contract fields.');
   return c;
 }
-export function createApiRegistry({initial={revision:0,identities:{}},persist=()=>{}}={}) {
+export function createApiRegistry({initial={revision:0,identities:{}},persist=()=>{},dispatch=(_id,handler,args,ctx)=>handler(args,ctx)}={}) {
   if(!plain(initial)||!revisionOf(initial.revision)||!plain(initial.identities)||!Object.entries(initial.identities).every(([k,v])=>idPattern.test(k)&&identityTypes.includes(v)))fail('INVALID_STATE','Invalid identity state.');
   let state=clone(initial),generation=0;
   const records=new Map();
@@ -146,12 +128,12 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
     if(!checkExtension(principal,id))fail('PERMISSION_DENIED','API is not granted.');
     const r=get(id);
     if(!r.handler)fail('SERVICE_UNAVAILABLE','API is declared, not bound in this runtime.');
-    return r.handler(args,{...context,principal});
+    return dispatch(id,r.handler,args,{...context,principal});
   }
   function listGranted(principal,query={}){
     const selected=select({...query,type:'mapi'}).filter(r=>r.contract.permissions.every(p=>principal.grants.includes(p)));
     return paginate(selected.map(entry),query,state.revision+':'+generation+':granted');
   }
-  return {invokeInternal(id,args,context={}){const r=get(id);if(!r.handler)fail('SERVICE_UNAVAILABLE','API is not bound.');return r.handler(args,{...context,principal:undefined});},register,bind,list,listGranted,revision:()=>state.revision,generation:()=>generation,
+  return {invokeInternal(id,args,context={}){const r=get(id);if(!r.handler)fail('SERVICE_UNAVAILABLE','API is not bound.');return dispatch(id,r.handler,args,{...context,principal:undefined});},register,bind,list,listGranted,revision:()=>state.revision,generation:()=>generation,
     identity:id=>entry(get(id)),setIdentity:change,resetAll,checkExtension,invokeExtension};
 }

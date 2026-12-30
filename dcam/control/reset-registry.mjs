@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {fail,paginate,exactIds} from './api-registry.mjs';
+import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
 
 export function createResetRegistry({revision=()=>0,audit=()=>{}}={}) {
   const items=new Map(),plans=new Map(),jobs=new Map();

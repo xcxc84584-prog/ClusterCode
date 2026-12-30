@@ -4,11 +4,11 @@ Baseline main 999e90a (PR #10). Local coordinator and managed JSON storage, real
 
 ## Architecture and constraints
 
-- Trusted root composes System API/Reset Registry and database/index.mjs. Database index composes coordinator and adapter registry. Coordinator calls injected adapter APIs and routing child, never imports Neon or modifies another module's private state. Neon is an adapter leaf; cross-layer management uses System registration. Existing shared exported registry helpers are reused. Complete repository-wide physical balanced-binary dependency tree remains a Stage 6 gate.
+- Trusted root composes System API/Reset Registry and modules/database/index.mjs. Database index composes coordinator and adapter registry. Coordinator calls injected adapter APIs and routing child, never imports Neon or modifies another module's private state. Neon is an adapter leaf; cross-layer management uses System registration. Existing shared exported registry helpers are reused. Complete repository-wide physical balanced-binary dependency tree remains a Stage 6 gate.
 - Topology (128 nodes, 256 logical shards per DB01/DB02, 128 backup entries) persists by revision CAS and atomic rename under existing local state directory lock. Single-writer store API: synchronous load and compareAndSwap(next, expectedRevision), with an exclusive writer lock owned by the host. CAS uncertainty blocks reads/writes and mutations until an authoritative topology reload or runtime restart. A shared durable topology adapter alone is insufficient for safe distributed migration; distributed lease contracts are declared, not bound.
 - DB01: rebuildable records, TTL 1s–24h, explicit bounded cleanup. Existing keys use assigned shard; failure is not silently redirected. DB02: permanent records pinned to a primary; unassigned shards allocated based on eligible-node load, shard-count tie-breaking. DB03: independent logical backup storage only.
 - Driver: pinned official Neon HTTP queries/noninteractive transactions; fixed parameterized statements, 15s fetch timeout. A failure can mean unknown commit status; no automatic write retry. Managed records and same-shard batches only, no raw SQL gateway. Put/delete are value-idempotent (TTL recalculated for DB01), no exactly-once ledger.
-- Health: validate then admit; bounded background probes (four stale nodes per 5s tick). Unknown health or expired health is not eligible. Score based on observed capacity if known, active count, EWMA latency, failure fraction. Missing measurements excluded. Global 128 and configurable per-node 1–64 concurrent requests; fail-fast, no backlog. Circuit breaker. No claim of real Neon throughput.
+- Health: validate then admit; adaptive bounded background probes (up to 32 stale nodes per 5s tick). Unknown health or expired health is not eligible. Score based on observed capacity if known, active count, EWMA latency, failure fraction. Missing measurements excluded. Configurable global budget (default 1024) and per-node 1–64 concurrent requests; fail-fast, no backlog. Circuit breaker. No claim of real Neon throughput.
 - Providers may expose different capability sets: health, managed-storage, transaction, TTL, snapshot, logical-backup, read-replica, topology-discovery, provider-metrics and incremental-backup. Required cluster capabilities are checked at registration; missing optional features return CAPABILITY_UNAVAILABLE. Neon read-only control-plane client (NEON_API_KEY, project/branch/compute IDs) discovers actual endpoints and compares primary/replica project, branch, compute, host, role and database name. Without verification, replicas fail closed. No automatic promotion. Provider quota, billing transfer, replication lag and backup progress remain unavailable unless supplied by a real adapter.
 - DB events use existing structured audit sink; no SQL, record keys, values or secrets in DB event logs. Process-local metrics bounded to 2,000 request samples; no durable time-series store.
 - DB02 maintenance quiesces gateway operations locally. Source retained; target with different data rejected. If topology commit fails, unreferenced copy is left for checksum-verified retry. Restore staged by default. Activation requires drained prior primary, explicit -AcceptDataLoss and confirmation. No seamless live migration or automatic replication. External writes to the managed schema unsupported.
@@ -21,7 +21,7 @@ Node 22+, npm ci. Use dedicated Neon databases/branches for separate data/backup
     npm ci
     node backend/admin.mjs --web 8766
 
-Open local terminal URL, enter /admin "". Development-only session; no public passwordless service.
+Open the administrator Diagnosis URL and enter /admin "". Configure CLUSTER_ADMIN_HOST and CLUSTER_ADMIN_ORIGIN for remote access on a restricted management network or protected ingress (SYSTEM_API.md). No public passwordless service.
 
 Example placeholders, refresh revision after each topology mutation:
 
@@ -49,7 +49,7 @@ Trusted host dispatch via system.invokeInternal(id,args). Existing invokeExtensi
 - database.transaction: {operations:[{namespace:"app",key:"x",type:"put",value:1},...]} → same-shard atomic batch or CROSS_SHARD_TRANSACTION. DB01 put requires ttlMs.
 - database.storage.read/write/delete: {key:"x",cluster:"DB02",...} (write adds value); namespace derived from authenticated extension. Caller-supplied namespace/type/operations rejected.
 - database.provider.register/unregister: trusted host only, cannot remove provider with nodes.
-- Management areas and registered contracts: ui/database-commands.mjs and system api describe. database aliases diagnosis database.
+- Management areas and registered contracts: contracts/public/database-commands.mjs and system api describe. database aliases diagnosis database.
 
 ## Migration and backup
 

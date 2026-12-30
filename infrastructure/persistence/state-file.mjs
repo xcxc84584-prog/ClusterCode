@@ -1,7 +1,7 @@
 import {mkdirSync,rmSync,readFileSync,writeFileSync,renameSync,appendFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {fail} from './api-registry.mjs';
+import {fail} from '../../contracts/primitives.mjs';
 
 // Single local administrator process owns the state directory. Production
 // deployments will supply a shared durable compare-and-swap adapter.

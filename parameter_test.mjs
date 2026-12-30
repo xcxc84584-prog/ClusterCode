@@ -3,13 +3,13 @@ import {test} from 'node:test';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createSystem} from './backend/system.mjs';
-import {installParameters} from './backend/parameter-system.mjs';
-import {installDatabase} from './backend/database/index.mjs';
-import {openStateDirectory} from './backend/state-file.mjs';
+import {createSystem} from './runtime/system.mjs';
+import {installParameters} from './dcam/control/parameter-system.mjs';
+import {installDatabase} from './modules/database/index.mjs';
+import {openStateDirectory} from './infrastructure/persistence/state-file.mjs';
 import {createDiagnosis} from './ui/diagnosis-core.mjs';
-import {createCoordinator,emptyTopology} from './backend/database/coordinator.mjs';
-import {shardOf} from './backend/database/routing.mjs';
+import {createCoordinator,emptyTopology} from './modules/database/coordinator.mjs';
+import {shardOf} from './dcam/address/routing.mjs';
 const token=Symbol(),code=c=>e=>e.code===c;
 function setup(state={},now=Date.now){
  const system=createSystem({...state,authorize:t=>t===token?{id:'admin',role:'admin'}:null});
@@ -20,8 +20,8 @@ function setup(state={},now=Date.now){
 }
 test('parameter CLI uses owner revisions, supports wildcard inspection and protected writes',async()=>{
  const f=setup();try{
- const all=await f.cli.execute('parameter list -Module database');assert.equal(all.total,8);
- assert.equal((await f.cli.execute('parameter describe -Id database.routing.*')).total,5);
+ const all=await f.cli.execute('parameter list -Module database');assert.equal(all.total,9);
+ assert.equal((await f.cli.execute('parameter describe -Id database.routing.*')).total,6);
  const set=await f.cli.execute('parameter set -Id database.routing.maxActive -Value 32 -Revision 0 -Confirm');assert.equal(set.values['database.routing.maxActive'],32);
  assert.equal((await f.call('database.routing.status')).config.maxActive,32);
  await assert.rejects(f.cli.execute('parameter set -Id database.routing.maxActive -Value 99 -Revision 1 -Confirm'),code('INVALID_VALUE'));
@@ -35,7 +35,7 @@ test('parameter CLI uses owner revisions, supports wildcard inspection and prote
  assert.equal((await f.call('parameter.validate',{value:map})).valid,true);
  const version=(await f.call('database.routing.status')).revision;
  const imported=await f.call('parameter.import',{value:map,revision:version,confirm:true});assert.equal(imported.values['database.routing.maxActive'],12);assert.equal(imported.values['database.routing.maxFailures'],5);
- assert.equal((await f.call('parameter.export',{id:['database.routing.*']})).total,5);
+ assert.equal((await f.call('parameter.export',{id:['database.routing.*']})).total,6);
  const internalPlan=await f.call('system.reset.global',{dryrun:true});assert.equal(internalPlan.scope,'global');
  }finally{f.cli.dispose();await f.parameters.close();await f.database.close();}
 });

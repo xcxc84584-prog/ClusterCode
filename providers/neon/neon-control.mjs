@@ -1,6 +1,6 @@
 // Read-only Neon control-plane API. No resources are created, deleted or
 // configured. The secret and fetch transport are supplied only by the backend.
-import {fail} from '../api-registry.mjs';
+import {fail} from '../../contracts/primitives.mjs';
 const validId=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9-]{0,127}$/.test(v);
 const endpoint=v=>typeof v==='string'&&v.length<=253&&/^[a-z0-9.-]+\.neon\.tech$/.test(v);
 export function createNeonControlPlane({resolveKey=()=>process.env.NEON_API_KEY,fetcher=globalThis.fetch}={}){

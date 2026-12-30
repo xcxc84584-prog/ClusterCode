@@ -114,7 +114,7 @@ def verify_admin(browser):
             sock.bind(("127.0.0.1", 0))
             port=sock.getsockname()[1]
         origin=f"http://127.0.0.1:{port}"
-        env=dict(os.environ, CLUSTER_ADMIN_STATE_DIR=state)
+        env=dict(os.environ, CLUSTER_ADMIN_STATE_DIR=state, CLUSTER_ADMIN_ORIGIN=origin, CLUSTER_ADMIN_HOST="0.0.0.0")
         env.pop("CLUSTER_ADMIN_PASSWORD",None)
         process=subprocess.Popen(["node","backend/admin.mjs","--web",str(port)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         try:
@@ -145,6 +145,8 @@ def verify_admin(browser):
             expect(editor).not_to_contain_text("do-not-retain")
             batch(page,['/admin ""',"system api list -Id system.api.available"])
             expect(output).to_contain_text('"status": "authenticated"')
+            expect(output).to_contain_text('"role": "admin"')
+            expect(output).to_contain_text('"mode": "administrator"')
             expect(output).to_contain_text('"status": "active"')
             editor.press("ArrowUp")
             expect(editor).to_have_text("system api list -Id system.api.available")

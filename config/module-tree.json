@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "root": "runtime",
+  "nodes": {
+    "runtime": ["control", "execution"],
+    "control": ["system", "parameter"],
+    "execution": ["database", "extension"],
+    "system": [],
+    "parameter": [],
+    "database": ["address", "storage"],
+    "extension": [],
+    "address": [],
+    "storage": []
+  },
+  "apiOwners": {
+    "system": "system",
+    "fabric": "system",
+    "parameter": "parameter",
+    "database": "database"
+  },
+  "trustedRegistrationOwner": "extension"
+}

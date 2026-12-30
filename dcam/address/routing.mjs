@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
 export const shardOf=(namespace,key)=>createHash('sha256').update(JSON.stringify([namespace,key])).digest()[0];
-export const defaults=Object.freeze({maxActive:8,healthMaxAge:60000,breakerMs:30000,maxFailures:3,weights:[35,35,20,10]});
+export const defaults=Object.freeze({maxActive:8,globalMaxActive:1024,healthMaxAge:60000,breakerMs:30000,maxFailures:3,weights:[35,35,20,10]});
 export function createRouting({now=Date.now,config=defaults}={}){
-  let settings=structuredClone(config);
+  let settings=structuredClone({...defaults,...config});
   const states=new Map(),samples=new Array(2000);let sampleCount=0,sampleCursor=0;
   const state=id=>{if(!states.has(id))states.set(id,{active:0,requests:0,failures:0,streak:0,latency:null,health:'unknown',checked:null,until:0,usedBytes:null,capacityBytes:null,replicationLagMs:null,transferInBytes:null,transferOutBytes:null,connectionCount:null});return states.get(id);};
   function eligible(node,{write=false}={}){const s=state(node.id);return (!write||s.capacityBytes===null||s.usedBytes===null||s.usedBytes<s.capacityBytes)&& node.status==='online'&&s.active<settings.maxActive&&s.until<=now()&&s.health==='healthy'&&s.checked!==null&&now()-s.checked<=settings.healthMaxAge;}
@@ -21,5 +21,5 @@ export function createRouting({now=Date.now,config=defaults}={}){
       samples[sampleCursor]={time:now(),node:node.id,cluster:node.cluster,latency,ok};sampleCursor=(sampleCursor+1)%samples.length;sampleCount=Math.min(samples.length,sampleCount+1);
     }
   }
-  return {state:id=>({...state(id)}),eligible,choose,health,run,config:()=>structuredClone(settings),configure(next){settings=structuredClone(next);},samples:()=>Array.from({length:sampleCount},(_,i)=>samples[(sampleCursor-sampleCount+i+samples.length)%samples.length]),resetMetrics(){samples.fill(undefined);sampleCursor=sampleCount=0;for(const s of states.values()){s.requests=0;s.failures=0;s.latency=null;}},resetHealth(){for(const s of states.values()){s.health='unknown';s.checked=null;s.streak=0;s.until=0;}},forget:id=>states.delete(id)};
+  return {state:id=>({...state(id)}),eligible,choose,health,run,config:()=>structuredClone(settings),configure(next){settings=structuredClone({...defaults,...next});},samples:()=>Array.from({length:sampleCount},(_,i)=>samples[(sampleCursor-sampleCount+i+samples.length)%samples.length]),resetMetrics(){samples.fill(undefined);sampleCursor=sampleCount=0;for(const s of states.values()){s.requests=0;s.failures=0;s.latency=null;}},resetHealth(){for(const s of states.values()){s.health='unknown';s.checked=null;s.streak=0;s.until=0;}},forget:id=>states.delete(id)};
 }

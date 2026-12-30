@@ -1,6 +1,6 @@
 # Cluster Code System API V1 — 第二階段
 
-基於 PR #9 / `f2bdaa4`。本階段新增獨立、無第三方依賴的 Node.js 管理核心，保留 GitHub Pages 的純靜態 UI 與既有 Diagnosis。DB01、DB02、DB03、Neon、資料庫負載均衡與正式登入系統尚未接入。
+基於 PR #9 / `f2bdaa4`。第二階段新增 Node.js 管理核心；第三階段已接入 DB01、DB02、DB03 與 Neon。GitHub Pages 保持靜態，管理服務獨立運行。
 
 ## 操作
 
@@ -14,7 +14,13 @@ node backend/admin.mjs --web 8766
 system api list -Limit 10
 /logout
 ```
-也接受無參數的 `/admin`，以及 `/admin ''`。目前不實作密碼驗證，非空密碼會拒絕且不回顯／保存到命令歷史；不再使用瀏覽器 HTTP Basic 登入彈窗或 CLUSTER_ADMIN_PASSWORD（若舊環境仍設定此變數，啟動會拒絕，需先移除）。登入成功後由後端建立 1 小時有效的本機開發工作階段，透過 HttpOnly、SameSite=Strict Cookie 連接；重新登入撤銷原工作階段，登出或服務重啟後失效。未登入或到期直接呼叫管理 API 返回 ADMIN_LOGIN_REQUIRED。這不是正式身份驗證：任何可控制此電腦本機開發服務的使用者均可執行空密碼登入。僅綁定 loopback，驗證 Host、來源及 JSON 請求大小，不可透過反向代理、Tunnel 或其他方式公開到 Internet。
+也接受無參數的 `/admin`，以及 `/admin ''`。目前不實作密碼驗證，非空密碼會拒絕且不回顯／保存到命令歷史；不再使用瀏覽器 HTTP Basic 登入彈窗或 CLUSTER_ADMIN_PASSWORD（若舊環境仍設定此變數，啟動會拒絕，需先移除）。登入成功後由後端建立 1 小時有效的完整管理員工作階段（role: admin），透過 HttpOnly、SameSite=Strict Cookie 連接；重新登入撤銷原工作階段，登出或服務重啟後失效。未登入或到期直接呼叫管理 API 返回 ADMIN_LOGIN_REQUIRED。密碼驗證未實作，任何能接觸此管理服務的人都能登入。預設綁定 loopback；遠端部署時需由私有網路或已限制存取的 HTTPS 入口保護，不可直接公開無驗證的管理服務。
+
+遠端管理服務（在受限的管理網路或 HTTPS 反向代理後執行）：
+```sh
+CLUSTER_ADMIN_HOST=0.0.0.0 CLUSTER_ADMIN_ORIGIN=https://admin.example.com node backend/admin.mjs --web 8766
+```
+反向代理保留外部 Host，僅允許受信任的管理員網路進入。瀏覽器開啟 `https://admin.example.com/admin` 或 `/ClusterCode/diagnosis/`，執行同一個 `/admin ""` 命令，不需要本機身份。HTTPS origin 使用 Secure Cookie；私有 HTTP 網路也可配置實際 HTTP origin。此接口是完整系統管理權限，不會另建一套本地管理角色。使用持久卷保存 CLUSTER_ADMIN_STATE_DIR，並在該宿主注入 Neon 環境變數、初始化拓撲（參見 DATABASE.md）。
 
 也可以使用同一套命令的本機終端：
 ```sh
@@ -23,17 +29,17 @@ node backend/admin.mjs system api list -Module system -Limit 10
 ```
 預設以 OS 使用者控制本機程序的管理權限。配置與管理操作紀錄保留在 `.cluster-code-admin/`（Git 忽略），可以以 CLUSTER_ADMIN_STATE_DIR 指定。一次只允許一個程序持有目錄鎖。異常終止後如果確定沒有管理程序仍持有目錄，才可手動移除該目錄下的 .lock。API 身份使用版本比較及原子檔案替換；這不是多實例資料庫、一致性服務或防竄改審計儲存。
 
-本機 transport 契約（僅同源 JSON POST）：
+管理 transport 契約（僅同源 JSON POST）：
 
 | 路徑 | 請求 | 回應 |
 | --- | --- | --- |
-| /admin/login | `{"password":""}` | `{"status":"authenticated","mode":"local-development","expiresInSeconds":3600}` + 工作階段 Cookie |
+| /admin/login | `{"password":""}` | `{"status":"authenticated","mode":"administrator","role":"admin","expiresInSeconds":3600}` + 工作階段 Cookie |
 | /admin/logout | `{}` | `{"status":"signed-out"}` + 清除 Cookie |
 | /admin/execute | `{"path":"diagnosis system api list","args":{"limit":10}}` | 已登入的管理命令回應；未登入 HTTP 401 |
 
-這些是本機管理 transport 的保留端點，不是可切換為 mAPI 的擴充模組接口。
+這些是管理 transport 的保留端點，不是可切換為 mAPI 的擴充模組接口。
 
-正式靜態 Diagnosis 保留 `connect-src 'none'`，登入與遠端管理命令回 SOURCE_UNAVAILABLE。只有本機開發管理服務提供專用 transport 與 `connect-src 'self'`，其伺服器程式、工作階段及狀態檔不進入 Pages 建置。
+正式靜態 Diagnosis 保留 `connect-src 'none'`，登入與遠端管理命令回 SOURCE_UNAVAILABLE。由獨立管理服務提供專用 transport 與 `connect-src 'self'`，其伺服器程式、工作階段及狀態檔不進入 Pages 建置。
 
 ## API 命令
 
@@ -75,7 +81,7 @@ system reset history
 
 ## 模組契約與狀態
 
-`ui/api-contract.mjs` 提供純資料契約 helper，公開接口的 API 描述與對應擁有者原始碼並置。backend/ui-catalog.mjs 匯入這些宣告，不複製第二份完整 API 定義。
+`contracts/public/api-contract.mjs` 提供純資料契約 helper，公開接口的 API 描述集中於 contracts/public。runtime/ui-catalog.mjs 匯入這些宣告，不複製第二份完整 API 定義。
 
 - `active`：本管理 runtime 已綁定可信 handler。
 - `declared`：存在契約，但目前 runtime 沒有執行 handler，例如獨立靜態瀏覽器實例。不得當作成功或可遠端調用。
@@ -83,7 +89,7 @@ system reset history
 - Theme、Layout、Locale、Bindings、Logger、Diagnosis 擴寫已有接口，子模組保留私有演算法。Layout、星空及 Diagnosis 提供資源清理能力；不宣稱整個主 App 可熱卸載重新掛載。
 - `registerApi`、`bindApi`、`registerReset`、`bindReset` 由可信宿主使用；返回實例專屬解除租約，防止舊租約解除新資源。一般外部擴充不能從遠端命令註冊函式。Registry 不作為所有 UI 請求的中央轉發器。
 - API 依賴實作檢查宣告缺失／循環；原 UI 內部共用函式 import 保留。正式所有模組的物理平衡二叉依賴樹與外部模組隔離 runtime 尚未建立，不把靜態 JavaScript import 當成遠端授權。
-- 本機管理入口不是正式管理員登入；正式部署應接入可信服務端身份、持久化版本儲存、審計與跨節點更新後才允許公開。
+- 管理員角色已統一，密碼驗證未實作；公開部署前須接入正式身份驗證。
 
 ## 測試
 

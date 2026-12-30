@@ -1,9 +1,9 @@
 // Trusted, single-writer deployment entry point. No browser or public credentials.
 import {randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-import {createSystem} from '../backend/system.mjs';
-import {installDatabase} from '../backend/database/index.mjs';
-import {openStateDirectory} from '../backend/state-file.mjs';
+import {createSystem} from '../runtime/system.mjs';
+import {installDatabase} from '../modules/database/index.mjs';
+import {openStateDirectory} from '../infrastructure/persistence/state-file.mjs';
 
 export function neonNodes(env=process.env){
   const configs=['DATABASE_URL','DATABASE_URL_2','DATABASE_URL_3'].map((credential,i)=>{

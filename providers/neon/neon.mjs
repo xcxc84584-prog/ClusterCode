@@ -1,5 +1,5 @@
 // Leaf adapter: fixed, parameterized PostgreSQL statements; no client-supplied SQL.
-import {fail} from '../api-registry.mjs';
+import {fail} from '../../contracts/primitives.mjs';
 const schema=[
   'CREATE SCHEMA IF NOT EXISTS cluster_code',
   'CREATE TABLE IF NOT EXISTS cluster_code.identity (singleton boolean PRIMARY KEY CHECK(singleton), storage_group text NOT NULL)',

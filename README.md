@@ -31,12 +31,16 @@
 
 統一 Web CLI：`/ClusterCode/diagnosis/`（本地 `/diagnosis` 可轉址）。一般設定不提供入口，待管理員身份驗證與授權系統接入；目前獨立頁仍可直接開啟。支援多行命令、逐級 Help、可擴充數據註冊表及 1–9 個可配置圖表；初次開啟只顯示命令終端。尚未接入後端，不產生虛構資料。命令與資料來源契約見 [DIAGNOSIS.md](DIAGNOSIS.md)。
 
-## System API / 本機管理後端
+## System API / 管理後端
 
-第二階段的 API Registry、sAPI/mAPI 動態身份、批量契約查詢與三級重製已接入 Diagnosis 命令。Node.js 22+ 可執行 `node backend/admin.mjs --web 8766` 啟動僅限本機開發的管理 WEB CLI（命令窗口輸入 `/admin ""` 登入，密碼驗證尚未實作），也可執行 `node backend/admin.mjs` 使用本地終端。參見 [SYSTEM_API.md](SYSTEM_API.md)。正式 Pages 維持靜態模式，資料庫及正式雲端管理員系統尚未接入。
+第二階段的 API Registry、sAPI/mAPI 動態身份、批量契約查詢與三級重製已接入 Diagnosis 命令。Node.js 22+ 可執行 `node backend/admin.mjs --web 8766` 啟動管理 WEB CLI（預設本機，支援配置遠端 origin）（命令窗口輸入 `/admin ""` 登入，密碼驗證尚未實作），也可執行 `node backend/admin.mjs` 使用本地終端。參見 [SYSTEM_API.md](SYSTEM_API.md)。設定 CLUSTER_ADMIN_HOST 與 CLUSTER_ADMIN_ORIGIN 可由受限遠端入口使用完整管理員權限。Pages 仍為靜態；密碼尚未實作，請勿裸露管理服務。
 
 第三階段 Database System V1：Neon Adapter、DB01/02/03、分片路由、負載均衡、受控遷移與備份、API / Reset / Diagnosis 接入。使用 Node 22+ 與 npm ci；部署步驟、資料安全限制及未完成驗收項目見 [DATABASE.md](DATABASE.md)。
 
 ## Stage 5 Parameter System
 
 See [PARAMETER_SYSTEM.md](PARAMETER_SYSTEM.md) for registered parameters, CLI, scheduling and scope limits.
+
+## 3L-DCAM Fabric
+
+See [DCAM_ARCHITECTURE.md](DCAM_ARCHITECTURE.md) for the runnable migration, CLI and outstanding gates.

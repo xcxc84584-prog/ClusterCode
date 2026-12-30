@@ -1,4 +1,4 @@
-import {fail} from '../api-registry.mjs';
+import {fail} from '../../contracts/primitives.mjs';
 
 // Providers advertise only implemented capabilities. An unavailable capability
 // cannot be called through a fallback or accidentally admitted into a cluster.

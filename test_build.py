@@ -9,6 +9,7 @@ class PagesTest(unittest.TestCase):
         expected = {"index.html", "diagnosis/index.html", ".nojekyll"}
         expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "ui").iterdir()
                         if p.is_file() and p.suffix in {".mjs", ".css"})
+        expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "contracts/public").glob("*.mjs") if p.is_file())
         actual = {p.relative_to(OUT).as_posix() for p in OUT.rglob("*") if p.is_file()}
         self.assertEqual(actual, expected)
         for path in expected - {".nojekyll"}:

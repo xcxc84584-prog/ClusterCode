@@ -20,8 +20,8 @@ test('self-contained UI with no network transport',()=>{
     const source=readFileSync(new URL(file,ui),'utf8');
     assert.doesNotMatch(source,/\b(fetch|WebSocket|XMLHttpRequest|EventSource)\s*\(/);
     for(const [,path] of source.matchAll(/from\s+['"]([^'"]+)['"]/g)){
-      assert.match(path,/^\.\/[-\w]+\.mjs$/);
-      assert.ok(readdirSync(ui).includes(path.slice(2)));
+      assert.match(path,/^(?:\.\/|\.\.\/contracts\/public\/)[-\w]+\.mjs$/);
+      assert.ok(readFileSync(new URL(path,ui),'utf8'));
     }
   }
   assert.equal(locales.length,6);

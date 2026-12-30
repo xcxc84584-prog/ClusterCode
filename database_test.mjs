@@ -3,12 +3,12 @@ import {test} from 'node:test';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createSystem} from './backend/system.mjs';
-import {installDatabase} from './backend/database/index.mjs';
-import {createNeonControlPlane} from './backend/database/neon-control.mjs';
-import {createNeonAdapter} from './backend/database/neon.mjs';
-import {shardOf} from './backend/database/routing.mjs';
-import {openStateDirectory} from './backend/state-file.mjs';
+import {createSystem} from './runtime/system.mjs';
+import {installDatabase} from './modules/database/index.mjs';
+import {createNeonControlPlane} from './providers/neon/neon-control.mjs';
+import {createNeonAdapter} from './providers/neon/neon.mjs';
+import {shardOf} from './dcam/address/routing.mjs';
+import {openStateDirectory} from './infrastructure/persistence/state-file.mjs';
 import {createDiagnosis} from './ui/diagnosis-core.mjs';
 
 // Deterministic storage adapter exists ONLY in tests; production never imports it.

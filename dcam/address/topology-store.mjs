@@ -1,4 +1,4 @@
-import {fail} from '../api-registry.mjs';
+import {fail} from '../../contracts/primitives.mjs';
 
 // The storage backend owns the single-writer lock for its entire lifetime.
 // CAS alone is NOT a distributed execution/fencing authority.

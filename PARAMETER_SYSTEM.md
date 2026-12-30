@@ -4,7 +4,7 @@ The existing Diagnosis terminal exposes `parameter` (alias `diagnosis parameter`
 
 ## First registered owner groups
 
-- database.routing: maxActive, healthMaxAge, breakerMs, maxFailures, weights.
+- database.routing: maxActive, globalMaxActive, healthMaxAge, breakerMs, maxFailures, weights.
 - database.backup: keep, maxAgeHours, intervalMinutes.
 
 Owner definitions share validation and defaults with the existing Coordinator. The existing routing/configure and backup policy APIs remain authoritative. Parameters are effective immediately after an accepted owner revision CAS. The backup interval is a due-plan setting; it does not create automatic database backups.
@@ -47,4 +47,4 @@ Schedule mutation revision is **scheduleRevision**, separate from the owner revi
 
 Register remaining tunable parameters (UI, logger, admin session, transport, scheduling and database limits), unified log sink/history, strict physical module dependency tree, persistent shared topology with fencing, fine-grained locks, streamed backup, UI lifecycle and high-volume optimization. Recurring, conditional and adaptive parameter policies are not implemented; fixed-time one-shot execution is active. Fixed protocol constants and shard-layout migration are not hot parameters. Parameter schedule history is local, not multi-instance; owner state and history are separate CAS stores, so a crash after owner commit may leave a pending history intent. Inspect effective owner values before retrying.
 
-The current branch is based on main after PR #12, independently of open PR #13. Reconcile the admin composition-root changes when integrating the two branches.
+The 3L-DCAM migration branch incorporates the administrator changes of PR #13.

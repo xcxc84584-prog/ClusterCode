@@ -1,14 +1,14 @@
 // Read actual, co-located contracts from client modules. These have no bound
 // handlers in a backend process: report declared, never fabricated active.
-import {apiContracts as agent} from '../ui/agent-index.mjs';
-import {apiContracts as chat} from '../ui/room-store.mjs';
-import {apiContracts as logger} from '../ui/logger.mjs';
-import {apiContracts as diagnosis} from '../ui/diagnosis-core.mjs';
-import {apiContracts as preferences} from '../ui/preference-store.mjs';
-import {apiContracts as bindings} from '../ui/bindings.mjs';
-import {apiContracts as layout} from '../ui/layout.mjs';
-import {apiContracts as theme} from '../ui/theme.mjs';
-import {apiContracts as locale} from '../ui/app.mjs';
+import {apiContracts as agent} from '../contracts/public/agent-index-apis.mjs';
+import {apiContracts as chat} from '../contracts/public/room-store-apis.mjs';
+import {apiContracts as logger} from '../contracts/public/logger-apis.mjs';
+import {apiContracts as diagnosis} from '../contracts/public/diagnosis-core-apis.mjs';
+import {apiContracts as preferences} from '../contracts/public/preference-store-apis.mjs';
+import {apiContracts as bindings} from '../contracts/public/bindings-apis.mjs';
+import {apiContracts as layout} from '../contracts/public/layout-apis.mjs';
+import {apiContracts as theme} from '../contracts/public/theme-apis.mjs';
+import {apiContracts as locale} from '../contracts/public/app-apis.mjs';
 export const uiContracts=[...agent,...chat,...logger,...diagnosis,...preferences,...bindings,...layout,...theme,...locale];
 export const uiResetContracts=[
   {id:'logger.buffer',module:'logger',description:'Drop waiting records in a connected browser logger; preserves audit and in-flight records.',scopes:['precise','partial','global']},

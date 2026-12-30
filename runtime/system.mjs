@@ -1,8 +1,13 @@
+import {readFileSync} from 'node:fs';
+import {createModuleTree} from '../dcam/module/dependency-tree.mjs';
+import {createAddressResolver} from '../dcam/address/api-address.mjs';
+import {createFabric} from '../fabric/dispatch.mjs';
+import {fabricCommands} from '../contracts/public/fabric-commands.mjs';
 import {randomUUID} from 'node:crypto';
-import {apiContract} from '../ui/api-contract.mjs';
-import {systemCommands} from '../ui/system-commands.mjs';
-import {createApiRegistry,exactIds,fail} from './api-registry.mjs';
-import {createResetRegistry} from './reset-registry.mjs';
+import {apiContract} from '../contracts/public/api-contract.mjs';
+import {systemCommands} from '../contracts/public/system-commands.mjs';
+import {createApiRegistry,exactIds,fail} from '../dcam/module/api-registry.mjs';
+import {createResetRegistry} from '../dcam/control/reset-registry.mjs';
 import {uiContracts,uiResetContracts} from './ui-catalog.mjs';
 
 const commands=new Map(systemCommands.map(c=>[c.path,c]));
@@ -35,11 +40,13 @@ const sampleRequests={
   'reset status':{id:'<job-id>'},'reset history':{limit:10}
 };
 const pageSchema={items:'array',total:'integer',nextCursor:'string|null',revision:'integer (API lists only)'};
-export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={}){
+export function createSystem({authorize=()=>null,initial,persist,audit=()=>{},fabricLimits={}}={}){
   let auditErrors=0;
   const management=new Map();
   const record=event=>{try{audit({...event,ts:new Date().toISOString()});}catch{auditErrors++;}};
-  const api=createApiRegistry({initial,persist});
+  const tree=createModuleTree(JSON.parse(readFileSync(new URL('../config/module-tree.json',import.meta.url),'utf8')));
+  const fabric=createFabric({tree,resolver:createAddressResolver(tree),audit:record,limits:fabricLimits});
+  const api=createApiRegistry({initial,persist,dispatch:fabric.dispatch});
   const reset=createResetRegistry({revision:api.revision,audit:record});
   for(const c of uiContracts)api.register(c);
   for(const c of uiResetContracts)reset.register(c);
@@ -113,7 +120,7 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={
       record({event:'system.management.request',operation:def.operation,actor:actor.id,traceId,mutation});
       try{
         if(external?.def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');
-        const result=external?await external.handler(args,{actor,signal}):await api.invokeInternal('system.'+def.operation.replaceAll(' ','.'),args,{actor,signal});
+        const result=external?await api.invokeInternal(external.apiId,args,{actor,signal,traceId}):await api.invokeInternal('system.'+def.operation.replaceAll(' ','.'),args,{actor,signal,traceId});
         record({event:'system.management.result',operation:def.operation,actor:actor.id,traceId,mutation,durationMs:Date.now()-started,outcome:'ok'});
         return result;
       }catch(error){
@@ -122,7 +129,17 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{}}={
       }
     }};
   }
+  for(const def of fabricCommands){
+    const id='fabric.'+def.operation;
+    const operation=def.operation==='topology'?()=>fabric.describe():def.operation==='stats'?()=>fabric.stats():args=>{api.identity(args.id);return fabric.resolve(args.id);};
+    const validated=(raw)=>operation(validateArgs(def,raw??{}));
+    management.set(def.path,{def,apiId:id});
+    const request=def.operation==='resolve'?{id:'database.query'}:{};
+    const response=def.operation==='resolve'?{id:'API ID',address:'logical API address',owner:'module ID',path:'direct-child module path'}:def.operation==='stats'?{ports:'per-owner request counters',auditErrors:'integer'}:{topology:'module tree',ports:'integer'};
+    const example=def.operation==='resolve'?fabric.resolve('database.query'):def.operation==='stats'?{ports:[],auditErrors:0}:fabric.describe();
+    api.register(apiContract(id,def.description,fields(def),response,{request,response:example}),validated);
+  }
   // Caller authentication for extensions is the host's responsibility. No
   // unrestricted invocation command or API handler references are exposed.
-  return {source,registerApi,registerReset,registerManagement(def,handler){if(!/^diagnosis (?!system )[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){1,6}$/.test(def.path)||commands.has(def.path)||management.has(def.path)||typeof handler!=='function')fail('INVALID_COMMAND','Invalid management registration.');management.set(def.path,{def,handler});return (raw,context={})=>{if(def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');if(context.signal?.aborted)fail('CANCELLED','Request cancelled.');return handler(validateArgs(def,raw??{}),context);};},invokeInternal:api.invokeInternal,bindApi:api.bind,bindReset:reset.bind,invokeExtension:api.invokeExtension,stats:()=>({auditErrors})};
+  return {source,registerApi,registerReset,registerManagement(def,handler){if(!/^diagnosis (?!system )[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){1,6}$/.test(def.path)||commands.has(def.path)||management.has(def.path)||typeof handler!=='function')fail('INVALID_COMMAND','Invalid management registration.');management.set(def.path,{def,apiId:def.path.slice(10).replaceAll(' ','.')});return (raw,context={})=>{if(def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');if(context.signal?.aborted)fail('CANCELLED','Request cancelled.');return handler(validateArgs(def,raw??{}),context);};},invokeInternal:api.invokeInternal,bindApi:api.bind,bindReset:reset.bind,invokeExtension:api.invokeExtension,stats:()=>({auditErrors})};
 }
