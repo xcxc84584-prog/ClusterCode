@@ -40,7 +40,7 @@ export function updateComposer({ attachments, busy, toolsOpen, enterSend, workMo
   const stop = busy && !draft.value.trim() && !attachments.length;
   const chips = $('#chips');
   $('.composer').hidden = chatView!=='chat';
-  setMarkup(chips, attachments.length>1?attachmentGroup(attachments,t,locale,'attachmentDraft'):attachments.map((f,i)=>'<div class="attachment-row">'+attachmentRow(typeof f==='string'?{name:f}:f,t,locale,'openAttachment:'+f.id)+UI.btn('close',t('removeAttachment')+': '+(typeof f==='string'?f:f.name),'drop:'+i)+'</div>').join(''));
+  setMarkup(chips, attachments.length>1?attachmentGroup(attachments,t,locale,'attachmentDraft'):attachments.map((f,i)=>'<div class="attachment-row">'+attachmentRow(typeof f==='string'?{name:f}:f,t,locale,'openAttachment:'+f.id)+UI.btn('trash',t('removeAttachment')+': '+(typeof f==='string'?f:f.name),'drop:'+i,'iconbtn draft-remove')+'</div>').join(''));
   chips.hidden = !attachments.length;
   $('.composer').classList.toggle('busy', busy);
   $('.composer').classList.toggle('open', toolsOpen);

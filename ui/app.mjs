@@ -675,9 +675,9 @@ export function mountApp({
     if(work!=='chat'||selection)return false;
     const room=agentId,files=filesFor(messageId);if(!files?.length)return false;
     const picked=files.filter(f=>selected.has(f.id)),canEdit=editable();
-    const control=(glyph,label,act,disabled=false)=>'<button type="button" class="attachment-control" data-act="'+act+'" title="'+esc(label)+'" aria-label="'+esc(label)+'" '+(disabled?'disabled':'')+'>'+icon(glyph)+'</button>';
+    const control=(glyph,label,act,disabled=false,caption=label)=>'<button type="button" class="attachment-control" data-act="'+act+'" title="'+esc(label)+'" aria-label="'+esc(label)+'" '+(disabled?'disabled':'')+'>'+icon(glyph)+'<span class="attachment-action-label">'+esc(caption)+'</span></button>';
     const allLabel=t(picked.length===files.length?'historyDeselectAll':'historySelectAll');
-    const confirm=mode?control(mode==='remove'?'trash-check':'download-check',t(mode==='remove'?'removeSelected':'downloadSelected').replace('{n}',picked.length),'collectionConfirm',!picked.length):'';
+    const confirm=mode?control(mode==='remove'?'trash-check':'download-check',t(mode==='remove'?'removeSelected':'downloadSelected').replace('{n}',picked.length),'collectionConfirm',!picked.length,t(mode==='remove'?'historyDelete':'downloadMessage')+' ('+picked.length+')'):'';
     UI.modal('<div class="attachment-header"><strong title="'+esc(t('attachmentCollection'))+'">'+esc(t('attachmentCollection'))+'</strong>'+(mode?'<button type="button" class="attachment-select-all" data-act="collectionAll" aria-pressed="'+(picked.length===files.length)+'" title="'+esc(allLabel)+'">'+esc(allLabel)+'</button>':'')+'</div>'+
       '<div class="attachment-summary"><p class="small">'+esc(t('attachmentCount').replace('{n}',files.length)+' · '+attachmentSize(totalBytes(files),lang))+'</p>'+
       (mode?'<p class="small" aria-live="polite">'+esc(t('selectionFiles').replace('{n}',picked.length)+' · '+attachmentSize(totalBytes(picked),lang))+'</p>':'')+'</div>'+
@@ -685,7 +685,7 @@ export function mountApp({
        '<label class="attachment-select-row">'+attachmentContent(f,lang)+'<input type="checkbox" data-collection-pick="'+esc(f.id)+'" '+(selected.has(f.id)?'checked':'')+' aria-label="'+esc(f.name)+'"></label>':
        attachmentRow(f,t,lang,'collectionFile:'+f.id))+'</div>').join('')+'</div>'+
       '<div class="attachment-footer">'+control('plus',t('addFiles'),'collectionAdd',!canEdit||!!mode)+(mode==='download'?confirm:control('download',t('downloadMessage'),'collectionMode:download',!!mode))+
-      (mode==='remove'?confirm:control('trash',t('removeAttachment'),'collectionMode:remove',!canEdit||!!mode))+control(mode?'back':'close',t(mode?'cancel':'close'),mode?'collectionCancel':'close')+'</div>',
+      (mode==='remove'?confirm:control('trash',t('removeAttachment'),'collectionMode:remove',!canEdit||!!mode,t('historyDelete')))+control(mode?'back':'close',t(mode?'cancel':'close'),mode?'collectionCancel':'close')+'</div>',
       false,'modal-stage-attachments'+(messageId===null?' attachment-draft':''));
     collectionContext={room,messageId,files:[...files],mode,selected:new Set(selected)};
     UI.onModalDispose(()=>{collectionContext=null});
