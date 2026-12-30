@@ -18,7 +18,7 @@ const owner=file=>rules.find(([prefix])=>file.startsWith(prefix))?.[1];
 const composition={
  'runtime/core.mjs':new Set(['dcam/module/dependency-tree.mjs','dcam/address/api-address.mjs','dcam/module/api-registry.mjs','fabric/dispatch.mjs']),
  'runtime/database-profile.mjs':new Set(['modules/database/identity-capability.mjs','modules/database/index.mjs','providers/neon/neon.mjs','providers/neon/neon-control.mjs']),
- 'runtime/iam-runtime.mjs':new Set(['modules/iam/telemetry.mjs','modules/task/cleanup.mjs','modules/database/identity-capability.mjs','modules/net/transport.mjs','modules/iam/service.mjs','providers/google/oidc.mjs','modules/net/gateway.mjs','modules/iam/diagnosis-identity.mjs','modules/diagnosis/engine.mjs','modules/net/diagnosis-gateway.mjs']),
+ 'runtime/iam-runtime.mjs':new Set(['modules/iam/telemetry.mjs','modules/task/cleanup.mjs','modules/database/identity-capability.mjs','modules/net/transport.mjs','modules/iam/service.mjs','providers/google/oidc.mjs','modules/net/gateway.mjs','modules/iam/diagnosis-identity.mjs','modules/diagnosis/engine.mjs','modules/net/diagnosis-gateway.mjs','modules/diagnosis/control.mjs','dcam/module/manifest-registry.mjs','modules/iam/edge-password.mjs']),
  'runtime/identity-profile.mjs':new Set(['dcam/address/identity-placement.mjs','dcam/address/routing.mjs','dcam/data/identity-router.mjs','providers/neon/identity-store.mjs']),
  'backend/cloudflare-worker.mjs':new Set(['runtime/iam-runtime.mjs','runtime/identity-profile.mjs','providers/cloudflare/entry.mjs']),
  'runtime/system.mjs':new Set(['dcam/module/api-registry.mjs','dcam/control/reset-registry.mjs','runtime/ui-catalog.mjs']),

@@ -1,0 +1,79 @@
+import {iamPolicyFields,runtimePolicyFields,runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
+import {uuid} from '../../contracts/public/diagnosis-policy.mjs';
+import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
+const resetTargets=[
+ ...iamPolicyFields.map(f=>({id:'parameter.iam.policy.'+f.key.toLowerCase(),module:'iam',key:f.key,value:f.value,group:'iam'})),
+ ...runtimePolicyFields.map(f=>({id:'parameter.runtime.edge.'+f.key.toLowerCase(),module:'runtime',key:f.key,value:f.value,group:'runtime'})),
+ {id:'system.api.identity',module:'system',group:'identities'},
+ {id:'net.provider.google.oauth',module:'net',group:'providers'}
+];
+const byId=new Map(resetTargets.map(t=>[t.id,t]));
+const status=(configured,enabled)=>configured===null?'unknown':!configured?'unconfigured':enabled?'enabled':'disabled';
+export function createGlobalControl({call,registry,providers,stats,manifest,commands,effective}){
+ const db=(op,args,ctx)=>call('database.control.'+op,args,ctx);
+ const state=ctx=>db('get',{},ctx);
+ const admin=ctx=>{if(ctx.actor?.role!=='admin'||ctx.actor.actorType!=='admin')fail('PERMISSION_DENIED','Human administrator required.');};
+ const readProviders=async ctx=>{
+  const snap=await state(ctx);
+  const metrics=providers.metrics();
+  return {revision:snap.revision,items:providers.list().map(p=>{const enabled=p.configured&&!snap.disabled[p.capability];return {...p,enabled,status:status(p.configured,enabled),health:'unknown',metrics:metrics[p.id]??null};})};
+ };
+ const selectors=(scope,a)=>scope==='global'?[]:[...new Set((scope==='precise'?a.target:a.module).map(s=>s.toLowerCase()))].sort();
+ function targets(scope,selected){
+  if(scope==='precise'){if(selected.length!==1||!byId.has(selected[0]))fail('UNKNOWN_RESET_TARGET','Unknown exact reset target.');return [byId.get(selected[0])];}
+  if(scope==='partial'&&(!selected.length||selected.some(m=>!resetTargets.some(t=>t.module===m))))fail('UNKNOWN_MODULE','Unknown reset module.');
+  return resetTargets.filter(t=>scope==='global'||selected.includes(t.module));
+ }
+ async function reset(scope,a,ctx){
+  admin(ctx);const selected=selectors(scope,a),items=targets(scope,selected);
+  if(a.dryrun){const snapshot=await state(ctx),plan={version:1,scope,selectors:selected,targets:items.map(t=>t.id),revision:snapshot.revision,snapshot,runtime:{},iam:{},resetIdentities:false,resetProviders:false};
+   for(const t of items){if(t.group==='identities')plan.resetIdentities=true;else if(t.group==='providers')plan.resetProviders=true;else plan[t.group][t.key]=t.value;}
+   const {id,expiresAt,revision,targets:ids}=await db('plan',{id:crypto.randomUUID(),owner:ctx.actor.id,plan,seconds:effective().controlPlanSeconds??runtimePolicyDefaults.controlPlanSeconds},ctx);
+   return {id,expiresAt,revision,scope,targets:ids,desiredOnly:true,snapshot:{revision:snapshot.revision,runtimeRevision:snapshot.runtimeRevision,iamRevision:snapshot.iamRevision}};
+  }
+  if(!a.confirm||scope==='global'&&!a.confirmglobal)fail('CONFIRM_REQUIRED','Confirm exact reset plan.');
+  if(!uuid(a.plan)||!Number.isInteger(a.revision))fail('INVALID_REQUEST','Plan and revision required.');
+  return db('reset',{id:a.plan,owner:ctx.actor.id,revision:a.revision,scope,selectors:selected},ctx);
+ }
+ async function identity(a,ctx,restore){
+  admin(ctx);if(!a.confirm)fail('CONFIRM_REQUIRED','Confirm identity change.');
+  const snap=await state(ctx);if(snap.revision!==a.revision)fail('REVISION_CONFLICT','Refresh control state.');
+  const identities={...snap.identities};const ids=exactIds(a.id);
+  for(const id of ids){const c=registry.identity(id),next=restore?c.defaultIdentity:a.type;if(!c.allowedIdentities.includes(next))fail('IDENTITY_LOCKED',id);if(next===c.defaultIdentity)delete identities[id];else identities[id]=next;}
+  const next=await db('configure',{revision:a.revision,identities},ctx);
+  registry.replaceState(next);return {revision:next.revision,items:ids.map(id=>registry.identity(id))};
+ }
+ async function capability(action,a,ctx){
+  admin(ctx);if(!a.confirm)fail('CONFIRM_REQUIRED','Confirm capability change.');
+  const snap=await state(ctx);if(snap.revision!==a.revision)fail('REVISION_CONFLICT','Refresh control state.');
+  const matches=providers.list().filter(p=>p.capability===a.capability),selected=matches.find(p=>p.id===a.provider&&p.configured);
+  if(!selected)fail('UNKNOWN_PROVIDER','Provider is not registered and configured.');
+  // The currently deployed password verifier is a single authority. No secret
+  // reads/writes or reset operations are admitted here.
+  if(a.capability==='password.verify'){
+   if(action==='switch'&&matches.length===1&&!snap.disabled[a.capability])return {revision:snap.revision,provider:selected.id,status:'unchanged'};
+   fail('CAPABILITY_UNAVAILABLE','No independent alternative password verifier.');
+  }
+  if(a.capability!=='google.oauth')fail('CAPABILITY_UNAVAILABLE','Capability is deployment-managed.');
+  const disabled={...snap.disabled};if(action==='disable')disabled[a.capability]=true;else delete disabled[a.capability];
+  return db('configure',{revision:a.revision,disabled},ctx);
+ }
+ const handlers={
+  'diagnosis.system.config.status':async(_a,ctx)=>({desired:await state(ctx),applied:effective(),convergence:'authoritative-on-read'}),
+  'diagnosis.system.module.list':async(_a,ctx)=>{registry.replaceState(await state(ctx));return manifest({apiList:registry.list,commands,resetTargets,stats});},
+  'diagnosis.api.identity.set':(a,ctx)=>identity(a,ctx,false),
+  'diagnosis.api.identity.reset':(a,ctx)=>identity(a,ctx,true),
+  'diagnosis.reset.list':(a)=>paginate(resetTargets.filter(t=>!a.module||a.module.includes(t.module)),a,'global-reset-v1'),
+  'diagnosis.reset.describe':a=>exactIds(a.target).map(id=>{if(!byId.has(id))fail('UNKNOWN_RESET_TARGET',id);return byId.get(id);}),
+  'diagnosis.reset.precise':(a,ctx)=>reset('precise',a,ctx),
+  'diagnosis.reset.partial':(a,ctx)=>reset('partial',a,ctx),
+  'diagnosis.reset.global':(a,ctx)=>reset('global',a,ctx),
+  'diagnosis.reset.status':(a,ctx)=>{if(!uuid(a.id))fail('INVALID_REQUEST','Invalid job ID.');return db('status',{id:a.id,owner:ctx.actor.id},ctx);},
+  'diagnosis.reset.history':(a,ctx)=>{const limit=a.limit??20;if(!Number.isInteger(limit)||limit<1||limit>100||a.cursor&&!uuid(a.cursor))fail('INVALID_REQUEST','Invalid page.');return db('history',{owner:ctx.actor.id,limit,cursor:a.cursor},ctx);},
+  'diagnosis.supplier.metrics.query':(a,ctx)=>db('metrics',{minutes:a.minutes},ctx),
+  'diagnosis.supplier.provider.list':(_a,ctx)=>readProviders(ctx),
+  'diagnosis.supplier.capability.status':async(a,ctx)=>{const p=await readProviders(ctx);return {...p,items:p.items.filter(x=>x.capability===a.capability)};},
+  ...Object.fromEntries(['enable','disable','switch'].map(action=>['diagnosis.supplier.capability.'+action,(a,ctx)=>capability(action,a,ctx)]))
+ };
+ return handlers;
+}

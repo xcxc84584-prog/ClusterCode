@@ -8,7 +8,7 @@ export const iamPolicyFields=Object.freeze([
 ].map(([key,arg,value,min,max,description])=>Object.freeze({key,arg,value,min,max,description})));
 export const runtimePolicyDefaults=Object.freeze({
   iamConcurrency:64,netConcurrency:32,databaseConcurrency:128,networkResponseBytes:262144,
-  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,adminSessionMaxActive:16,mcpConcurrency:32,identityNodeMaxActive:128,identityReplicaHealthMs:60000,identityReplicaMaxLagMs:2000,auditCompletionTimeoutMs:2000,diagnosisConcurrency:16,diagnosisTimeoutMs:30000
+  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,adminSessionMaxActive:16,mcpConcurrency:32,identityNodeMaxActive:128,identityReplicaHealthMs:60000,identityReplicaMaxLagMs:2000,auditCompletionTimeoutMs:2000,diagnosisConcurrency:16,diagnosisTimeoutMs:30000,diagnosisAdminConcurrency:4,controlPlanSeconds:300
 });
 export const runtimePolicyFields=Object.freeze([
   ['iamConcurrency',1,8192,'IAM admission per edge instance'],
@@ -30,5 +30,8 @@ export const runtimePolicyFields=Object.freeze([
   ['identityReplicaMaxLagMs',0,60000,'Maximum lag for explicitly eventual identity log queries'],
   ['auditCompletionTimeoutMs',1000,15000,'Bounded audit completion grace after a command'],
   ['diagnosisConcurrency',1,256,'Diagnosis per-instance command admission'],
-  ['diagnosisTimeoutMs',1000,60000,'Diagnosis request deadline']
+  ['diagnosisTimeoutMs',1000,60000,'Diagnosis request deadline'],
+  ['diagnosisAdminConcurrency',1,64,'Reserved administrator recovery admission'],
+  ['controlPlanSeconds',60,1800,'Reset preview validity'],
+  ['uiProgressDelayMs',100,750,'UI progress display threshold']
 ].map(([key,min,max,description])=>Object.freeze({key,value:runtimePolicyDefaults[key],min,max,description})));

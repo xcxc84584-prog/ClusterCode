@@ -64,9 +64,10 @@ jobs:
           psql -X "$DATABASE_URL_2" -v ON_ERROR_STOP=1 -f migrations/002-task-checkpoint.sql
           psql -X "$DATABASE_URL_2" -v ON_ERROR_STOP=1 -f migrations/003-diagnosis.sql
           psql -X "$DATABASE_URL_2" -v ON_ERROR_STOP=1 -f migrations/004-diagnosis-capacity.sql
+          psql -X "$DATABASE_URL_2" -v ON_ERROR_STOP=1 -f migrations/005-global-control.sql
           psql -X "$DATABASE_URL_2" -v ON_ERROR_STOP=1 -c "SELECT revision FROM cc_iam_policy WHERE singleton;" -c "SELECT revision FROM cc_runtime_policy WHERE singleton;"
-          test "$(psql -X "$DATABASE_URL_2" -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name IN ('cc_iam_principal','cc_iam_session','cc_iam_oauth','cc_iam_audit','cc_iam_policy','cc_runtime_task','cc_runtime_policy','cc_diagnosis_credential');")" = 8
-          echo 'DB02: eight IAM/runtime/Diagnosis tables validated.'
+          test "$(psql -X "$DATABASE_URL_2" -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name IN ('cc_iam_principal','cc_iam_session','cc_iam_oauth','cc_iam_audit','cc_iam_policy','cc_runtime_task','cc_runtime_policy','cc_diagnosis_credential','cc_control_state','cc_control_reset');")" = 10
+          echo 'DB02: ten IAM/runtime/Diagnosis/control tables validated.'
       - name: Deploy dedicated Worker with encrypted bindings
         if: inputs.deploy_worker
         env:

@@ -172,3 +172,52 @@ parameter get -Id runtime.edge.identityReplicaMaxLagMs
 - Formal Neon replicas, durable directory, fenced migration execution, global aggregation,
   durable audit outbox/compression and high-load/HA deployment benchmarks remain next-stage
   requirements; the current code does not claim active multi-project write sharding.
+
+## R10/R11: deployed global control (migration 005)
+
+The Worker and remote Diagnosis transport use the DB02 control authority. Legacy
+Node local admin remains a separate **local maintenance profile**, not an
+alternative global authority. Use the deployed Diagnosis page or remote MCP/CLI
+for shared operations; global writes require a human administrator.
+
+- `system config status`: desired configuration revision vector and local runtime
+  revision. `system module list` derives API binding, command, event and reset
+  registrations from the actual runtime. The safe provider discovery contract
+  `iam.provider.list` is mAPI by default; only its explicitly allowed identity
+  can be switched via `api identity set/reset` with CAS. Extension access still
+  requires authenticated grants. Secret and mutation contracts are locked sAPI.
+- `supplier provider list` separates configuration from measured health; GitHub
+  deployment and Cloudflare secret binding do not constitute independent
+  password verifiers. Currently only Google OAuth supports dynamic
+  enable/disable. The single password verifier cannot be disabled or replaced
+  through the CLI; secret values, digests and registration are not exposed.
+- Persisted provider audit counts are available via `supplier metrics query
+  -Minutes 60`. In Diagnosis create a chart, then set X=`provider.audit.id`,
+  Y=`provider.audit.count` or `provider.audit.failed`. Counts are labelled audit
+  events, not total provider traffic; unavailable observations are not invented.
+- `system reset precise -Target parameter.runtime.edge.agentTokenMaxActive -DryRun`
+  (IDs case insensitive), `system reset partial -Module net -DryRun`, or
+  `system reset global -DryRun`. Confirm using the same selectors with
+  `-Plan <uuid> -Revision <revision> -Confirm` (global additionally
+  `-ConfirmGlobal`). The plan includes all three authority revisions; any
+  intervening change invalidates it. Committed plans are idempotently readable
+  from any runtime. The reset transaction changes only registered runtime/IAM
+  defaults, API identity defaults, and Google OAuth enablement. It does not
+  touch credentials, account data, backups, or audit history.
+- A committed reset is not a code deployment or an acknowledgment from every
+  browser. The server reads authority on subsequent Diagnosis requests and
+  provider operations; public UI configuration is refreshed every 15 seconds
+  while visible and on focus/reconnect. Offline clients reconcile when online.
+  No fabricated fleet-wide ACK count or distributed execution status.
+- Credential issuance is fenced with the authoritative runtime policy row in
+  the same PostgreSQL transaction. Existing issued credentials are not
+  retroactively revoked by a limit reduction. Multi-shard visitor placement
+  rejects directory mismatches; cross-authority session replacement is rejected
+  until a real migration coordinator exists. No live sharding is enabled.
+- Gateway admission has separate bounded admin/user lanes and deadline includes
+  policy refresh. The DB/Fabric resources are still shared; a full production
+  load or failover benchmark and independent password provider are not included.
+
+Apply migrations 001–005 only to the dedicated DB02 through the existing protected
+deployment workflow. The PR CI uses disposable PostgreSQL. No live credentials
+or production configuration are changed by these code changes.

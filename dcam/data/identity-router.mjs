@@ -3,13 +3,14 @@
 import {fail} from '../../contracts/primitives.mjs';
 import {ADMIN_ID} from '../../contracts/public/diagnosis-policy.mjs';
 const controlOps=['policy','configure','runtimeGet','runtimeConfigure','taskClaim','taskSave','taskStatus'];
+const optionalControl=['controlGet','controlConfigure','controlPlan','controlReset','controlStatus','controlHistory','controlMetrics'];
 const opaqueOps=['visitor','session','revoke','putFlow','consumeFlow','login','diagnosisResolve'];
 const ownerOps=['diagnosisIssue','diagnosisList','diagnosisDescribe','diagnosisRevoke','diagnosisAudit','diagnosisLogs','audit','logs','cleanup'];
 const readOps=new Set(['diagnosisLogs','logs']);
 const all=[...controlOps,...opaqueOps,...ownerOps];
 function locator(op,a){
  // Only routing keys (digests, IDs, provider identity) are sent to the directory.
- const owner=a.owner??a.principalId??a.user??null,admin=a.role==='admin'||a.principalType==='admin'||owner===ADMIN_ID;
+ const owner=a.owner??a.principalId??a.user??(op==='visitor'&&a.create?a.id:null)??null,admin=a.role==='admin'||a.principalType==='admin'||owner===ADMIN_ID;
  return {operation:op,owner,admin,hash:a.hash??null,oldHash:a.oldHash??null,stateHash:a.stateHash??null,issuer:a.issuer??null,subject:a.subject??null,id:a.id??null,kind:a.kind??null,create:a.create??false};
 }
 export function createIdentityRouter({placement,routing,directory,global,policy,now=Date.now}){
@@ -28,7 +29,7 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
   if(routing.state(n.id).active>=policy().identityNodeMaxActive||routing.state(n.id).until>now())fail('BACKPRESSURE','Identity node saturated or circuit open.');
   if(typeof n.store[op]!=='function')fail('CAPABILITY_UNAVAILABLE','Identity provider operation unavailable.');
   // Capacity and validation errors are domain outcomes, not failed nodes.
-  const expected=new Set(['INVALID_REQUEST','INVALID_VALUE','PERMISSION_DENIED','INVALID_IDENTITY','REVISION_CONFLICT','BACKPRESSURE','CANCELLED','UNKNOWN_TASK','UNKNOWN_SHARD']);
+  const expected=new Set(['INVALID_REQUEST','INVALID_VALUE','PERMISSION_DENIED','INVALID_IDENTITY','REVISION_CONFLICT','BACKPRESSURE','CANCELLED','UNKNOWN_TASK','UNKNOWN_SHARD','STALE_RESET_PLAN','UNKNOWN_RESET_JOB']);
   const result=await routing.run(n,async()=>{try{return {value:await n.store[op](args,ctx)};}catch(error){if(expected.has(error.code))return {error};throw error;}});
   if(result.error)throw result.error;
   if(n.role==='primary')routing.health(n.id,{});
@@ -36,7 +37,7 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
  }
  function globalRead(op,a){return readOps.has(op)&&!a.user;}
  async function choose(op,a,ctx){
-  if(controlOps.includes(op))return placement.group(placement.control);
+  if(controlOps.includes(op)||optionalControl.includes(op))return placement.group(placement.control);
   if(!multi)return groups[0];
   const key=locator(op,a);
   // Admin credentials (including re-login) use only the control group. Hash-only
@@ -48,9 +49,13 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
   if(key.admin?g.id!==placement.control:key.owner&&placement.owner(key.owner).id!==g.id)fail('ROUTE_UNAVAILABLE','Identity directory disagrees with bucket ownership.');
   return g;
  }
- for(const op of all)adapter[op]=async(args={},ctx={})=>{
+ for(const op of [...all,...optionalControl.filter(op=>typeof placement.group(placement.control).primary.store[op]==='function')])adapter[op]=async(args={},ctx={})=>{
   if(multi&&(op==='cleanup'||globalRead(op,args)))return global.execute(op,args,{...ctx,revision:placement.revision});
   const group=await choose(op,args,ctx);
+  if(multi&&op==='login'&&args.oldHash){
+   const previous=await choose('session',{hash:args.oldHash},ctx);
+   if(previous.id!==group.id)fail('ROUTE_UNAVAILABLE','Cross-authority session replacement requires a migration coordinator.');
+  }
   if(readOps.has(op)&&args.consistency==='eventual'){
    const maxLag=policy().identityReplicaMaxLagMs;
    const candidates=group.replicas.filter(n=>{const state=routing.state(n.id);return state.replicationLagMs!==null&&state.replicationLagMs<=maxLag;});

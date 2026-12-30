@@ -1,7 +1,7 @@
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
 const aliases=new Set(['help','get-help','?']);
 const key=s=>s.toLowerCase();
-const canonical=parts=>key(parts[0]||'')==='api'?['diagnosis','system',...parts]:['system','database','parameter','fabric','log','iam','task','agent','net','whoami'].includes(key(parts[0]||''))?['diagnosis',...parts]:parts;
+const canonical=parts=>key(parts[0]||'')==='api'?['diagnosis','system',...parts]:['system','database','parameter','fabric','log','iam','task','agent','net','supplier','whoami'].includes(key(parts[0]||''))?['diagnosis',...parts]:parts;
 export function tokenize(line){
   const tokens=[];let buf='',quote='',started=false;
   for(let i=0;i<line.length;i++){

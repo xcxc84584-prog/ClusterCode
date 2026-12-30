@@ -2,7 +2,7 @@ import {readTelemetry} from './telemetry.mjs';
 const names={visitor:'__Host-cc_visitor',user:'__Host-cc_user',oauth:'__Host-cc_oauth'};
 const cookies=req=>Object.fromEntries((req.headers.get('cookie')||'').split(';').map(s=>s.trim().split('=')).filter(([k,v])=>Object.values(names).includes(k)&&/^[A-Za-z0-9_-]{43}$/.test(v??'')));
 const set=(name,value,age)=>name+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+Math.max(0,Math.floor(age));
-export function createGateway({origin,invoke,audit=()=>{}}){
+export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
   const base=new URL(origin);
   if(base.protocol!=='https:'||base.origin!==origin)throw Error('Canonical HTTPS origin required.');
   const response=(status,data,extra={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',...extra}});
@@ -16,6 +16,7 @@ export function createGateway({origin,invoke,audit=()=>{}}){
     if(url.origin!==base.origin)return response(403,{code:'INVALID_ORIGIN'});
     if(req.method==='POST'&&(req.headers.get('origin')!==origin||req.headers.get('sec-fetch-site')==='cross-site'))return response(403,{code:'INVALID_ORIGIN'});
     try{
+      await prepare(ctx);
       const args={visitorToken:jar[names.visitor],userToken:jar[names.user]};
       if(url.pathname==='/api/auth/telemetry'&&req.method==='POST'){
         const rows=await readTelemetry(req);if(!rows)return response(400,{code:'INVALID_REQUEST'});
@@ -23,6 +24,7 @@ export function createGateway({origin,invoke,audit=()=>{}}){
       }
       if(url.pathname==='/api/auth/session'&&req.method==='GET')return identityResponse(await invoke('iam.visitor.ensure',{...args,touch:false,readOnly:true},ctx),ctx);
       if(url.pathname==='/api/auth/visitor'&&req.method==='POST')return identityResponse(await invoke('iam.visitor.ensure',{...args,touch:true},ctx),ctx);
+      if(url.pathname==='/api/auth/config'&&req.method==='GET')return response(200,await invoke('iam.config.get',{},ctx));
       if(url.pathname==='/api/auth/provider'&&req.method==='GET')return response(200,{providers:await invoke('iam.provider.list',{},ctx)});
       const route=/^\/api\/auth\/([a-z][a-z0-9-]{0,31})\/(start|callback)$/.exec(url.pathname);
       if(route?.[2]==='start'&&req.method==='POST'){

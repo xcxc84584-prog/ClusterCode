@@ -101,7 +101,7 @@ const sql=async(strings,...args)=>{
  if(!returns||!r.stdout.trim())return [];
  const rows=[];let row=[],val='',quote=false;
  for(let i=0;i<r.stdout.length;i++){const ch=r.stdout[i];if(ch==='"'){if(quote&&r.stdout[i+1]==='"'){val+='"';i++;}else quote=!quote;}else if(!quote&&(ch===','||ch==='\n')){row.push(val);val='';if(ch==='\n'){rows.push(row);row=[];}}else val+=ch;}
- const keys=rows.shift()??[];return rows.map(r=>Object.fromEntries(keys.map((k,i)=>[k,r[i]==='__NULL__'?null:k==='scopes'?JSON.parse(r[i]):r[i]])));
+ const keys=rows.shift()??[];return rows.map(r=>Object.fromEntries(keys.map((k,i)=>[k,r[i]==='__NULL__'?null:['scopes','snapshot','result','plan','values'].includes(k)?JSON.parse(r[i]):k==='revision'?Number(r[i]):r[i]])));
 };
 test('actual PostgreSQL token SQL, owner isolation, slot cap, revocation and audit', {skip:!container},async()=>{
  const store=createNeonIdentityStore({sql}),owner=crypto.randomUUID(),id=crypto.randomUUID();
@@ -143,4 +143,71 @@ test('actual PostgreSQL: concurrent quota, lowered capacity, generation rotation
  const renewed=await issue(1,'admin','admin','generation-b',fresh.id);
  assert.notEqual(old.id,fresh.id);assert.notEqual(fresh.id,renewed.id);
  assert.equal(await store.diagnosisResolve({hash:fresh.id,kind:'admin'}),null);
+});
+
+test('shared PostgreSQL control: global reset across runtimes, identity switch, provider policy, stale plans and fenced quota', {skip:!container},async()=>{
+ const store=createNeonIdentityStore({sql}),a=createIamRuntime({store,origin,passwordHash:await hash(),google:{clientId:'test',clientSecret:'test'}}),b=createIamRuntime({store,origin,passwordHash:await hash(),google:{clientId:'test',clientSecret:'test'}});
+ const login=await call(a,'/api/diagnosis/admin',{password});assert.equal(login.status,200,JSON.stringify(login.data));
+ const headers={Cookie:login.cookie.split(';')[0],'X-CC-Diagnosis-Mode':'admin'};
+ const run=async(rt,line)=>{const r=await cmd(rt,line,headers);assert.equal(r.status,200,line+JSON.stringify(r.data));return r.data.result;};
+ const first=await run(a,'system config status');
+ const current=await run(a,'api list -Type mapi');
+ assert.ok(current.items.some(r=>r.id==='iam.provider.list'));
+ const sw=await run(a,'api identity set -Id iam.provider.list -Type sapi -Revision '+first.desired.revision+' -Confirm');
+ assert.equal((await run(b,'api identity get -Id iam.provider.list')).items[0].identity,'sapi');
+ await assert.rejects(b.invokeExtension({kind:'extension',id:'test',grants:['iam.provider.list']},'iam.provider.list',{}),e=>e.code==='PERMISSION_DENIED');
+ const providers=await run(a,'supplier provider list');assert.ok(providers.items.some(p=>p.id==='cloudflare'&&p.capability==='password.verify'));
+ assert.equal((await cmd(b,'supplier capability disable -Capability password.verify -Provider cloudflare -Revision '+sw.revision+' -Confirm',headers)).status,503);
+ const disabled=await run(a,'supplier capability disable -Capability google.oauth -Provider google -Revision '+sw.revision+' -Confirm');
+ const providersAfter=await b.handle(new Request(origin+'/api/auth/provider'));assert.deepEqual((await providersAfter.json()).providers,[]);
+ const prev=await run(a,'system reset precise -Target parameter.runtime.edge.agentTokenMaxActive -DryRun');
+ const rp=await store.runtimeGet();await store.runtimeConfigure({revision:rp.revision,patch:{agentTokenMaxActive:1}});
+ const rejected=await cmd(b,'system reset precise -Target parameter.runtime.edge.agentTokenMaxActive -Plan '+prev.id+' -Revision '+prev.revision+' -Confirm',headers);assert.equal(rejected.data.code,'STALE_RESET_PLAN');
+ const owner=crypto.randomUUID();await store.visitor({id:owner,hash:'fence-'+owner,days:7,touchMin:10,create:true,traceId:crypto.randomUUID()});
+ const issue=()=>{const id=crypto.randomUUID();return store.diagnosisIssue({id,hash:id,owner,role:'visitor',kind:'agent',name:'fenced',scopes:['identity.read'],seconds:60,maxActive:32,generation:null});};
+ await issue();await assert.rejects(issue(),e=>e.code==='BACKPRESSURE');
+ const plan=await run(a,'system reset global -DryRun');
+ const commit='system reset global -Plan '+plan.id+' -Revision '+plan.revision+' -Confirm -ConfirmGlobal';
+ const job=await run(b,commit);assert.equal(job.status,'committed');assert.equal(job.desired.revision,disabled.revision+1);
+ assert.equal((await run(a,'system reset status -Id '+plan.id)).status,'committed');assert.deepEqual(await run(a,commit),job);
+ assert.equal((await store.runtimeGet()).values.agentTokenMaxActive,32);
+ assert.equal((await run(a,'api identity get -Id iam.provider.list')).items[0].identity,'mapi');
+ assert.deepEqual(await b.invokeExtension({kind:'extension',id:'test',grants:['iam.provider.list']},'iam.provider.list',{}),['google']);
+ assert.ok((await run(a,'system module list')).items.some(x=>x.id==='diagnosis'&&x.commands.length));
+});
+test('catalog bootstrap cannot overwrite later administrator catalog',async()=>{
+ let release;const hold=new Promise(r=>release=r);let entered;const waiting=new Promise(r=>entered=r);
+ const reply=body=>new Response(JSON.stringify(body));
+ const client=createDiagnosisClient({fetcher:async(path,opts)=>{
+  if(path.endsWith('visitor'))return reply({identity:{id:visitor}});
+  if(path.endsWith('catalog')){entered();await hold;return reply({commands:[{path:'diagnosis whoami',params:[]}]});}
+  if(path.endsWith('admin'))return reply({mode:'admin'});
+  return reply({result:{role:'admin',id:visitor},commands:[{path:'diagnosis parameter list',params:[]}]});
+ }});
+ const pending=client.ready();await waiting;await client.login(password);release();await pending;
+ assert.equal(client.mode(),'admin');assert.deepEqual(client.complete('par'),['parameter']);
+});
+test('global control command wiring, protected password provider and shared API identity (injected control adapter)',async()=>{
+ const store=memory(Date.now),state={revision:0,identities:{},disabled:{},runtimeRevision:0,iamRevision:0},plans=new Map();
+ Object.assign(store,{
+  controlGet:async()=>structuredClone(state),
+  controlConfigure:async a=>{assert.equal(a.revision,state.revision);for(const key of ['identities','disabled'])if(a[key])state[key]=structuredClone(a[key]);state.revision++;return structuredClone(state);},
+  controlPlan:async a=>{plans.set(a.id,a.plan);return {id:a.id,...a.plan,expiresAt:new Date(Date.now()+300000).toISOString()};},
+  controlReset:async a=>({id:a.id,status:'committed',scope:plans.get(a.id).scope}),
+  controlStatus:async a=>({id:a.id,status:'planned'}),controlHistory:async()=>({items:[]})
+ });
+ const options={store,origin,passwordHash:await hash(),google:{clientId:'test',clientSecret:'test'}},a=createIamRuntime(options),b=createIamRuntime(options);
+ const login=await call(a,'/api/diagnosis/admin',{password});assert.equal(login.status,200);
+ const headers={Cookie:login.cookie.split(';')[0],'X-CC-Diagnosis-Mode':'admin'};
+ const run=async(rt,line)=>{const r=await cmd(rt,line,headers);assert.equal(r.status,200,line+JSON.stringify(r.data));return r.data.result;};
+ assert.ok((await run(a,'api list -Type mapi')).items.some(r=>r.id==='iam.provider.list'));
+ const change=await run(a,'api identity set -Id iam.provider.list -Type sapi -Revision 0 -Confirm');
+ assert.equal((await run(b,'api identity get -Id iam.provider.list')).items[0].identity,'sapi');
+ assert.equal((await cmd(b,'supplier capability disable -Capability password.verify -Provider cloudflare -Revision '+change.revision+' -Confirm',headers)).status,503);
+ await run(a,'supplier capability disable -Capability google.oauth -Provider google -Revision '+change.revision+' -Confirm');
+ assert.deepEqual((await (await b.handle(new Request(origin+'/api/auth/provider'))).json()).providers,[]);
+ const plan=await run(a,'system reset global -DryRun');
+ assert.ok(plan.targets.includes('parameter.runtime.edge.agenttokenmaxactive'));
+ assert.equal((await run(b,'system reset status -Id '+plan.id)).status,'planned');
+ assert.ok((await run(b,'system module list')).items.some(x=>x.id==='mcp'));
 });

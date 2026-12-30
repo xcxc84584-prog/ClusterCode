@@ -13,7 +13,7 @@ async function body(req,signal){
   const data=JSON.parse(new TextDecoder().decode(bytes));if(!data||typeof data!=='object'||Array.isArray(data))throw Error();return data;
  }catch(error){if(error.code==='CANCELLED')throw error;throw Object.assign(Error('Invalid request'),{code:'INVALID_REQUEST'});}finally{signal?.removeEventListener('abort',abort);reader.releaseLock();}
 }
-const status=code=>({INVALID_REQUEST:400,INVALID_SYNTAX:400,INVALID_PARAMETER:400,INVALID_FILTER:400,INVALID_VALUE:400,MISSING_VALUE:400,MISSING_PARAMETER:400,UNKNOWN_COMMAND:404,UNKNOWN_API:404,CONFIRM_REQUIRED:400,INVALID_IDENTITY:401,INVALID_CREDENTIALS:401,PERMISSION_DENIED:403,BACKPRESSURE:429,REVISION_CONFLICT:409,CAPABILITY_UNAVAILABLE:503,ROUTE_UNAVAILABLE:503,OUTPUT_LIMIT:413,CANCELLED:408,OUTCOME_UNKNOWN:409,TIMEOUT:408}[code]??503);
+const status=code=>({INVALID_REQUEST:400,INVALID_SYNTAX:400,INVALID_PARAMETER:400,INVALID_FILTER:400,INVALID_VALUE:400,MISSING_VALUE:400,MISSING_PARAMETER:400,UNKNOWN_COMMAND:404,UNKNOWN_API:404,CONFIRM_REQUIRED:400,INVALID_IDENTITY:401,INVALID_CREDENTIALS:401,PERMISSION_DENIED:403,BACKPRESSURE:429,REVISION_CONFLICT:409,STALE_RESET_PLAN:409,UNKNOWN_RESET_JOB:404,UNKNOWN_RESET_TARGET:404,UNKNOWN_PROVIDER:404,UNKNOWN_MODULE:404,IDENTITY_LOCKED:403,CAPABILITY_UNAVAILABLE:503,ROUTE_UNAVAILABLE:503,OUTPUT_LIMIT:413,CANCELLED:408,OUTCOME_UNKNOWN:409,TIMEOUT:408}[code]??503);
 const errorResponse=e=>{const code=e?.code??'SERVICE_UNAVAILABLE';return json(status(code),{code,message:status(code)===503?'Service unavailable.':code.replaceAll('_',' ').toLowerCase()});};
 const versions=['2025-11-25','2025-06-18','2025-03-26'];
 const tools=[
@@ -53,19 +53,24 @@ export function createMcpDispatcher(invoke){return async({message:msg,version},c
   return rpc(id,{content:[{type:'text',text:text??'null'}],isError:false});
  }catch(e){return rpc(id,{content:[{type:'text',text:e.code==='OUTCOME_UNKNOWN'?'OUTCOME_UNKNOWN · Trace '+ctx.traceId:e.code??'COMMAND_FAILED'}],isError:true});}
 };}
-export function createDiagnosisGateway({origin,invoke,policy}){
- let active=0;
+export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}}){
+ let active=0,adminActive=0;
  return async req=>{
   const path=new URL(req.url).pathname,isMcp=path==='/mcp/diagnosis',auth=bearer(req),hasAuth=req.headers.has('authorization'),givenOrigin=req.headers.get('origin');
   if(new URL(req.url).origin!==origin||givenOrigin&&givenOrigin!==origin||!givenOrigin&&!hasAuth&&!isMcp||req.headers.get('sec-fetch-site')==='cross-site')return json(403,{code:'INVALID_ORIGIN'});
   if(!isMcp&&req.method!=='POST')return json(405,{code:'METHOD_NOT_ALLOWED'});
   if(isMcp&&!auth||hasAuth&&!auth)return json(401,{code:'INVALID_IDENTITY'},{'WWW-Authenticate':'Bearer'});
-  const p=policy();if(active>=p.diagnosisConcurrency)return json(429,{code:'BACKPRESSURE'});
-  active++;const timeout=AbortSignal.timeout(p.diagnosisTimeoutMs),signal=AbortSignal.any([req.signal,timeout]);
+  const p=policy(),jar=credentials(req),adminLane=!hasAuth&&(path==='/api/diagnosis/admin'||path==='/api/diagnosis/logout'||req.headers.get('x-cc-diagnosis-mode')==='admin'&&!!jar[cookieName]);
+  if(adminLane?adminActive>=(p.diagnosisAdminConcurrency??4):active>=p.diagnosisConcurrency)return json(429,{code:'BACKPRESSURE'});
+  if(adminLane)adminActive++;else active++;const timeout=AbortSignal.timeout(p.diagnosisTimeoutMs),signal=AbortSignal.any([req.signal,timeout]);
   const ctx={traceId:crypto.randomUUID(),signal,deadlineAt:Date.now()+p.diagnosisTimeoutMs,transport:isMcp?'mcp':givenOrigin?'web':'internal'};
-  const jar=credentials(req);
   const call=async(id,args,context=ctx)=>{if(context.signal?.aborted)throw Object.assign(Error('Request deadline exceeded'),{code:'CANCELLED'});const result=await invoke(id,args,context);if(context.signal?.aborted)throw Object.assign(Error('Request completed after deadline'),{code:['diagnosis.execute','iam.admin.authenticate','iam.admin.logout','mcp.dispatch'].includes(id)?'OUTCOME_UNKNOWN':'TIMEOUT'});return result;};
   try{
+   // Ingress validation and admission precede configuration I/O; the overall
+   // request deadline includes the refresh. No late response can start a mutation.
+   let abort;
+   try{await Promise.race([prepare(ctx),new Promise((_,reject)=>{abort=()=>reject(Object.assign(Error('Deadline'),{code:'TIMEOUT'}));if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});})]);}finally{if(abort)signal.removeEventListener('abort',abort);}
+   if(signal.aborted)return json(408,{code:'TIMEOUT'});
    if(path==='/api/diagnosis/admin'){
     if(hasAuth||givenOrigin!==origin)return json(403,{code:'PERMISSION_DENIED'});
     const args=await body(req,signal),result=await call('iam.admin.authenticate',{password:args.password,replaceToken:jar[cookieName]},ctx);
@@ -85,6 +90,6 @@ export function createDiagnosisGateway({origin,invoke,policy}){
    if(path==='/api/diagnosis/session'){const [result,catalog]=await Promise.all([call('diagnosis.identity.get',{},context),call('diagnosis.catalog',{},context)]);return json(200,{result,...catalog});}
    if(path==='/api/diagnosis/complete')return json(200,await call('diagnosis.complete',await body(req,signal),context));
    return json(404,{code:'NOT_FOUND'});
-  }catch(e){const response=errorResponse(e);response.headers.set('X-CC-Trace-ID',ctx.traceId);return response;}finally{active--;}
+  }catch(e){const response=errorResponse(e);response.headers.set('X-CC-Trace-ID',ctx.traceId);return response;}finally{if(adminLane)adminActive--;else active--;}
  };
 }

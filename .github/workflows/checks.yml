@@ -72,7 +72,8 @@ jobs:
           docker exec -i "$CC_POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < migrations/002-task-checkpoint.sql
           docker exec -i "$CC_POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < migrations/003-diagnosis.sql
           docker exec -i "$CC_POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < migrations/004-diagnosis-capacity.sql
+          docker exec -i "$CC_POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < migrations/005-global-control.sql
       - name: Actual IAM and checkpoint adapter SQL
         env:
           CC_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: node --test optimization_test.mjs diagnosis_identity_test.mjs
+        run: node --test optimization_test.mjs && node --test diagnosis_identity_test.mjs

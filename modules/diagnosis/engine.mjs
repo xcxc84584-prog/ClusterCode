@@ -1,5 +1,6 @@
 import {createCommandRegistry,tokenize} from '../../contracts/public/command-parser.mjs';
 import {diagnosisCommands,diagnosisContract as c} from '../../contracts/public/diagnosis-identity-apis.mjs';
+import {controlCommands} from '../../contracts/public/control-apis.mjs';
 import {systemCommands} from '../../contracts/public/system-commands.mjs';
 import {iamCommands} from '../../contracts/public/iam-apis.mjs';
 import {taskCommands} from '../../contracts/public/task-apis.mjs';
@@ -11,10 +12,16 @@ const catalog=systemCommands.filter(d=>catalogOps.has(d.operation)).map(d=>({...
 const iam=iamCommands.map(d=>({...d,scope:'iam.manage',admin:true,apiId:'diagnosis.iam.'+d.operation}));
 const tasks=taskCommands.map(d=>({...d,scope:'task.read',admin:true,apiId:'task.status'}));
 const cleanup={path:'diagnosis task cleanup run',description:'Run bounded durable IAM cleanup.',params:[{name:'Confirm',type:'switch'}],scope:'task.run',admin:true,apiId:'diagnosis.task.cleanup'};
-const defs=[...diagnosisCommands,...catalog,...iam,...tasks,cleanup];
+const defs=[...diagnosisCommands,...catalog,...iam,...tasks,cleanup,...controlCommands];
 const allowed=(d,a)=>!!a&&a.scopes.includes(d.scope)&&(!d.admin||a.role==='admin')&&(!d.human||a.actorType!=='agent');
 const spec=d=>Object.fromEntries(d.params.map(p=>[p.name.toLowerCase(),{type:p.type,required:!!p.required}]));
+const sample=p=>p.type==='integer'?0:p.type==='switch'?true:p.type==='list'?['<id>']:p.type==='enum'?p.values[0]:'<'+p.name.toLowerCase()+'>';
+const requiredExample=d=>Object.fromEntries(d.params.filter(p=>p.required).map(p=>[p.name.toLowerCase(),sample(p)]));
 const examples={
+ 'diagnosis.parameter.get':{request:{id:'runtime.edge.netConcurrency'},response:{id:'runtime.edge.netConcurrency',value:32,revision:0}},
+ 'diagnosis.reset.global':{request:{dryrun:true},response:{id:'<plan-id>',scope:'global',revision:0,targets:['system.api.identity']}},
+ 'diagnosis.reset.precise':{request:{target:['system.api.identity'],dryrun:true},response:{id:'<plan-id>',revision:0,scope:'precise'}},
+ 'diagnosis.reset.partial':{request:{module:['net'],dryrun:true},response:{id:'<plan-id>',revision:0,scope:'partial'}},
  'diagnosis.identity.get':{request:{},response:{id:'<uuid>',role:'visitor',actorType:'user',scopes:['identity.read']}},
  'diagnosis.log.query':{request:{self:true,window:'12h'},response:{items:[],nextCursor:null}},
  'diagnosis.parameter.set':{request:{id:'runtime.edge.netConcurrency',value:'32',revision:0,confirm:true},response:{revision:1,value:32}},
@@ -34,7 +41,7 @@ export const engineContracts=[
  c('diagnosis.catalog','List executable command definitions for authenticated identity.',{}, {commands:'command metadata[]'}, {},{commands:[]}),
  c('diagnosis.complete','Return authorized command completions.',{line:'command prefix'},{items:'string[]'},{line:'agent token '},{items:['create','list']}),
  ...[...new Map(defs.filter(d=>d.apiId.startsWith('diagnosis.')).map(d=>[d.apiId,d])).values()].map(d=>{
-  const e=examples[d.apiId]??{request:{},response:{result:'<contract result>'}};
+  const e=examples[d.apiId]??{request:requiredExample(d),response:{result:'<contract result>'}};
   return c(d.apiId,d.description,spec(d),{result:'command-specific structured result'},e.request,e.response,deps[d.apiId]??[]);
  })
 ];
@@ -44,14 +51,14 @@ const fieldEntries=[
 ];
 const fieldById=id=>fieldEntries.find(f=>f.id.toLowerCase()===String(id).toLowerCase());
 const windowHours=value=>{if(value===undefined)return 12;const m=/^(\d{1,3})(h|d)$/.exec(value);if(!m)fail('INVALID_REQUEST','Use an hour or day window.');return Number(m[1])*(m[2]==='d'?24:1);};
-export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{},available=()=>true}){
+export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{},available=()=>true,controlHandlers={}}){
  const readGroup=(f,ctx)=>call(f.group==='iam'?'database.iam.policy':'database.runtime.get',{},ctx);
  const current=(f,p)=>({id:f.id,value:f.group==='iam'?p[f.key]:p.values[f.key],revision:p.revision,defaultValue:f.value,min:f.min,max:f.max,mode:'dynamic',description:f.description});
- const handlers={
+ const handlers={...controlHandlers,
   'diagnosis.identity.get':(_a,ctx)=>publicActor(ctx.actor),
   'diagnosis.log.query':(a,ctx)=>{
    if(ctx.actor.role!=='admin'&&a.user&&a.user!==ctx.actor.id)fail('PERMISSION_DENIED','Only your own logs are available.');
-   return call('database.diagnosis.logs',auditFilters({user:a.self||ctx.actor.role!=='admin'?ctx.actor.id:a.user,actorType:a.actortype,tokenId:a.agent,traceId:a.trace,transport:a.transport,event:a.event,at:a.at,hours:windowHours(a.window),limit:a.limit,cursor:a.cursor,consistency:a.consistency}),ctx);
+   return call('database.diagnosis.logs',auditFilters({user:a.self||ctx.actor.role!=='admin'?ctx.actor.id:a.user,actorType:a.actortype,tokenId:a.agent,traceId:a.trace,transport:a.transport,event:a.event,provider:a.provider,at:a.at,hours:windowHours(a.window),limit:a.limit,cursor:a.cursor,consistency:a.consistency}),ctx);
   },
   'diagnosis.health':async(_a,ctx)=>({edge:'active',iamPolicyRevision:(await call('database.iam.policy',{},ctx)).revision,runtimePolicyRevision:(await call('database.runtime.get',{},ctx)).revision,instanceStats:stats()}),
   'diagnosis.parameter.list':async(a,ctx)=>{
@@ -80,9 +87,9 @@ export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{},av
   const view=d.operation==='api identity get'?'list':d.operation.split(' ')[1];
   const ids=new Set(defs.filter(x=>allowed(x,ctx.actor)).map(x=>x.apiId));
   const all=ctx.actor.role==='admin'&&ctx.actor.actorType==='admin';
-  return apiList(a,view,contract=>all||ids.has(contract.id));
+  return apiList(a,view,contract=>all||ids.has(contract.id),ctx);
  };
- function commandDefs(actor){return defs.filter(d=>allowed(d,actor)&&available(d.apiId));}
+ function commandDefs(actor){return defs.filter(d=>allowed(d,actor)&&available(d.apiId)&&(!controlCommands.includes(d)||!!controlHandlers[d.apiId]));}
  const registries=new Map();
  function registry(actor){
   const key=JSON.stringify([actor.role,actor.actorType,[...actor.scopes].sort()]);

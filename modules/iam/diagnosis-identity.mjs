@@ -5,7 +5,7 @@ const adminScopes=permissions('admin');
 export function createDiagnosisIdentity({call,resolveBrowser,passwordHash,policy,now=Date.now,auditSink=()=>{}}){
  const verifier=createEdgeVerifier(passwordHash);
  const db=(op,args,ctx)=>call('database.diagnosis.'+op,args,ctx);
- const audit=(operation,outcome,actor,ctx,targetId)=>db('audit',{operation,outcome,principalId:actor?.id,principalType:actor?.role,actorType:actor?.actorType,tokenId:actor?.tokenId,targetId,transport:ctx.transport??'web',traceId:ctx.traceId},ctx);
+ const audit=(operation,outcome,actor,ctx,targetId)=>db('audit',{operation,outcome,principalId:actor?.id,principalType:actor?.role,actorType:actor?.actorType,tokenId:actor?.tokenId,targetId,provider:operation==='iam.admin.authenticate'?'cloudflare':undefined,transport:ctx.transport??'web',traceId:ctx.traceId},ctx);
  const completion=async(operation,actor,ctx,targetId)=>{try{await audit(operation,'ok',actor,{...ctx,signal:undefined,deadlineAt:Date.now()+policy().auditCompletionTimeoutMs},targetId);}catch{try{auditSink({event:'diagnosis.audit.failure',operation,traceId:ctx.traceId,principalId:actor.id,outcome:'failed'});}catch{}}};
  const owned=actor=>{if(!actor||actor.actorType==='agent')fail('PERMISSION_DENIED','A human identity is required.');return {owner:actor.id,role:actor.role};};
  const validId=id=>{if(!uuid(id))fail('INVALID_REQUEST','Invalid credential ID.');return id;};

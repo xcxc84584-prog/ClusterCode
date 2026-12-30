@@ -79,3 +79,24 @@ test('MCP tools advertised reflect delegation scope',async()=>{
  assert.ok(body.result.tools.some(t=>t.name==='diagnosis.execute'));
  assert.ok(!body.result.tools.some(t=>['diagnosis.status','diagnosis.describe','diagnosis.task'].includes(t.name)));
 });
+
+test('visitor placement cannot persist a newly generated principal at the wrong authority',async()=>{
+ const spec=topology(fake('a'),fake('b'));
+ const bad=createIdentityProfile({topology:spec,directory:{locate:async()=>({revision:7,group:'a'})},global});
+ await assert.rejects(bad.visitor({create:true,id:userB,hash:'visitor'}),e=>e.code==='ROUTE_UNAVAILABLE');
+ const good=createIdentityProfile({topology:spec,directory,global});
+ assert.equal((await good.visitor({create:true,id:userB,hash:'visitor'})).id,'b');
+});
+test('bounded admin ingress preserves recovery slot and rejects origin before policy I/O',async()=>{
+ const origin='https://test.invalid';let release,entered,reads=0;
+ const hold=new Promise(r=>release=r),wait=new Promise(r=>entered=r);
+ const gateway=createDiagnosisGateway({origin,policy:()=>({diagnosisConcurrency:1,diagnosisAdminConcurrency:1,diagnosisTimeoutMs:1000}),prepare:async()=>{reads++;},invoke:async id=>{
+  if(id==='iam.admin.authenticate')return {token:'A'.repeat(43),expiresAt:new Date(Date.now()+60000).toISOString()};
+  if(id==='iam.diagnosis.resolve'){entered();await hold;return {id:userA};}return {};
+ }});
+ const request=(path,originHeader=origin)=>new Request(origin+path,{method:'POST',headers:{Origin:originHeader,'Content-Type':'application/json'},body:'{}'});
+ assert.equal((await gateway(request('/api/diagnosis/execute','https://evil.invalid'))).status,403);assert.equal(reads,0);
+ const pending=gateway(request('/api/diagnosis/execute'));await wait;
+ assert.equal((await gateway(request('/api/diagnosis/execute'))).status,429);
+ assert.equal((await gateway(request('/api/diagnosis/admin'))).status,200);release();assert.equal((await pending).status,200);
+});

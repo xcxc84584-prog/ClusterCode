@@ -12,7 +12,7 @@ export const diagnosisCommands=[
  cmd('agent token describe','Read own delegated token metadata.',[str('Id',true)],'agent.manage','iam.agent.token.describe',false,true),
  cmd('agent token revoke','Revoke owned token(s).',[str('Id'),sw('All')],'agent.manage','iam.agent.token.revoke',false,true),
  cmd('agent token history','Read own agent audit records.',[str('Id',true),num('Hours'),num('Limit'),str('Cursor')],'agent.manage','iam.agent.token.history',false,true),
- cmd('log event list','Read bounded identity audit records.',[sw('Self'),str('User'),str('ActorType'),str('Agent'),str('Trace'),str('Transport'),str('Window'),str('At'),str('Event'),num('Limit'),str('Cursor'),choice('Consistency',['strong','eventual'])],'log.read','diagnosis.log.query'),
+ cmd('log event list','Read bounded identity audit records.',[sw('Self'),str('User'),str('ActorType'),str('Agent'),str('Trace'),str('Transport'),str('Window'),str('At'),str('Event'),str('Provider'),num('Limit'),str('Cursor'),choice('Consistency',['strong','eventual'])],'log.read','diagnosis.log.query'),
  cmd('database identity topology','Inspect DB02 identity authority placement and node metrics.',[],'system.read','database.identity.topology',true),
  cmd('database identity shard plan','Plan an identity virtual bucket relocation (not execution).',[num('Shard',true),str('Target',true),num('Revision',true)],'system.read','database.identity.plan',true),
  cmd('net provider list','List active edge provider routes.',[],'net.read','net.provider.list',true),
@@ -44,6 +44,6 @@ export const diagnosisIdentityContracts=[
  c('database.diagnosis.list','Page owned delegated credentials.',{owner:'UUID',role:'role',limit:'integer',cursor:'UUID?'},page,{limit:20},{items:[],nextCursor:null}),
  c('database.diagnosis.describe','Read owned delegation.',{owner:'UUID',role:'role',id:'UUID'},'metadata or null',{id:'<uuid>'},null),
  c('database.diagnosis.revoke','Revoke by verified ownership or exact credential digest.',{owner:'UUID?',role:'role?',id:'UUID?',all:'boolean?',hash:'digest?',kind:'admin|agent'},{revoked:'integer'},{id:'<uuid>',kind:'agent'},{revoked:1}),
- c('database.diagnosis.audit','Persist actor-aware audit without raw command arguments.',{principalId:'UUID?',principalType:'role?',actorType:'string?',tokenId:'UUID?',targetId:'UUID?',transport:'string',operation:'string',outcome:'string',traceId:'UUID'},'void',{operation:'diagnosis.identity.get',outcome:'ok'},null),
- c('database.diagnosis.logs','Bounded paginated actor audit.',{user:'UUID?',actorType:'string?',tokenId:'UUID?',traceId:'UUID?',transport:'string?',event:'string?',at:'ISO 8601 timestamp?',consistency:'strong|eventual',hours:'integer',limit:'integer',cursor:'string?'},{items:'audit records[]',nextCursor:'string|null'},{hours:12,limit:20},{items:[],nextCursor:null})
+ c('database.diagnosis.audit','Persist actor-aware audit without raw command arguments.',{principalId:'UUID?',principalType:'role?',actorType:'string?',tokenId:'UUID?',targetId:'UUID?',provider:'string?',transport:'string',operation:'string',outcome:'string',traceId:'UUID'},'void',{operation:'diagnosis.identity.get',outcome:'ok'},null),
+ c('database.diagnosis.logs','Bounded paginated actor audit.',{user:'UUID?',actorType:'string?',tokenId:'UUID?',traceId:'UUID?',transport:'string?',event:'string?',provider:'string?',at:'ISO 8601 timestamp?',consistency:'strong|eventual',hours:'integer',limit:'integer',cursor:'string?'},{items:'audit records[]',nextCursor:'string|null'},{hours:12,limit:20},{items:[],nextCursor:null})
 ];

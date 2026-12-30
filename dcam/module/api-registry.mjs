@@ -135,5 +135,5 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
     return paginate(selected.map(entry),query,state.revision+':'+generation+':granted');
   }
   return {invokeInternal(id,args,context={}){const r=get(id);if(!r.handler)fail('SERVICE_UNAVAILABLE','API is not bound.');return dispatch(id,r.handler,args,{...context,principal:undefined});},register,bind,list,listGranted,revision:()=>state.revision,generation:()=>generation,
-    identity:id=>entry(get(id)),setIdentity:change,resetAll,checkExtension,invokeExtension};
+    replaceState(next){if(!revisionOf(next.revision)||!plain(next.identities))fail('INVALID_STATE','Invalid authority state.');if(next.revision>=state.revision)state=clone({revision:next.revision,identities:next.identities});},identity:id=>entry(get(id)),setIdentity:change,resetAll,checkExtension,invokeExtension};
 }

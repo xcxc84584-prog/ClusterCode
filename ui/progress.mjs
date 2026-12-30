@@ -9,7 +9,7 @@ export function createInlineProgress(host,{delayMs=defaults.uiProgressDelayMs}={
     const id=++generation;clearTimeout(timer);host.hidden=true;
     let done=0,max=Number.isFinite(total)&&total>0?total:null;
     function paint(){label.textContent=text;if(max===null)bar.removeAttribute('value');else{bar.max=max;bar.value=done;}}
-    paint();timer=setTimeout(()=>{if(id===generation)host.hidden=false;},delayMs);
+    paint();timer=setTimeout(()=>{if(id===generation)host.hidden=false;},typeof delayMs==='function'?delayMs():delayMs);
     return {update(value,newTotal=max){if(id===generation&&Number.isFinite(newTotal)&&newTotal>0&&Number.isFinite(value)){max=newTotal;done=Math.max(0,Math.min(max,value));paint();}},finish(){if(id===generation){generation++;clearTimeout(timer);host.hidden=true;}}};
   }};
 }

@@ -1,3 +1,4 @@
+import {createControlStore} from './control-store.mjs';
 import {createDiagnosisStore} from './diagnosis-store.mjs';
 import {neon} from '@neondatabase/serverless';
 import {runtimePolicyDefaults as defaults,runtimePolicyFields} from '../../contracts/public/iam-policy.mjs';
@@ -21,7 +22,7 @@ export function createNeonIdentityStore({url,sql:injectedSql}={}){
   const taskId=id=>{if(id!==cleanupTaskId)fail('UNKNOWN_TASK','Unknown task.');};
   const taskView=row=>row?{id:row.id,state:row.state,revision:row.revision,checkpoint:row.checkpoint,updatedAt:row.updated_at}:null;
   return {
-    ...createDiagnosisStore(sql),
+    ...createDiagnosisStore(sql),...createControlStore(sql),
     async runtimeGet(){const row=one(await sql`SELECT revision,settings AS "values" FROM cc_runtime_policy WHERE singleton`);if(!row)fail('SERVICE_UNAVAILABLE','Runtime policy missing.');return {revision:row.revision,values:{...defaults,...row.values}};},
     async runtimeConfigure({revision,patch}){if(!patch||!Object.keys(patch).length||Object.entries(patch).some(([key,value])=>!runtimePolicyFields.some(f=>f.key===key&&Number.isInteger(value)&&value>=f.min&&value<=f.max)))fail('INVALID_VALUE','Invalid runtime policy patch.');const row=one(await sql`UPDATE cc_runtime_policy SET revision=revision+1,settings=settings||${JSON.stringify(patch)}::jsonb WHERE singleton AND revision=${revision} RETURNING revision,settings AS "values"`);if(!row)fail('REVISION_CONFLICT','Refresh runtime policy.');return {revision:row.revision,values:{...defaults,...row.values}};},
     async policy(){const p=one(await sql`SELECT revision,visitor_days AS "visitorDays",visitor_touch_min AS "visitorTouchMin",session_minutes AS "sessionMinutes",oauth_seconds AS "oauthSeconds",timeout_ms AS "timeoutMs" FROM cc_iam_policy WHERE singleton`);if(!p)fail('SERVICE_UNAVAILABLE','Identity schema is not initialized.');return p;},
