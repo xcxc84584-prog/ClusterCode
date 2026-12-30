@@ -7,19 +7,22 @@ import {openStateDirectory} from './state-file.mjs';
 
 const args=process.argv.slice(2),web=args[0]==='--web';
 const port=web?Number(args[1]??8766):0;
+const origin=process.env.CLUSTER_ADMIN_ORIGIN;
+const host=process.env.CLUSTER_ADMIN_HOST??'127.0.0.1';
+if(web&&host!=='127.0.0.1'&&!origin)throw new Error('Set CLUSTER_ADMIN_ORIGIN for remote administrator access.');
 if(web&&(!Number.isInteger(port)||port<1024||port>65535))throw new Error('Invalid port.');
-if(web&&Object.hasOwn(process.env,'CLUSTER_ADMIN_PASSWORD'))throw new Error('Password authentication is not implemented. Unset CLUSTER_ADMIN_PASSWORD before starting the local development service.');
+if(web&&Object.hasOwn(process.env,'CLUSTER_ADMIN_PASSWORD'))throw new Error('Password authentication is not implemented. Unset CLUSTER_ADMIN_PASSWORD before starting the administrator service.');
 const state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-code-admin');
-const token=Symbol('local administrator');
-const system=createSystem({...state,authorize:credential=>credential===token?{id:'local-admin',role:'admin'}:null});
+const token=Symbol('administrator');
+const system=createSystem({...state,authorize:credential=>credential===token?{id:'administrator',role:'admin'}:null});
 const database=installDatabase(system,{...state.database,audit:state.audit,healthIntervalMs:5000});
 const source=system.source(token);
 process.once('exit',state.close);
 if(web){
-  const server=createAdminWeb({source});
-  server.listen(port,'127.0.0.1',()=>{
-    console.log('Local Diagnosis: http://127.0.0.1:'+port+'/ClusterCode/diagnosis/');
-    console.log('Development login: enter /admin "" in the command window. Loopback only; no password authentication.');
+  const server=createAdminWeb({source,origin});
+  server.listen(port,host,()=>{
+    console.log('Administrator Diagnosis: '+(origin??'http://127.0.0.1:'+port).replace(/\/$/,'')+'/ClusterCode/diagnosis/');
+    console.log('Administrator login: enter /admin "" in the command window. Password authentication is pending; restrict access at the network/ingress.');
   });
   const stop=()=>server.close(async()=>{try{await database.close();}finally{state.close();process.exitCode=0;}});
   process.once('SIGINT',stop);process.once('SIGTERM',stop);

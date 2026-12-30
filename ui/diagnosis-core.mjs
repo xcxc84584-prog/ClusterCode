@@ -12,7 +12,7 @@ const xy=[str('X',true),str('Y',true)];
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
 // Reserved transport commands, separate from the extensible diagnosis registry.
 export const isAdminLogin=line=>/^\s*\/admin(?=$|[\s"'])/i.test(line);
-const adminHelp='SYNTAX\n  /admin "" (or /admin)\n  /logout\n\nLocal development login only. Password authentication is not implemented.';
+const adminHelp='SYNTAX\n  /admin "" (or /admin)\n  /logout\n\nFull administrator session. Password authentication is not implemented.';
 const table=(rows,columns)=>{
   if(!rows.length)return '—';
   const rendered=rows.map(r=>columns.map(c=>String(r[c]??'—')));

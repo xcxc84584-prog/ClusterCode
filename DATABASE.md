@@ -21,7 +21,7 @@ Node 22+, npm ci. Use dedicated Neon databases/branches for separate data/backup
     npm ci
     node backend/admin.mjs --web 8766
 
-Open local terminal URL, enter /admin "". Development-only session; no public passwordless service.
+Open the administrator Diagnosis URL and enter /admin "". Configure CLUSTER_ADMIN_HOST and CLUSTER_ADMIN_ORIGIN for remote access on a restricted management network or protected ingress (SYSTEM_API.md). No public passwordless service.
 
 Example placeholders, refresh revision after each topology mutation:
 
