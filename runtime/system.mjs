@@ -122,14 +122,14 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{},fa
       const args=validateArgs(def,request.args??{});
       const mutation=external?.def.mutation===true||/^api identity (set|reset)$/.test(def.operation)||/^reset (precise|partial|global)$/.test(def.operation)&&!args.dryrun;
       const traceId=randomUUID(),started=Date.now();
-      record({event:'system.management.request',operation:def.operation,actor:actor.id,traceId,mutation});
+      record({event:'system.management.request',operation:def.operation,actor:actor.id,principalId:actor.id,principalType:actor.role,traceId,mutation});
       try{
         if(external?.def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');
         const result=external?await api.invokeInternal(external.apiId,args,{actor,signal,traceId}):await api.invokeInternal('system.'+def.operation.replaceAll(' ','.'),args,{actor,signal,traceId});
-        record({event:'system.management.result',operation:def.operation,actor:actor.id,traceId,mutation,durationMs:Date.now()-started,outcome:'ok'});
+        record({event:'system.management.result',operation:def.operation,actor:actor.id,principalId:actor.id,principalType:actor.role,traceId,mutation,durationMs:Date.now()-started,outcome:'ok'});
         return result;
       }catch(error){
-        record({event:'system.management.result',operation:def.operation,actor:actor.id,traceId,mutation,durationMs:Date.now()-started,outcome:'failed',code:error.code??'ERROR'});
+        record({event:'system.management.result',operation:def.operation,actor:actor.id,principalId:actor.id,principalType:actor.role,traceId,mutation,durationMs:Date.now()-started,outcome:'failed',code:error.code??'ERROR'});
         throw error;
       }
     }};

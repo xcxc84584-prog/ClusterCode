@@ -14,10 +14,12 @@ import { createLogger } from './logger.mjs';
 import { createVirtualList } from './virtual-list.mjs';
 import { createRoomStore } from './room-store.mjs';
 import { createAgentIndex } from './agent-index.mjs';
+import {createAuthUI} from './auth.mjs';
+import {createLoader} from './loader.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 export function mountApp({
   agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger(),
-  attachmentLimits = {count:64, bytes:100 * 1024 * 1024}
+  attachmentLimits = {count:64, bytes:100 * 1024 * 1024}, authEnabled = false
 } = {}) {
   const store=createPreferenceStore();
   let lang = store.get('lang', 'zh-TW');
@@ -709,11 +711,14 @@ export function mountApp({
     remember();lang=locale;logger.emit('ui.language.changed',{language:lang});
     copy=translations(lang);apply();render();UI.close();return true;
   }
+  const loader=createLoader();
+  const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader});
   function menu() {
-    UI.modal(UI.item('language', t('language'), 'language') +
+    UI.modal(auth.markup()+UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + '<p class="small">'+esc(t('executionUnavailable'))+'</p>', true);
   }
   const actions = {
+    account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),
     close: UI.close,
     agentCard: cardUI.action,
     agentDelete:id=>{if(!agents.get(id))return;UI.close();removeAgent(id);restoreCurrent();},
@@ -818,8 +823,9 @@ export function mountApp({
   });
   document.querySelector('#settings .icon').outerHTML = icon('⚙');
   document.querySelector('#sideToggle .icon').outerHTML = icon('▥');
-  apply();
-  render();
+  const boot=loader.start(['載入中','Loading','Chargement','読み込み中','Cargando','लोड हो रहा है'][locales.indexOf(lang)]||'Loading', authEnabled?2:1);
+  try{apply();render();boot.update(1);}catch(error){boot.finish();throw error;}
+  void auth.ensure().finally(()=>{boot.update(authEnabled?2:1);boot.finish();if(auth.callbackFailed())auth.show();});
   logger.emit('ui.init');
   window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}));
   window.addEventListener('unhandledrejection', () => logger.emit('ui.runtime.error', {source:'unhandledrejection'}));

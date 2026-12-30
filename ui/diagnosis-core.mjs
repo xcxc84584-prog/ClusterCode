@@ -1,3 +1,4 @@
+import {iamCommands} from '../contracts/public/iam-apis.mjs';
 import {fabricCommands} from './fabric-commands.mjs';
 import { createCommandRegistry } from './diagnosis-command.mjs';
 import { createWindows,RANGES,TYPES } from './diagnosis-windows.mjs';
@@ -14,7 +15,7 @@ const xy=[str('X',true),str('Y',true)];
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
 // Reserved transport commands, separate from the extensible diagnosis registry.
 export const isAdminLogin=line=>/^\s*\/admin(?=$|[\s"'])/i.test(line);
-const adminHelp='SYNTAX\n  /admin "" (or /admin)\n  /logout\n\nFull administrator session. Password authentication is not implemented.';
+const adminHelp='SYNTAX\n  /admin "password" (or /admin for password prompt)\n  /logout\n\nFull administrator session. Password authentication required.';
 const table=(rows,columns)=>{
   if(!rows.length)return '—';
   const rendered=rows.map(r=>columns.map(c=>String(r[c]??'—')));
@@ -50,7 +51,7 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       return await source.execute({path:'diagnosis '+path,args:{...p}},{signal:ctx.signal});
     });
   };
-  for(const definition of [...systemCommands,...databaseCommands,...parameterCommands,...fabricCommands])registry.register({...definition,run:(args,{signal}={})=>{
+  for(const definition of [...systemCommands,...databaseCommands,...parameterCommands,...fabricCommands,...iamCommands])registry.register({...definition,run:(args,{signal}={})=>{
     if(typeof source?.execute!=='function')fail('SOURCE_UNAVAILABLE','No management service connected.');
     return source.execute({path:definition.path,args:{...args}},{signal});
   }});
@@ -71,9 +72,10 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       if(/^\s*\/admin\s+-\?\s*$/i.test(line))return adminHelp;
       const match=line.trim().match(/^\/admin(?:\s+(?:"([^"]*)"|'([^']*)'))?$/i);
       if(!match)fail('INVALID_SYNTAX','Use /admin "" or /admin.');
-      if((match[1]??match[2]??'')!=='')fail('PASSWORD_NOT_CONFIGURED','Password login is not implemented; use /admin "".');
       if(typeof source?.login!=='function')fail('SOURCE_UNAVAILABLE','No administrator login service connected.');
-      return source.login('',context);
+      const password=match[1]??match[2]??await context.readPassword?.();
+      if(!password)fail('PASSWORD_REQUIRED','Administrator password required.');
+      return source.login(password,context);
     }
     if(/^\s*\/logout\s*$/i.test(line)){
       if(typeof source?.logout!=='function')fail('SOURCE_UNAVAILABLE','No administrator login service connected.');

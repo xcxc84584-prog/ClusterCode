@@ -116,6 +116,7 @@ def verify_admin(browser):
         origin=f"http://127.0.0.1:{port}"
         env=dict(os.environ, CLUSTER_ADMIN_STATE_DIR=state, CLUSTER_ADMIN_ORIGIN=origin, CLUSTER_ADMIN_HOST="0.0.0.0")
         env.pop("CLUSTER_ADMIN_PASSWORD",None)
+        env["CLUSTER_ADMIN_PASSWORD_HASH"]=subprocess.check_output(["node","scripts/admin-password.mjs"],input=b"test-password-value").decode().strip()
         process=subprocess.Popen(["node","backend/admin.mjs","--web",str(port)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         try:
             for _ in range(100):
@@ -138,12 +139,12 @@ def verify_admin(browser):
             output=page.locator("#diagOutput")
             expect(output).to_contain_text("ADMIN_LOGIN_REQUIRED")
             batch(page,['/admin "do-not-retain"'])
-            expect(output).to_contain_text("PASSWORD_NOT_CONFIGURED")
+            expect(output).to_contain_text("INVALID_CREDENTIALS")
             expect(output).not_to_contain_text("do-not-retain")
             editor=page.locator("#diagInput")
             editor.press("ArrowUp")
             expect(editor).not_to_contain_text("do-not-retain")
-            batch(page,['/admin ""',"system api list -Id system.api.available"])
+            batch(page,['/admin "test-password-value"',"system api list -Id system.api.available"])
             expect(output).to_contain_text('"status": "authenticated"')
             expect(output).to_contain_text('"role": "admin"')
             expect(output).to_contain_text('"mode": "administrator"')
@@ -167,7 +168,7 @@ def verify_admin(browser):
             batch(page,["/logout","system api list -Id system.api.available"])
             expect(output).to_contain_text('"status": "signed-out"')
             assert output.inner_text().count("ADMIN_LOGIN_REQUIRED")==2
-            batch(page,["/admin","system api list -Id system.api.available"])
+            batch(page,['/admin "test-password-value"',"system api list -Id system.api.available"])
             assert output.inner_text().count('"status": "authenticated"')==2
             assert not errors,errors
             context.close()

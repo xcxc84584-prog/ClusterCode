@@ -3,7 +3,7 @@ import {fail} from '../../contracts/primitives.mjs';
 
 export const HOUR=3600000;
 const maxWindow=31*24*HOUR;
-const labels={trace:'traceId',event:'event',id:'id',model:'model',api:'api',owner:'owner',outcome:'outcome',user:'actor',level:'level'};
+const labels={trace:'traceId',event:'event',id:'id',model:'model',api:'api',owner:'owner',outcome:'outcome',principaltype:'principalType',level:'level'};
 const validTag=/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 export function filters(args){
   const pairs=Object.entries(labels).filter(([k])=>args[k]!==undefined).map(([k,v])=>[v,args[k]]);
@@ -13,7 +13,7 @@ export function filters(args){
     pairs.push([key,value]);
   }
   const search=args.search?.toLowerCase();
-  return row=>pairs.every(([key,value])=>Object.hasOwn(row,key)&&['string','number','boolean'].includes(typeof row[key])&&String(row[key])===value)&&(!search||['event','api','model','id','traceId','owner'].some(k=>typeof row[k]==='string'&&row[k].toLowerCase().includes(search)));
+  return row=>(args.user===undefined||row.principalId===args.user||row.actor===args.user)&&pairs.every(([key,value])=>Object.hasOwn(row,key)&&['string','number','boolean'].includes(typeof row[key])&&String(row[key])===value)&&(!search||['event','api','model','id','traceId','owner'].some(k=>typeof row[k]==='string'&&row[k].toLowerCase().includes(search)));
 }
 export function pageLimit(limit=20){
   if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail('INVALID_LIMIT','Limit must be 1–100.');

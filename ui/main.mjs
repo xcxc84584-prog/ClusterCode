@@ -1,3 +1,3 @@
 import { mountApp } from './app.mjs';
 
-mountApp();
+mountApp({authEnabled:document.querySelector('meta[name=cc-auth-enabled]')?.content==='true'});

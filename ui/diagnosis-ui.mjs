@@ -69,6 +69,11 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     }
   }
   const core=createDiagnosis({source,dataDefinitions,onChartChange:updateChart});
+  function readPassword(){return new Promise(resolve=>{
+    const dialog=document.createElement('dialog'),form=document.createElement('form'),label=document.createElement('label'),field=document.createElement('input'),button=document.createElement('button');
+    label.textContent='Administrator password';field.type='password';field.autocomplete='current-password';field.required=true;button.type='submit';button.textContent=t[0];label.append(field);form.append(label,button);dialog.append(form);document.body.append(dialog);
+    const finish=value=>{field.value='';dialog.close();dialog.remove();resolve(value);};form.addEventListener('submit',e=>{e.preventDefault();finish(field.value);});dialog.addEventListener('cancel',e=>{e.preventDefault();finish('');});dialog.showModal();field.focus();
+  });}
   async function executeBatch(){
     if(batch||disposed)return;
     const raw=readInput();
@@ -86,7 +91,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
         if(controller.signal.aborted)break;
         append('CC:\\> '+(isAdminLogin(line)?'/admin [redacted]':line),'diag-command');
         try{
-          const result=await core.execute(line,{signal:controller.signal});
+          const result=await core.execute(line,{signal:controller.signal,readPassword});
           if(controller.signal.aborted)break;
           if(result?.clear)clear();else if(result!=null)append(result);
         }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}
@@ -210,6 +215,6 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   }
   input.addEventListener('keydown',inputKey);input.addEventListener('beforeinput',beforeInput);input.addEventListener('paste',paste);input.addEventListener('input',scrolledInput);terminal.addEventListener('click',clickedTerminal);
   divider.addEventListener('pointerdown',down);divider.addEventListener('pointermove',move);divider.addEventListener('pointerup',end);divider.addEventListener('pointercancel',end);divider.addEventListener('lostpointercapture',end);divider.addEventListener('keydown',dividerKey);
-  append(t[2]);if(source?.login)append('/admin ""  ·  /logout  ·  help /admin');focusInput();
+  append(t[2]);if(source?.login)append('/admin  ·  /logout  ·  help /admin');focusInput();
   return {...core,executeBatch,dispose(){disposed=true;stopBatch();core.dispose();observer?.disconnect();input.removeEventListener('keydown',inputKey);input.removeEventListener('beforeinput',beforeInput);input.removeEventListener('paste',paste);input.removeEventListener('input',scrolledInput);terminal.removeEventListener('click',clickedTerminal);divider.removeEventListener('pointerdown',down);divider.removeEventListener('pointermove',move);divider.removeEventListener('pointerup',end);divider.removeEventListener('pointercancel',end);divider.removeEventListener('lostpointercapture',end);divider.removeEventListener('keydown',dividerKey);}};
 }
