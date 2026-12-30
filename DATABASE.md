@@ -122,3 +122,14 @@ runner's topology is temporary, not a shared production coordinator.
 Public Pages remains static; there is no public passwordless admin backend.
 
 Scoped maintenance: shard migration, backup and restore now exclude the affected shard(s), while unrelated data requests continue. See [DCAM_ARCHITECTURE.md](DCAM_ARCHITECTURE.md). A single topology editor remains, with global exclusion for reload/reset.
+
+
+## DB02 relational IAM identity placement (Diagnosis V2)
+
+The KV coordinator above and relational IAM use the same DCMA fixed-bucket and routing primitives
+but distinct transactional capabilities. Identity requests run through `runtime/identity-profile.mjs`;
+the default 256 virtual buckets resolve to one existing DB02 authority. Use
+`database identity topology` and `database identity shard plan` in edge Diagnosis. The latter is
+a read-only plan, not KV migration or SQL relocation. Multi-authority activation requires a real
+durable identity directory, global aggregation/cleanup, and fenced relational migration. Replica
+read admission requires fresh verified lag and explicit eventual log reads. See DIAGNOSIS_V2.md.

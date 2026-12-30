@@ -1,0 +1,58 @@
+import {fail} from '../../contracts/primitives.mjs';
+import {createEdgeVerifier,digest,secret,validSecret} from './edge-password.mjs';
+import {ADMIN_ID,uuid,permissions,auditFilters} from '../../contracts/public/diagnosis-policy.mjs';
+const adminScopes=permissions('admin');
+export function createDiagnosisIdentity({call,resolveBrowser,passwordHash,policy,now=Date.now,auditSink=()=>{}}){
+ const verifier=createEdgeVerifier(passwordHash);
+ const db=(op,args,ctx)=>call('database.diagnosis.'+op,args,ctx);
+ const audit=(operation,outcome,actor,ctx,targetId)=>db('audit',{operation,outcome,principalId:actor?.id,principalType:actor?.role,actorType:actor?.actorType,tokenId:actor?.tokenId,targetId,provider:operation==='iam.admin.authenticate'?'cloudflare':undefined,transport:ctx.transport??'web',traceId:ctx.traceId},ctx);
+ const completion=async(operation,actor,ctx,targetId)=>{try{await audit(operation,'ok',actor,{...ctx,signal:undefined,deadlineAt:Date.now()+policy().auditCompletionTimeoutMs},targetId);}catch{try{auditSink({event:'diagnosis.audit.failure',operation,traceId:ctx.traceId,principalId:actor.id,outcome:'failed'});}catch{}}};
+ const owned=actor=>{if(!actor||actor.actorType==='agent')fail('PERMISSION_DENIED','A human identity is required.');return {owner:actor.id,role:actor.role};};
+ const validId=id=>{if(!uuid(id))fail('INVALID_REQUEST','Invalid credential ID.');return id;};
+ async function resolveCredential(token,kind,ctx){
+  if(!validSecret(token))fail('INVALID_IDENTITY','Invalid or expired credential.');
+  const row=await db('resolve',{hash:await digest(token),kind},ctx);
+  if(!row||row.role==='admin'&&(!verifier.configured||row.generation!==await verifier.generation()))fail('INVALID_IDENTITY','Invalid or expired credential.');
+  const scopes=row.scopes.filter(s=>permissions(row.role).includes(s));
+  return {id:row.owner,role:row.role,actorType:kind==='agent'?'agent':'admin',tokenId:row.id,scopes,expiresAt:row.expiresAt};
+ }
+ async function issue(actor,kind,args,ctx){
+  const p=policy(),scope=kind==='admin'?adminScopes:args.scope??permissions(actor.role).filter(s=>s!=='agent.manage');
+  if(!Array.isArray(scope)||!scope.length||scope.some(s=>!permissions(actor.role).includes(s)||kind==='agent'&&s==='agent.manage'))fail('PERMISSION_DENIED','Invalid delegated scope.');
+  const ttl=kind==='admin'?p.adminSessionSeconds:args.ttl===undefined?Math.min(p.agentTokenDefaultSeconds,p.agentTokenMaxSeconds):parseTTL(args.ttl);
+  if(!Number.isInteger(ttl)||ttl<60||ttl>86400||kind==='agent'&&ttl>p.agentTokenMaxSeconds)fail('INVALID_REQUEST','Token lifetime must be 1 minute to configured maximum (24h cap).');
+  // Visitor delegation cannot outlive the visitor identity. Admin delegates may
+  // outlive the issuing browser session, but are invalidated by password rotation.
+  const seconds=actor.role==='visitor'?Math.min(ttl,Math.floor((Date.parse(actor.expiresAt)-now())/1000)):ttl;
+  if(!Number.isInteger(seconds)||seconds<60)fail('INVALID_IDENTITY','Identity expires too soon.');
+  const name=args.name??(kind==='admin'?'Administrator session':'Agent');
+  if(typeof name!=='string'||!name.trim()||name.length>80)fail('INVALID_REQUEST','Invalid token name.');
+  const token=secret(),id=crypto.randomUUID(),generation=actor.role==='admin'?await verifier.generation():null;
+  const row=await db('issue',{id,hash:await digest(token),owner:actor.id,role:actor.role,kind,name,scopes:[...new Set(scope)],seconds,generation,maxActive:kind==='admin'?p.adminSessionMaxActive:p.agentTokenMaxActive,replaceHash:kind==='admin'&&validSecret(args.replaceToken)?await digest(args.replaceToken):null},ctx);
+  return {...row,token};
+ }
+ function parseTTL(value){const m=/^(\d{1,5})([smhd])$/.exec(value??'');return m?Number(m[1])*({s:1,m:60,h:3600,d:86400}[m[2]]):NaN;}
+ return {
+  async authenticate({password,replaceToken},ctx){
+   if(!verifier.configured)fail('SERVICE_UNAVAILABLE','Administrator password is not configured.');
+   const actor={id:ADMIN_ID,role:'admin',actorType:'admin',scopes:adminScopes};
+   if(!await verifier.verify(password)){await audit('iam.admin.authenticate','failed',actor,ctx);fail('INVALID_CREDENTIALS','Invalid administrator credentials.');}
+   const reply=await issue(actor,'admin',{replaceToken},ctx);await completion('iam.admin.authenticate',{...actor,tokenId:reply.id},ctx,reply.id);return reply;
+  },
+  async logout({token},ctx){if(!validSecret(token))return {revoked:false};const hash=await digest(token),row=await db('resolve',{hash,kind:'admin'},ctx);const revoked=!!(await db('revoke',{hash,kind:'admin'},ctx)).revoked;if(row&&revoked)await completion('iam.admin.logout',{id:row.owner,role:row.role,actorType:'admin',tokenId:row.id},ctx,row.id);return {revoked};},
+  async resolve({mode,token,visitorToken,userToken},ctx){
+   if(mode==='agent')return resolveCredential(token,'agent',ctx);
+   if(mode==='admin')return resolveCredential(token,'admin',ctx);
+   if(mode!=='user')fail('INVALID_IDENTITY','Invalid mode.');
+   const {identity}=await resolveBrowser({visitorToken,userToken,touch:false,readOnly:true},ctx);
+   if(!identity)fail('INVALID_IDENTITY','Current visitor or user session required.');
+   return {id:identity.id,role:identity.type,actorType:'user',scopes:permissions(identity.type),expiresAt:identity.expiresAt};
+  },
+  validate:({token},ctx)=>resolveCredential(token,'agent',ctx),
+  create:(args,ctx)=>{owned(ctx.actor);return issue(ctx.actor,'agent',args,ctx);},
+  list:(args,ctx)=>{const limit=args.limit??20;if(!Number.isInteger(limit)||limit<1||limit>100)fail('INVALID_REQUEST','Invalid limit.');return db('list',{...owned(ctx.actor),limit,cursor:args.cursor?validId(args.cursor):null},ctx);},
+  async describe(args,ctx){const row=await db('describe',{...owned(ctx.actor),id:validId(args.id)},ctx);if(!row)fail('PERMISSION_DENIED','Credential not found.');return row;},
+  revoke(args,ctx){if(!!args.all===!!args.id)fail('INVALID_REQUEST','Specify either -Id or -All.');return db('revoke',{...owned(ctx.actor),kind:'agent',id:args.id?validId(args.id):null,all:!!args.all},ctx);},
+  history(args,ctx){const {owner}=owned(ctx.actor);return db('logs',auditFilters({user:owner,tokenId:validId(args.id),hours:args.hours,limit:args.limit,cursor:args.cursor}),ctx);}
+ };
+}

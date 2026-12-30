@@ -189,7 +189,7 @@ def verify_responsive(browser):
     page.set_viewport_size({"width":320,"height":568})
     for language in range(6):
         page.locator("#settings").click()
-        assert page.locator('#settingsDialog [data-act="diagnosis"]').count() == 0
+        assert page.locator('#settingsDialog [data-act="diagnosisOpen"]').count() == 0
         page.locator('[data-act="language"]').click()
         page.locator(f'[data-act="lang:{language}"]').click()
         assert page.locator("#draft").input_value() == "Draft survives rotation and resizing"
@@ -762,7 +762,8 @@ def verify_settings_loader_layout(browser):
         expect(detail).to_have_attribute("title", long_name if i%2 else detail.inner_text())
         expect(account.locator("svg path")).to_have_attribute("d",paths["exit" if i%2 else "login"])
         rows=menu.locator(".item")
-        assert rows.count()==3 and rows.last.get_attribute("data-act")=="account"
+        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","diagnosisOpen","account"]
+        expect(menu.locator('[data-act="diagnosisOpen"]')).to_be_visible()
         assert menu.evaluate("el=>el.offsetWidth")<=252
         pop=menu.evaluate("el=>getComputedStyle(el).animationName")
         assert pop==("none" if i==3 else "settings-pop"),pop

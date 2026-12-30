@@ -2,6 +2,9 @@
 import {databaseMetrics} from './database-commands.mjs';
 const DEFAULTS=[
   ...databaseMetrics,
+  {id:'provider.audit.id',label:'Provider',kind:'category',dataset:'provider-audit',grain:['provider']},
+  {id:'provider.audit.count',label:'Observed audit events',kind:'number',dataset:'provider-audit',unit:'events',grain:['provider']},
+  {id:'provider.audit.failed',label:'Failed audit events',kind:'number',dataset:'provider-audit',unit:'events',grain:['provider']},
   {id:'time',label:'Time',kind:'time',dataset:'*',grain:['time']},
   {id:'supplier',label:'Supplier',kind:'category',dataset:'request',grain:['supplier']},
   {id:'database.node',label:'Database node',kind:'category',dataset:'database',grain:['node']},

@@ -1,5 +1,6 @@
+import {createPublicConfig} from './global-config.mjs';
 import {createInlineProgress} from './progress.mjs';
-import { createDiagnosis,isAdminLogin } from './diagnosis-core.mjs';
+import { createDiagnosis,isCredentialCommand } from './diagnosis-core.mjs';
 import { plotMarkup } from './diagnosis-plot.mjs';
 import { palette, normalizeAppearance } from './starlight.mjs';
 
@@ -69,7 +70,8 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
       draw(panel,w);
     }
   }
-  const progress=createInlineProgress($('diagProgress'));
+  const config=createPublicConfig({enabled:!!source?.remote});config.start();
+  const progress=createInlineProgress($('diagProgress'),{delayMs:()=>config.snapshot().uiProgressDelayMs});
   const core=createDiagnosis({source,dataDefinitions,onChartChange:updateChart});
   function readPassword(){return new Promise(resolve=>{
     const dialog=document.createElement('dialog'),form=document.createElement('form'),label=document.createElement('label'),field=document.createElement('input'),button=document.createElement('button');
@@ -83,7 +85,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     if(raw.length>MAX_BATCH_CHARS){append('BATCH_LIMIT: 32768 characters.','diag-error');return;}
     const lines=raw.split(/\r?\n/).map(s=>s.trim()).filter(s=>s&&!s.startsWith('#'));
     if(lines.length>MAX_COMMANDS){append('BATCH_LIMIT: 100 commands.','diag-error');return;}
-    const safeLines=raw.split(/\r?\n/).filter(line=>!isAdminLogin(line)).join('\n');
+    const safeLines=raw.split(/\r?\n/).filter(line=>!isCredentialCommand(line)).join('\n');
     if(safeLines.trim()){history.push(safeLines);if(history.length>100)history.shift();}
     historyIndex=history.length;draft='';
     writeInput('');prompt.setAttribute('aria-busy','true');
@@ -92,11 +94,11 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     try{
       for(const line of lines){
         if(controller.signal.aborted)break;
-        append('CC:\\> '+(isAdminLogin(line)?'/admin [redacted]':line),'diag-command');
+        append('CC:\\> '+(isCredentialCommand(line)?(/^\s*\/?admin/i.test(line)?'/admin [redacted]':'agent [redacted]'):line),'diag-command');
         try{
           const result=await core.execute(line,{signal:controller.signal,readPassword});
           if(controller.signal.aborted)break;
-          if(result?.clear)clear();else if(result!=null)append(result);
+          if(result?.mode&&result?.identity){clear();core.resetChart();history=[];historyIndex=0;draft='';root.querySelector('.diag-prompt').textContent='['+result.mode.toUpperCase()+':'+result.identity.role.toUpperCase()+'] >';append(result);}else if(result?.clear)clear();else if(result!=null)append(result);
         }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}finally{job.update(++done);}
       }
       if(controller.signal.aborted)append(t[10]);
@@ -185,7 +187,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
       const raw=readInput();
       if(raw.includes('\n')&&!e.altKey)return;
       e.preventDefault();if(!history.length)return;
-      if(historyIndex===history.length)draft=raw.split(/\r?\n/).filter(line=>!isAdminLogin(line)).join('\n');
+      if(historyIndex===history.length)draft=raw.split(/\r?\n/).filter(line=>!isCredentialCommand(line)).join('\n');
       historyIndex=clamp(historyIndex+(e.key==='ArrowUp'?-1:1),0,history.length);
       writeInput(historyIndex===history.length?draft:history[historyIndex]);
     }
@@ -218,6 +220,6 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   }
   input.addEventListener('keydown',inputKey);input.addEventListener('beforeinput',beforeInput);input.addEventListener('paste',paste);input.addEventListener('input',scrolledInput);terminal.addEventListener('click',clickedTerminal);
   divider.addEventListener('pointerdown',down);divider.addEventListener('pointermove',move);divider.addEventListener('pointerup',end);divider.addEventListener('pointercancel',end);divider.addEventListener('lostpointercapture',end);divider.addEventListener('keydown',dividerKey);
-  append(t[2]);if(source?.login)append('/admin  ·  /logout  ·  help /admin');focusInput();
-  return {...core,executeBatch,dispose(){disposed=true;stopBatch();core.dispose();observer?.disconnect();input.removeEventListener('keydown',inputKey);input.removeEventListener('beforeinput',beforeInput);input.removeEventListener('paste',paste);input.removeEventListener('input',scrolledInput);terminal.removeEventListener('click',clickedTerminal);divider.removeEventListener('pointerdown',down);divider.removeEventListener('pointermove',move);divider.removeEventListener('pointerup',end);divider.removeEventListener('pointercancel',end);divider.removeEventListener('lostpointercapture',end);divider.removeEventListener('keydown',dividerKey);}};
+  append(t[2]);if(source?.login)append(source.remote?'user · admin · agent "token" · whoami':'/admin  ·  /logout  ·  help /admin');if(source?.remote){const bootstrap=progress.start(t[5]);void source.ready().then(()=>{root.querySelector('.diag-prompt').textContent='[USER] >';}).catch(()=>append('Diagnosis identity unavailable.','diag-error')).finally(()=>bootstrap.finish());}focusInput();
+  return {...core,executeBatch,dispose(){disposed=true;config.dispose();stopBatch();core.dispose();observer?.disconnect();input.removeEventListener('keydown',inputKey);input.removeEventListener('beforeinput',beforeInput);input.removeEventListener('paste',paste);input.removeEventListener('input',scrolledInput);terminal.removeEventListener('click',clickedTerminal);divider.removeEventListener('pointerdown',down);divider.removeEventListener('pointermove',move);divider.removeEventListener('pointerup',end);divider.removeEventListener('pointercancel',end);divider.removeEventListener('lostpointercapture',end);divider.removeEventListener('keydown',dividerKey);}};
 }

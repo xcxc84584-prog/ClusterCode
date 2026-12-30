@@ -48,3 +48,5 @@ See [DCAM_ARCHITECTURE.md](DCAM_ARCHITECTURE.md) for the runnable migration, CLI
 - [NET / IAM deployment candidate](NET_IAM.md)
 
 - [R01–R09 architecture optimization](ARCHITECTURE_REVIEW_V2.md)
+
+- [Diagnosis CLI V2: User, Admin, Agent and MCP](DIAGNOSIS_V2.md)

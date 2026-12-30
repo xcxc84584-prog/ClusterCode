@@ -23,7 +23,7 @@ const parameters=installParameters(system,{...state.parameters,audit:state.audit
 system.registerFabricParameters(parameters);
 const database=installDatabase(system,{...state.database,audit:state.audit,healthIntervalMs:5000,parameters});
 let identityStore=null;
-if(process.env.DATABASE_URL_2){const {createNeonIdentityStore}=await import('../providers/neon/identity-store.mjs');identityStore=createNeonIdentityStore({url:process.env.DATABASE_URL_2});}
+if(process.env.DATABASE_URL_2){const {createIdentityProfile}=await import('../runtime/identity-profile.mjs');identityStore=createIdentityProfile({url:process.env.DATABASE_URL_2});}
 installIamManagement(system,identityStore,parameters,id=>identityHandler(identityStore,id));
 const source=system.source(token);
 process.once('exit',state.releaseOnExit);

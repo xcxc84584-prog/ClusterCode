@@ -16,6 +16,7 @@ import { createRoomStore } from './room-store.mjs';
 import { createAgentIndex } from './agent-index.mjs';
 import {createAuthUI} from './auth.mjs';
 import {createLoader} from './loader.mjs';
+import {createPublicConfig} from './global-config.mjs';
 import {createInlineProgress} from './progress.mjs';
 import {createTelemetrySink} from './telemetry-client.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
@@ -716,13 +717,15 @@ export function mountApp({
     copy=translations(lang);apply();render();UI.close();return true;
   }
   const loader=createLoader();
-  const inlineProgress=createInlineProgress(globalThis.document?.getElementById?.('workspaceProgress'));
+  const globalConfig=createPublicConfig({enabled:authEnabled});globalConfig.start();
+  const inlineProgress=createInlineProgress(globalThis.document?.getElementById?.('workspaceProgress'),{delayMs:()=>globalConfig.snapshot().uiProgressDelayMs});
   const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,onChange:()=>globalThis.location?.reload?.()});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
-      UI.item('palette', L(7), 'palette') + auth.markup(), true,'settings-menu');
+      UI.item('palette', L(7), 'palette') + (authEnabled?UI.item('terminal','Diagnosis CLI','diagnosisOpen'):'') + auth.markup(), true,'settings-menu');
   }
   const actions = {
+    diagnosisOpen:()=>{if(authEnabled)globalThis.location.assign('/diagnosis/');},
     account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),
     close: UI.close,
     agentCard: cardUI.action,
