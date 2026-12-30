@@ -28,6 +28,8 @@ const examples={
  'diagnosis.task.cleanup':{request:{confirm:true},response:{status:'paused',checkpoint:{batches:1}}}
 };
 const deps={
+ 'diagnosis.log.observation.list':['database.control.observationquery'],'diagnosis.supplier.observations.durable':['database.control.observationmetrics'],'diagnosis.system.config.status':['database.control.get','database.runtime.get'],'diagnosis.supplier.metrics.query':['database.control.metrics'],
+ 'diagnosis.supplier.capability.switch':['database.control.get','database.control.configure'],'diagnosis.supplier.capability.enable':['database.control.get','database.control.configure'],'diagnosis.supplier.capability.disable':['database.control.get','database.control.configure'],
  'diagnosis.iam.level.list':['database.control.memberlevels'],'diagnosis.iam.level.register':['database.control.memberregister'],'diagnosis.iam.identity.get':['database.control.principal'],'diagnosis.iam.identity.set':['database.control.principalset'],
  'diagnosis.log.query':['database.diagnosis.logs'],
  'diagnosis.health':['database.iam.policy','database.runtime.get'],

@@ -77,3 +77,90 @@ test('attachment replacement preserves message identity and indexed ownership, r
  assert.equal(store.attachmentOwner('r','b'),undefined);
  assert.equal(store.replaceAttachments('r','m',[]),true);assert.equal(store.message('r','m').text,'note');
 });
+
+test('independent admin probes never inherit another request cancellation',async()=>{
+ const p=createProviderManifest({google:true});
+ let release,entered;const stalled=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ const calls=[],control=createGlobalControl({call:async()=>({revision:0,disabled:{}}),providers:p,probe:async(_cap,ctx)=>{
+  calls.push(ctx.traceId);if(ctx.traceId==='first'){entered();await stalled;ctx.signal.throwIfAborted();}
+ },registry:{},stats:()=>({}),effective:()=>({})});
+ const probe=control['diagnosis.supplier.provider.probe'],actor={id:'admin',role:'admin',actorType:'admin'},controller=new AbortController();
+ const first=probe({capability:'google.oauth'},{actor,traceId:'first',signal:controller.signal});
+ await started;let timer;
+ try{
+  const second=await Promise.race([probe({capability:'google.oauth'},{actor,traceId:'second'}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('probe cross-request wait')),500))]);
+  assert.equal(second.outcome,'ok');assert.deepEqual(calls,['first','second']);
+  controller.abort();
+ }finally{clearTimeout(timer);release();}
+ assert.equal((await first).outcome,'cancelled');
+});
+test('UI telemetry compresses repeats and preserves failure classification',async()=>{
+ const {createTelemetryHandler}=await import('./modules/iam/telemetry.mjs');
+ const events=[],handler=createTelemetryHandler({resolveIdentity:async()=>({identity:{id:'server-id',type:'visitor'}}),audit:event=>events.push(event)});
+ assert.deepEqual(await handler({rows:[{event:'ui.init'},{event:'ui.init'},{event:'ui.runtime.error'},{event:'chat.download.finished',outcome:'cancelled',durationMs:200}]},{traceId:'trace'}),{accepted:4});
+ assert.equal(events.length,3);assert.equal(events[0].count,2);assert.equal(events[0].principalId,'server-id');
+ assert.equal(events[1].outcome,'failed');assert.equal(events[2].outcome,'cancelled');
+ await assert.rejects(handler({rows:[{event:'ui.init',principalId:'forged'}]},{}),{code:'INVALID_REQUEST'});
+});
+test('no-op room removal preserves indexed room view and position',()=>{
+ const room=createRoomStore();room.append('r',{id:'a',text:'A'});room.append('r',{id:'b',text:'B'});
+ const view=room.messages('r');room.removeMessages('r',new Set(['missing']));
+ assert.equal(room.messages('r'),view);room.removeMessages('r',new Set(['a']));
+ room.updateMessages('r',['b'],{text:'updated'});assert.equal(room.messages('r')[0].text,'updated');
+});
+
+test('native ZIP cancels a stalled stream read without waiting for its next chunk',async()=>{
+ const {buildNativeFilesZip}=await import('./ui/native-zip.mjs');
+ const controller=new AbortController();let entered,cancelled=false;
+ const started=new Promise(r=>entered=r),stream=new ReadableStream({pull(){entered();return new Promise(()=>{});},cancel(){cancelled=true;}});
+ const pending=buildNativeFilesZip([{name:'stalled.txt',size:1}],()=>stream,{signal:controller.signal});
+ await started;controller.abort();
+ let timer;try{
+  await assert.rejects(Promise.race([pending,new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('ZIP did not abort pending read')),500))]),{name:'AbortError'});
+  assert.equal(cancelled,true);
+ }finally{clearTimeout(timer);}
+});
+
+test('AST import inspection ignores comments and strings, catches computed and re-export edges',async()=>{
+ const {importReferences}=await import('./scripts/check-architecture.mjs');
+ const result=importReferences(`// import foo from './fake.mjs'
+ const label="import x from './another-fake.mjs'";
+ export {x} from './real.mjs'; import('./lazy.mjs'); import(label); require(label);`);
+ assert.deepEqual(result.imports.map(r=>r.spec).sort(),['./lazy.mjs','./real.mjs']);
+ assert.equal(result.errors.length,2);
+});
+test('provider overload isolates other suppliers and half-open recovery is single-flight',async()=>{
+ let time=1000,release,entered;const hold=new Promise(r=>release=r),wait=new Promise(r=>entered=r);
+ const p=createProviderManifest({google:true,now:()=>time,additional:[{id:'testoauth',capability:'testoauth.oauth',kind:'identity',configured:true,probe:true}],admission:()=>({maxActive:2,maxFailures:2,cooldownMs:1000})});
+ const fail=()=>p.observe('google.oauth',()=>{throw Error('simulated outage');});
+ await assert.rejects(fail());await assert.rejects(fail());
+ assert.throws(()=>p.observe('google.oauth',()=>true),{code:'BACKPRESSURE'});
+ assert.equal(await p.observe('testoauth.oauth',()=>true),true);
+ time+=1001;const pending=p.observe('google.oauth',async()=>{entered();await hold;return true;});await wait;
+ assert.throws(()=>p.observe('google.oauth',()=>true),{code:'BACKPRESSURE'});
+ release();await pending;assert.equal(p.list()[0].circuit,'closed');
+ // 20k operations, bounded rolling metrics and no retained user payload.
+ for(let i=0;i<20000;i++)await p.observe('google.oauth',()=>true);
+ assert.equal(p.metrics().items[0].count,2048);assert.equal(p.metrics().truncated,true);
+});
+test('dependency validation stays bounded on diamonds and tracks declared handlers',async()=>{
+ const {createApiRegistry}=await import('./dcam/module/api-registry.mjs');
+ const {apiContract}=await import('./contracts/public/api-contract.mjs');
+ const r=createApiRegistry();
+ for(let i=0;i<60;i++)r.register(apiContract('example.n'+i,'test',{}, {},{request:{},response:{}},{dependencies:i<2?[]:['example.n'+(i-1),'example.n'+(i-2)]}),i===0?undefined:()=>true);
+ const item=r.list({id:'example.n59'},'validate').items[0];
+ assert.equal(item.valid,true);assert.equal(item.active,false);assert.deepEqual(item.unbound,['example.n0']);
+ r.bind('example.n0',()=>true);assert.equal(r.list({id:'example.n59'},'validate').items[0].active,true);
+ assert.throws(()=>r.replaceState({revision:1,identities:{'bad':'mapi'}}),{code:'INVALID_STATE'});
+ assert.throws(()=>r.listGranted({grants:[]}),{code:'PERMISSION_DENIED'});
+});
+test('UI durable event batch only carries server-derived identity and safe fields',async()=>{
+ const {createTelemetryHandler}=await import('./modules/iam/telemetry.mjs');
+ const {validObservationBatch,observationFilter}=await import('./contracts/public/observations.mjs');
+ const principal=crypto.randomUUID(),traceId=crypto.randomUUID();let batch;
+ const h=createTelemetryHandler({resolveIdentity:async()=>({identity:{id:principal,type:'visitor'}}),persist:async b=>{batch=b;assert.ok(validObservationBatch(b));return {inserted:2};}});
+ assert.deepEqual(await h({rows:[{event:'ui.init'},{event:'ui.init'}]},{traceId}),{accepted:2,persisted:2});
+ assert.equal(batch.rows.length,1);assert.equal(batch.rows[0].principalId,principal);assert.equal(batch.rows[0].count,2);
+ assert.equal(validObservationBatch({...batch,rows:[{...batch.rows[0],secret:'not allowed'}]}),false);
+ assert.throws(()=>observationFilter({hours:9999}),{code:'INVALID_REQUEST'});
+});

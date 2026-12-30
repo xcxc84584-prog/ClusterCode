@@ -99,11 +99,15 @@ export function createRoomStore() {
     removeMessages(id, ids) {
       const room = rooms.get(id);
       if (!room) return;
+      let removed=false;
       for (const messageId of ids) {
         const message = room.messagesById.get(messageId);
-        for (const file of message?.files ?? []) {room.filesById.delete(file.id);room.fileOwners.delete(file.id);}
+        if(!message)continue;
+        removed=true;
+        for (const file of message.files ?? []) {room.filesById.delete(file.id);room.fileOwners.delete(file.id);}
         room.messagesById.delete(messageId);
       }
+      if(!removed)return;
       room.messages = room.messages.filter(message => !ids.has(message.id));
       room.messageView=protect(room.messages);room.positions.clear();
       room.messages.forEach((message,index)=>room.positions.set(message.id,index));

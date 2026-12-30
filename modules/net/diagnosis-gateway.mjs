@@ -55,7 +55,8 @@ export function createMcpDispatcher(invoke){return async({message:msg,version},c
 };}
 export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}}){
  let active=0,adminActive=0;
- return async (req,{traceId=crypto.randomUUID()}={})=>{
+ return async (req,context={})=>{
+  const traceId=context.traceId??crypto.randomUUID();
   const path=new URL(req.url).pathname,isMcp=path==='/mcp/diagnosis',auth=bearer(req),hasAuth=req.headers.has('authorization'),givenOrigin=req.headers.get('origin');
   if(new URL(req.url).origin!==origin||givenOrigin&&givenOrigin!==origin||!givenOrigin&&!hasAuth&&!isMcp||req.headers.get('sec-fetch-site')==='cross-site')return json(403,{code:'INVALID_ORIGIN'});
   if(!isMcp&&req.method!=='POST')return json(405,{code:'METHOD_NOT_ALLOWED'});
@@ -63,7 +64,7 @@ export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}
   const p=policy(),jar=credentials(req),adminLane=!hasAuth&&(path==='/api/diagnosis/admin'||path==='/api/diagnosis/logout'||req.headers.get('x-cc-diagnosis-mode')==='admin'&&!!jar[cookieName]);
   if(adminLane?adminActive>=(p.diagnosisAdminConcurrency??4):active>=p.diagnosisConcurrency)return json(429,{code:'BACKPRESSURE'});
   if(adminLane)adminActive++;else active++;const timeout=AbortSignal.timeout(p.diagnosisTimeoutMs),signal=AbortSignal.any([req.signal,timeout]);
-  const ctx={traceId,signal,deadlineAt:Date.now()+p.diagnosisTimeoutMs,transport:isMcp?'mcp':givenOrigin?'web':'internal'};
+  const ctx={...context,traceId,signal,deadlineAt:Date.now()+p.diagnosisTimeoutMs,transport:isMcp?'mcp':givenOrigin?'web':'internal'};
   const call=async(id,args,context=ctx)=>{if(context.signal?.aborted)throw Object.assign(Error('Request deadline exceeded'),{code:'CANCELLED'});const result=await invoke(id,args,context);if(context.signal?.aborted)throw Object.assign(Error('Request completed after deadline'),{code:['diagnosis.execute','iam.admin.authenticate','iam.admin.logout','mcp.dispatch'].includes(id)?'OUTCOME_UNKNOWN':'TIMEOUT'});return result;};
   try{
    // Ingress validation and admission precede configuration I/O; the overall
@@ -83,12 +84,12 @@ export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}
    const admin=req.headers.get('x-cc-diagnosis-mode')==='admin';
    const mode=auth?'agent':admin?'admin':'user';
    const actor=await call('iam.diagnosis.resolve',{mode,token:auth??jar[cookieName],visitorToken:jar['__Host-cc_visitor'],userToken:jar['__Host-cc_user']},ctx);
-   const context={...ctx,actor};
-   if(isMcp){if(req.method!=='POST')return new Response(null,{status:405,headers:{Allow:'POST','Cache-Control':'no-store'}});let message;try{message=await body(req,signal);}catch(error){if(error.code==='CANCELLED')throw error;return json(400,{jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid JSON'}});}const reply=await call('mcp.dispatch',{message,version:req.headers.get('mcp-protocol-version')},context);return reply.body===null?new Response(null,{status:reply.status,headers:{'Cache-Control':'no-store'}}):json(reply.status,reply.body);}
-   if(path==='/api/diagnosis/catalog')return json(200,await call('diagnosis.catalog',{},context));
-   if(path==='/api/diagnosis/execute')return json(200,{result:await call('diagnosis.execute',await body(req,signal),context)});
-   if(path==='/api/diagnosis/session'){const [result,catalog]=await Promise.all([call('diagnosis.identity.get',{},context),call('diagnosis.catalog',{},context)]);return json(200,{result,...catalog});}
-   if(path==='/api/diagnosis/complete')return json(200,await call('diagnosis.complete',await body(req,signal),context));
+   const actorContext={...ctx,actor};
+   if(isMcp){if(req.method!=='POST')return new Response(null,{status:405,headers:{Allow:'POST','Cache-Control':'no-store'}});let message;try{message=await body(req,signal);}catch(error){if(error.code==='CANCELLED')throw error;return json(400,{jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid JSON'}});}const reply=await call('mcp.dispatch',{message,version:req.headers.get('mcp-protocol-version')},actorContext);return reply.body===null?new Response(null,{status:reply.status,headers:{'Cache-Control':'no-store'}}):json(reply.status,reply.body);}
+   if(path==='/api/diagnosis/catalog')return json(200,await call('diagnosis.catalog',{},actorContext));
+   if(path==='/api/diagnosis/execute')return json(200,{result:await call('diagnosis.execute',await body(req,signal),actorContext)});
+   if(path==='/api/diagnosis/session'){const [result,catalog]=await Promise.all([call('diagnosis.identity.get',{},actorContext),call('diagnosis.catalog',{},actorContext)]);return json(200,{result,...catalog});}
+   if(path==='/api/diagnosis/complete')return json(200,await call('diagnosis.complete',await body(req,signal),actorContext));
    return json(404,{code:'NOT_FOUND'});
   }catch(e){const response=errorResponse(e);response.headers.set('X-CC-Trace-ID',ctx.traceId);return response;}finally{if(adminLane)adminActive--;else active--;}
  };

@@ -3,7 +3,7 @@
 import {fail} from '../../contracts/primitives.mjs';
 import {ADMIN_ID,uuid} from '../../contracts/public/diagnosis-policy.mjs';
 const controlOps=['policy','configure','runtimeGet','runtimeConfigure','taskClaim','taskSave','taskStatus'];
-const optionalControl=['controlGet','controlConfigure','controlPlan','controlReset','controlStatus','controlHistory','controlMetrics','controlMemberlevels','controlMemberregister','controlPrincipal','controlPrincipalset'];
+const optionalControl=['controlGet','controlConfigure','controlPlan','controlReset','controlStatus','controlHistory','controlMetrics','controlMemberlevels','controlMemberregister','controlPrincipal','controlPrincipalset','controlObservationappend','controlObservationquery','controlObservationmetrics','controlObservationcleanup'];
 const opaqueOps=['visitor','session','revoke','putFlow','consumeFlow','login','diagnosisResolve'];
 const ownerOps=['diagnosisIssue','diagnosisList','diagnosisDescribe','diagnosisRevoke','diagnosisAudit','diagnosisLogs','audit','logs','cleanup'];
 const readOps=new Set(['diagnosisLogs','logs']);
@@ -21,19 +21,25 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
  if(groups.some(g=>all.some(op=>typeof g.primary.store[op]!=='function')))fail('INVALID_ADAPTER','Identity primary is missing a required operation.');
  for(const g of groups)for(const n of g.replicas)if(!n.verified||[...readOps].some(op=>typeof n.store[op]!=='function'))fail('REPLICA_UNVERIFIED','Replica must be verified against its group primary.');
  const replicas=new Map(groups.flatMap(g=>g.replicas.map(n=>[n.id,n])));
- const adapter={};
- function activePolicy(p){routing.configure({...routing.config(),maxActive:p.identityNodeMaxActive,healthMaxAge:p.identityReplicaHealthMs});}
+ const adapter={},halfOpen=new Set();
+ function activePolicy(p){routing.configure({...routing.config(),maxActive:p.identityNodeMaxActive,healthMaxAge:p.identityReplicaHealthMs,maxFailures:p.identityBreakerFailures,breakerMs:p.identityBreakerCooldownMs});}
  activePolicy(policy());
  async function run(n,op,args,ctx){
   if(ctx.signal?.aborted)fail('CANCELLED','Request cancelled before database operation.');
-  if(routing.state(n.id).active>=policy().identityNodeMaxActive||routing.state(n.id).until>now())fail('BACKPRESSURE','Identity node saturated or circuit open.');
+  const state=routing.state(n.id);
+  if(state.active>=policy().identityNodeMaxActive||state.until>now()||halfOpen.has(n.id))fail('BACKPRESSURE','Identity node saturated or circuit open.');
   if(typeof n.store[op]!=='function')fail('CAPABILITY_UNAVAILABLE','Identity provider operation unavailable.');
-  // Capacity and validation errors are domain outcomes, not failed nodes.
+  const recovering=state.until>0;
+  if(recovering){if(state.active>0)fail('BACKPRESSURE','Waiting for earlier database operations before recovery.');halfOpen.add(n.id);}
   const expected=new Set(['INVALID_REQUEST','INVALID_VALUE','PERMISSION_DENIED','INVALID_IDENTITY','REVISION_CONFLICT','BACKPRESSURE','CANCELLED','UNKNOWN_TASK','UNKNOWN_SHARD','STALE_RESET_PLAN','UNKNOWN_RESET_JOB']);
-  const result=await routing.run(n,async()=>{try{return {value:await n.store[op](args,ctx)};}catch(error){if(expected.has(error.code))return {error};throw error;}});
-  if(result.error)throw result.error;
-  if(n.role==='primary')routing.health(n.id,{});
-  return result.value;
+  try{
+   const result=await routing.run(n,async()=>{try{return {value:await n.store[op](args,ctx)};}catch(error){if(ctx.signal?.aborted||expected.has(error.code))return {error};throw error;}},{neutral:r=>ctx.signal?.aborted||['BACKPRESSURE','CANCELLED'].includes(r.error?.code)});
+   // Domain outcomes prove the transport answered; a cancelled invocation does
+   // not prove recovery. A late success cannot close a circuit opened later.
+   if(!ctx.signal?.aborted&&(!result.error||!['BACKPRESSURE','CANCELLED'].includes(result.error.code))&&(recovering||routing.state(n.id).until===0)){if(n.role==='primary')routing.health(n.id,{});else if(recovering)routing.recovered(n.id);}
+   if(result.error)throw result.error;
+   return result.value;
+  }finally{if(recovering)halfOpen.delete(n.id);}
  }
  function globalRead(op,a){return readOps.has(op)&&!a.user;}
  async function choose(op,a,ctx){
@@ -72,7 +78,7 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
   return run(group.primary,op,op==='login'&&multi?{...args,id:group.principalId,expectedPrincipalId:group.principalId}:args,ctx);
  };
  adapter.setRuntimePolicy=p=>{activePolicy(p);for(const g of groups)for(const n of [g.primary,...g.replicas])n.store.setRuntimePolicy?.(p);};
- adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id)})))});
+ adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',writeFailover:'external-fenced-promotion-required',singlePointsOfFailure:groups.map(g=>g.primary.id),observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id),circuit:halfOpen.has(n.id)?'half-open':routing.state(n.id).until>now()?'open':routing.state(n.id).until>0?'recovery-ready':'closed'})))});
  adapter.identityPlan=args=>placement.plan(args);
  // Host-only provider observations (never caller assertions). Unknown/stale lag
  // cannot admit a replica. Primary remains pinned even if saturated/unavailable.

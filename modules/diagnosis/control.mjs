@@ -4,23 +4,28 @@ import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
 const runtimeOwners={
  iamConcurrency:'iam',agentTokenDefaultSeconds:'iam',agentTokenMaxSeconds:'iam',agentTokenMaxActive:'iam',adminSessionSeconds:'iam',adminSessionMaxActive:'iam',jwksCacheMs:'iam',
  netConcurrency:'net',networkResponseBytes:'net',databaseConcurrency:'database',identityQueryTimeoutMs:'database',identityNodeMaxActive:'database',identityReplicaHealthMs:'database',identityReplicaMaxLagMs:'database',
- cleanupBatch:'task',cleanupRounds:'task',mcpConcurrency:'mcp',auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',uiProgressDelayMs:'ui',controlPlanSeconds:'system',providerHealthMaxAgeMs:'net',providerProbeTimeoutMs:'net'
+ cleanupBatch:'task',cleanupRounds:'task',mcpConcurrency:'mcp',auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',uiProgressDelayMs:'ui',controlPlanSeconds:'system',providerHealthMaxAgeMs:'net',providerProbeTimeoutMs:'net',observationSamplePermille:'net',observationRetentionDays:'database',observationWriteTimeoutMs:'database',observationWriteConcurrency:'database',identityBreakerFailures:'database',identityBreakerCooldownMs:'database',cleanupLeaseSeconds:'task',supplierMaxActive:'net',supplierBreakerFailures:'net',supplierBreakerCooldownMs:'net'
 };
-const resetTargets=[
+const baseResetTargets=[
  ...iamPolicyFields.map(f=>({id:'parameter.iam.policy.'+f.key.toLowerCase(),module:'iam',key:f.key,value:f.value,group:'iam'})),
  ...runtimePolicyFields.map(f=>({id:'parameter.runtime.edge.'+f.key.toLowerCase(),module:runtimeOwners[f.key]??'runtime',key:f.key,value:f.value,group:'runtime'})),
  {id:'system.api.identity',module:'system',group:'identities'},
  {id:'net.provider.google.oauth',module:'net',group:'providers'}
 ];
-const byId=new Map(resetTargets.map(t=>[t.id,t]));
+
 const status=(configured,enabled)=>configured===null?'unknown':!configured?'unconfigured':enabled?'enabled':'disabled';
 export function createGlobalControl({call,registry,providers,probe,networkMetrics=()=>[],stats,manifest,commands,effective}){
+ const resetTargets=[...baseResetTargets,...providers.list().filter(p=>p.capability.endsWith('.oauth')&&p.capability!=='google.oauth').map(p=>({id:'net.provider.'+p.capability,module:'net',group:'providers'}))];
+ const byId=new Map(resetTargets.map(t=>[t.id,t]));
  const db=(op,args,ctx)=>call('database.control.'+op,args,ctx);
  const state=ctx=>db('get',{},ctx);
  const admin=ctx=>{if(ctx.actor?.role!=='admin'||ctx.actor.actorType!=='admin')fail('PERMISSION_DENIED','Human administrator required.');};
  const readProviders=async ctx=>{
   const snap=await state(ctx);
-  return {revision:snap.revision,items:providers.list().map(p=>{const enabled=p.configured===null?null:p.configured&&!snap.disabled[p.capability];return {...p,enabled,status:status(p.configured,enabled),health:enabled===true?p.health:'unknown',...(p.id==='google'?{routes:networkMetrics()}: {})};})};
+  return {revision:snap.revision,items:providers.list().map(p=>{
+   const password=p.capability==='password.verify',enabled=p.configured===null?null:p.configured&&!snap.disabled[password?'password.verify.'+p.id:p.capability],active=password?enabled&&p.id===(snap.selected?.['password.verify']??'cloudflare'):enabled;
+   return {...p,enabled,active,status:status(p.configured,enabled),health:enabled===true?p.health:'unknown',...(p.id==='google'?{routes:networkMetrics()}: {})};
+  })};
  };
  const selectors=(scope,a)=>scope==='global'?[]:[...new Set((scope==='precise'?a.target:a.module).map(s=>s.toLowerCase()))].sort();
  function targets(scope,selected){
@@ -30,8 +35,8 @@ export function createGlobalControl({call,registry,providers,probe,networkMetric
  }
  async function reset(scope,a,ctx){
   admin(ctx);const selected=selectors(scope,a),items=targets(scope,selected);
-  if(a.dryrun){const snapshot=await state(ctx),plan={version:1,scope,selectors:selected,targets:items.map(t=>t.id),revision:snapshot.revision,snapshot,runtime:{},iam:{},resetIdentities:false,resetProviders:false};
-   for(const t of items){if(t.group==='identities')plan.resetIdentities=true;else if(t.group==='providers')plan.resetProviders=true;else plan[t.group][t.key]=t.value;}
+  if(a.dryrun){const snapshot=await state(ctx),plan={version:1,scope,selectors:selected,targets:items.map(t=>t.id),revision:snapshot.revision,snapshot,runtime:{},iam:{},resetIdentities:false,resetProviders:false,providers:[]};
+   for(const t of items){if(t.group==='identities')plan.resetIdentities=true;else if(t.group==='providers')plan.providers.push(t.id.slice('net.provider.'.length));else plan[t.group][t.key]=t.value;}
    const {id,expiresAt,revision,targets:ids}=await db('plan',{id:crypto.randomUUID(),owner:ctx.actor.id,plan,seconds:effective().controlPlanSeconds??runtimePolicyDefaults.controlPlanSeconds},ctx);
    return {id,expiresAt,revision,scope,targets:ids,desiredOnly:true,snapshot:{revision:snapshot.revision,runtimeRevision:snapshot.runtimeRevision,iamRevision:snapshot.iamRevision}};
   }
@@ -54,33 +59,45 @@ export function createGlobalControl({call,registry,providers,probe,networkMetric
   if(!selected)fail('UNKNOWN_PROVIDER','Provider is not registered and configured.');
   // The currently deployed password verifier is a single authority. No secret
   // reads/writes or reset operations are admitted here.
+  const disabled={...snap.disabled},selection={...snap.selected};
   if(a.capability==='password.verify'){
-   if(action==='switch'&&matches.length===1&&!snap.disabled[a.capability])return {revision:snap.revision,provider:selected.id,status:'unchanged'};
-   fail('CAPABILITY_UNAVAILABLE','No independent alternative password verifier.');
+   const active=selection['password.verify']??'cloudflare',key='password.verify.'+selected.id;
+   if(action==='switch'){
+    if(selected.id===active&&!disabled[key])return {revision:snap.revision,provider:selected.id,status:'unchanged'};
+    if(!matches.some(p=>p.id!==selected.id&&p.configured))fail('CAPABILITY_UNAVAILABLE','No independent alternative password verifier.');
+    if(disabled[key])fail('CAPABILITY_UNAVAILABLE','Enable the selected password provider first.');
+    selection['password.verify']=selected.id;
+   }else if(action==='disable'){
+    if(selected.id===active||!matches.some(p=>p.id!==selected.id&&p.configured&&!disabled['password.verify.'+p.id]))fail('CAPABILITY_UNAVAILABLE','Cannot disable the active or last password verifier.');
+    disabled[key]=true;
+   }else delete disabled[key];
+   return db('configure',{revision:a.revision,disabled,selected:selection},ctx);
   }
-  if(a.capability!=='google.oauth')fail('CAPABILITY_UNAVAILABLE','Capability is deployment-managed.');
-  const disabled={...snap.disabled};if(action==='disable')disabled[a.capability]=true;else delete disabled[a.capability];
+  if(selected.kind!=='identity'||!a.capability.endsWith('.oauth'))fail('CAPABILITY_UNAVAILABLE','Capability is deployment-managed.');
+  if(action==='disable')disabled[a.capability]=true;else delete disabled[a.capability];
   return db('configure',{revision:a.revision,disabled},ctx);
  }
+
  const membership=(op,write=false)=>async(a,ctx)=>{admin(ctx);if(write&&!a.confirm)fail('CONFIRM_REQUIRED','Add -Confirm.');const {confirm,...args}=a;return db(op,args,ctx);};
- const inFlight=new Map();
  async function probeCapability(a,ctx){
-  admin(ctx);const item=(await readProviders(ctx)).items.find(p=>p.capability===a.capability);
+  admin(ctx);const item=(await readProviders(ctx)).items.find(p=>p.capability===a.capability&&(!a.provider||p.id===a.provider)&&p.enabled&&p.probe);
   if(!item?.enabled||!item.probe)fail('CAPABILITY_UNAVAILABLE','No enabled read-only probe for this capability.');
-  if(inFlight.has(a.capability))return inFlight.get(a.capability);
-  const task=(async()=>{let outcome='ok';try{await probe(a.capability,ctx);}catch{outcome='failed';}
-   return {outcome,items:providers.list().filter(p=>p.capability===a.capability)};
-  })().finally(()=>inFlight.delete(a.capability));
-  inFlight.set(a.capability,task);return task;
+  // Each request owns its probe and cancellation. A Worker cannot await an
+  // unresolved fetch created by a different invocation; admin admission already
+  // bounds the number of concurrent probes.
+  let outcome='ok';try{await probe(a.capability,ctx,item.id);}catch{outcome=ctx.signal?.aborted?'cancelled':'failed';}
+  return {outcome,items:providers.list().filter(p=>p.capability===a.capability)};
  }
  const handlers={
   'diagnosis.supplier.provider.probe':probeCapability,
+  'diagnosis.log.observation.list':(a,ctx)=>{admin(ctx);return db('observationquery',a,ctx);},
+  'diagnosis.supplier.observations.durable':(a,ctx)=>db('observationmetrics',{minutes:a.minutes},ctx),
   'diagnosis.supplier.observations.query':a=>{if(!Number.isInteger(a.minutes)||a.minutes<5||a.minutes>43200)fail('INVALID_REQUEST','Invalid observation window.');return providers.metrics(a.minutes);},
   'diagnosis.iam.level.list':membership('memberlevels'),
   'diagnosis.iam.level.register':membership('memberregister',true),
   'diagnosis.iam.identity.get':membership('principal'),
   'diagnosis.iam.identity.set':membership('principalset',true),
-  'diagnosis.system.config.status':async(_a,ctx)=>({desired:await state(ctx),applied:effective(),convergence:'authoritative-on-read'}),
+  'diagnosis.system.config.status':async(_a,ctx)=>{const desired=await state(ctx);registry.replaceState(desired);const applied=effective();return {desired,applied,convergence:applied.runtimeRevision===desired.runtimeRevision&&applied.apiRevision===desired.revision?'current-instance-current':'pending-refresh',scope:'current-instance-only'};},
   'diagnosis.system.module.list':async(_a,ctx)=>{registry.replaceState(await state(ctx));return manifest({apiList:registry.list,commands,resetTargets,stats});},
   'diagnosis.api.identity.set':(a,ctx)=>identity(a,ctx,false),
   'diagnosis.api.identity.reset':(a,ctx)=>identity(a,ctx,true),

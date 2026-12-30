@@ -1,9 +1,4 @@
-dist/
-__pycache__/
-*.pyc
-
-.cluster-code-admin/
-
 node_modules/
-.env
-.env.*
+__pycache__/
+dist/
+.cluster-code-admin/

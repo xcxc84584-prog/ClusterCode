@@ -61,3 +61,10 @@ fabric topology check
 - 新寫入不再追加舊 `audit.jsonl`；舊檔案保持不變，`-Legacy` 使用有界反向掃描原始檔，單獨檢索。新舊結果不自動混排。損壞 frame 計入 `scan.corruptFrames`；讀取超大或截短檔案可能明確失敗。
 - 統計從程序啟動起累計，包括 originalBytes、storedBytes、uniqueBodies（各批次字典項目的總和）、occurrences、activeQueries，並非整個歷史目錄的大小統計。壓縮率取決於實際內容。
 - 游標凍結時間窗口及已讀檔案偏移，使用批次時間水位避免一般後續寫入進入結果；不是跨檔案交易快照，重啟、延遲舊時間事件、並行 append 或手工修改檔案不保證快照一致。無自動刪除、保存期限、fsync 保證、跨主機共用日誌及完整倒排標籤索引。查詢預算為保護程序的上限，尚未接入動態參數策略。
+
+
+## Cloudflare Worker UI 遙測
+
+已驗證的訪客、使用者或會員可送出最多 100 筆 allowlist 事件。服務端依事件名稱、結果、耗時精確分組，在單次批次內以 count 保存重複次數。Worker Logs 收錄安全的 UI 成功、一般回報、取消及失敗摘要；一般後端事件仍僅輸出安全錯誤摘要。UI 回報是 clientReported，不可視為 IAM 審計或可信的後端用量。Workers Logs 不包含 principalId、檔名、聊天內容、Cookie、憑證及自由文字。此修改不引入新的網路 sink，亦不承諾跨節點查詢、永久留存、逐筆時序重建或無遺失交付。DB02 持久化 IAM 審計及原有 Diagnosis 查詢不變。
+
+Operational events and retention: see [review V5](ARCHITECTURE_REVIEW_V5.md#authority-and-observability).

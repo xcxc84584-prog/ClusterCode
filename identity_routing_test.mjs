@@ -109,3 +109,17 @@ test('OAuth multi-authority requires a durable principal reservation before any 
  const created=await valid.login(args);assert.equal(created.id,'b');assert.equal(created.args.id,userB);assert.equal(created.args.expectedPrincipalId,userB);
  await assert.rejects(valid.login({...args,oldHash:'old-token'}),e=>e.code==='ROUTE_UNAVAILABLE');
 });
+
+test('DB02 circuit rejects open and parallel half-open calls, then recovers without write replay',async()=>{
+ let time=1000,calls=0,release,entered,mode='fail';
+ const hold=new Promise(r=>release=r),wait=new Promise(r=>entered=r);
+ const store=createIdentityProfile({store:fake('primary',{diagnosisIssue:async()=>{calls++;if(mode==='fail')throw Error('simulated DB outage');if(mode==='hold'){entered();await hold;}return 'committed';}}),now:()=>time});
+ store.setRuntimePolicy({identityBreakerFailures:2,identityBreakerCooldownMs:1000});
+ const op=()=>store.diagnosisIssue({owner:userA,role:'user'});
+ await assert.rejects(op(),/outage/);await assert.rejects(op(),/outage/);
+ assert.equal(store.identityTopology().observations[0].circuit,'open');await assert.rejects(op(),{code:'BACKPRESSURE'});assert.equal(calls,2);
+ time+=1001;mode='hold';const first=op();await wait;
+ assert.equal(store.identityTopology().observations[0].circuit,'half-open');await assert.rejects(op(),{code:'BACKPRESSURE'});assert.equal(calls,3);
+ release();assert.equal(await first,'committed');assert.equal(store.identityTopology().observations[0].circuit,'closed');
+ mode='ok';assert.equal(await op(),'committed');assert.equal(calls,4);
+});

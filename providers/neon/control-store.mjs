@@ -28,11 +28,13 @@ export function createControlStore(sql){
    if(!r)fail('REVISION_CONFLICT','Refresh principal revision, level and login kind.');return {id:r.id,kind:r.kind,type:identityType(r),revision:r.revision,memberLevel:r.member_level,memberName:r.level_name};
   },
   async controlGet(){const r=one(await sql`SELECT cc_control_snapshot() AS snapshot`);if(!r?.snapshot)fail('SERVICE_UNAVAILABLE','Control authority unavailable.');return r.snapshot;},
-  async controlConfigure({revision,identities,disabled},ctx={}){
-   const row=one(await sql`WITH changed AS (UPDATE cc_control_state SET revision=revision+1,identities=COALESCE(${identities===undefined?null:JSON.stringify(identities)}::jsonb,identities),disabled=COALESCE(${disabled===undefined?null:JSON.stringify(disabled)}::jsonb,disabled) WHERE singleton AND revision=${revision} RETURNING revision),
+  async controlConfigure({revision,identities,disabled,selected},ctx={}){
+   const map=(v,check)=>v===undefined||v&&typeof v==='object'&&!Array.isArray(v)&&Object.entries(v).length<=512&&Object.entries(v).every(check);
+   if(!Number.isSafeInteger(revision)||revision<0||!map(identities,([k,v])=>/^[a-z][a-z0-9.-]{1,127}$/.test(k)&&['sapi','mapi'].includes(v))||!map(disabled,([k,v])=>/^[a-z][a-z0-9.-]{1,127}$/.test(k)&&v===true)||!map(selected,([k,v])=>k==='password.verify'&&typeof v==='string'&&/^[a-z][a-z0-9-]{0,31}$/.test(v)))fail('INVALID_REQUEST','Invalid control update.');
+   const row=one(await sql`WITH changed AS (UPDATE cc_control_state SET revision=revision+1,identities=COALESCE(${identities===undefined?null:JSON.stringify(identities)}::jsonb,identities),disabled=COALESCE(${disabled===undefined?null:JSON.stringify(disabled)}::jsonb,disabled),password_epoch=password_epoch+CASE WHEN selected IS DISTINCT FROM COALESCE(${selected===undefined?null:JSON.stringify(selected)}::jsonb,selected) THEN 1 ELSE 0 END,selected=COALESCE(${selected===undefined?null:JSON.stringify(selected)}::jsonb,selected) WHERE singleton AND revision=${revision} RETURNING revision,identities,disabled,selected,password_epoch),
    logged AS (INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id,operation) SELECT ${ctx.actor?.id??null}::uuid,${ctx.actor?.role??null},'control.configuration','ok',${ctx.traceId??crypto.randomUUID()}::uuid,'database.control.configure' FROM changed)
-   SELECT revision FROM changed`);
-   if(!row)fail('REVISION_CONFLICT','Refresh control state.');return this.controlGet();
+   SELECT jsonb_build_object('revision',c.revision,'identities',c.identities,'disabled',c.disabled,'selected',c.selected,'passwordEpoch',c.password_epoch,'runtimeRevision',r.revision,'iamRevision',i.revision) AS snapshot FROM changed c CROSS JOIN cc_runtime_policy r CROSS JOIN cc_iam_policy i WHERE r.singleton AND i.singleton`);
+   if(!row)fail('REVISION_CONFLICT','Refresh control state.');return row.snapshot;
   },
   async controlPlan({id,owner,plan,seconds}){
    const row=one(await sql`INSERT INTO cc_control_reset(id,owner,plan,expires_at) VALUES(${id}::uuid,${owner}::uuid,${JSON.stringify(plan)}::jsonb,now()+${seconds}*interval '1 second') RETURNING id,expires_at`);

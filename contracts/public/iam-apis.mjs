@@ -5,7 +5,7 @@ const policy={revision:'integer',visitorDays:'integer',visitorTouchMin:'integer'
 const archive={source:'db02-iam',items:'audit records[]',nextCursor:'string|null'};
 const db=(op,description,request,response,example,reply)=>contract('database.iam.'+op,description,request,response,example,reply);
 export const iamContracts=[
- contract('iam.telemetry.accept','Accept allowlisted client-reported events for a server-resolved principal.',{visitorToken:'opaque cookie?',userToken:'opaque cookie?',rows:'bounded client event records'}, {accepted:'integer'},{rows:[{event:'ui.init'}]},{accepted:1},['database.iam.policy','database.iam.session','database.iam.visitor']),
+ contract('iam.telemetry.accept','Accept allowlisted client-reported events for a server-resolved principal.',{visitorToken:'opaque cookie?',userToken:'opaque cookie?',rows:'bounded client event records'}, {accepted:'integer',persisted:'integer? (durable client-reported occurrences)'},{rows:[{event:'ui.init'}]},{accepted:1},['database.iam.policy','database.iam.session','database.iam.visitor']),
  contract('iam.visitor.ensure','Resolve current browser identity or issue a rolling visitor ticket.',{visitorToken:'opaque cookie (optional)',userToken:'opaque cookie (optional)',touch:'boolean?',readOnly:'boolean?'},{identity,visitorToken:'opaque gateway cookie?',visitorMaxAge:'integer?',clearUser:'boolean?'},{touch:true},{identity:{id:'<uuid>',type:'visitor',name:'',expiresAt:'<timestamp>'}},['database.iam.policy','database.iam.session','database.iam.visitor']),
  contract('iam.oauth.begin','Begin one-time OAuth authorization.',{providerId:'registered provider ID'},{location:'authorization URL',browserToken:'gateway-only credential',maxAge:'integer'},{providerId:'google'},{location:'<authorization URL>',browserToken:'<opaque>',maxAge:300},['database.iam.policy','database.iam.put-flow']),
  contract('iam.oauth.complete','Verify OAuth callback and rotate user session.',{providerId:'registered provider ID',state:'one-time state',browserToken:'browser binding',code:'authorization code',denied:'boolean?',oldUserToken:'opaque cookie?'},{identity,userToken:'gateway-only credential',maxAge:'integer'},{providerId:'google',state:'<opaque>',browserToken:'<opaque>',code:'<authorization code>'},{identity:{id:'<uuid>',type:'user',name:'<display name>',expiresAt:'<timestamp>'},userToken:'<opaque>',maxAge:86400},['database.iam.consume-flow','database.iam.policy','net.request.execute','database.iam.login','database.iam.audit']),
@@ -23,7 +23,11 @@ export const iamContracts=[
  db('revoke','Revoke and audit session.',{hash:'digest',traceId:'UUID'},'principal row or null',{hash:'<digest>',traceId:'<uuid>'},null),
  db('audit','Persist IAM audit event.',{principalId:'UUID?',principalType:'string?',event:'string',outcome:'string',provider:'ID?',traceId:'UUID'},'void',{event:'iam.login',outcome:'failed',traceId:'<uuid>'},null),
  db('logs','Read filtered identity audit page.',{user:'UUID?',event:'string?',principaltype:'string?',hours:'integer?',limit:'integer?',cursor:'string?'},archive,{hours:24,limit:20},{source:'db02-iam',items:[],nextCursor:null}),
- db('cleanup','Delete bounded expired identity records.',{batch:'integer?'},{oauth:'integer',sessions:'integer',visitors:'integer',more:'boolean'},{batch:1000},{oauth:0,sessions:0,visitors:0,more:false})
+ db('cleanup','Delete bounded expired identity records.',{batch:'integer?'},{oauth:'integer',sessions:'integer',visitors:'integer',observations:'integer?',more:'boolean'},{batch:1000},{oauth:0,sessions:0,visitors:0,more:false})
+];
+export const localAuthorityCommands=[
+ {path:'diagnosis iam authority status',operation:'authority-status',description:'Read the shared DB02 control revision vector; local system API catalogue is a separate profile.',params:[]},
+ {path:'diagnosis iam observation list',operation:'observation-list',description:'Read DB02 operational observation records (administrator only).',params:['Kind','User','PrincipalType','Event','Provider','Capability','Outcome','At','Cursor'].map(name=>({name,type:'string'})).concat(['Hours','Limit'].map(name=>({name,type:'integer'})))}
 ];
 export const iamCommands=[
  {path:'diagnosis iam policy get',operation:'policy',description:'Read authoritative IAM/NET policy.',params:[]},

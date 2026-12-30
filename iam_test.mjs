@@ -237,8 +237,17 @@ test('gateway logs safe stage and cross-request context cause without leaking er
  assert.equal(response.status,503);assert.equal(audit.at(-1).stage,'PREPARE');assert.equal(audit.at(-1).cause,'EDGE_REQUEST_CONTEXT');
  assert.equal(response.headers.get('X-CC-Trace-ID'),audit.at(-1).traceId);
  assert.doesNotMatch(JSON.stringify(audit),/private-cookie|must-not-log/);
- const {safeErrorEvent}=await import('./backend/cloudflare-worker.mjs');
+ const {safeErrorEvent}=await import('./backend/edge-log.mjs');
  assert.equal(safeErrorEvent({outcome:'ok'}),null);
  const safe=safeErrorEvent({...audit.at(-1),principalId:'secret-id',cookie:'secret-cookie',message:'secret-message',body:'secret-body'});
  assert.deepEqual(safe,audit.at(-1));assert.doesNotMatch(JSON.stringify(safe),/secret/);
+});
+
+test('Worker log sink retains successful client reports with bounded fields only',async()=>{
+ const {safeLogEvent}=await import('./backend/edge-log.mjs');
+ const traceId=crypto.randomUUID(),value=safeLogEvent({event:'ui.telemetry',reportedEvent:'ui.init',clientReported:true,principalType:'visitor',principalId:'private',traceId,outcome:'ok',count:2,durationMs:12,body:'secret'});
+ assert.deepEqual(value,{event:'ui.telemetry',reportedEvent:'ui.init',clientReported:true,outcome:'ok',principalType:'visitor',traceId,count:2,durationMs:12});
+ assert.equal(safeLogEvent({event:'ui.telemetry',reportedEvent:'unknown',clientReported:true}),null);
+ assert.equal(safeLogEvent({event:'ui.telemetry',reportedEvent:'ui.init',clientReported:false}),null);
+ assert.equal(safeLogEvent({event:'ui.telemetry',reportedEvent:'ui.init',clientReported:true}).outcome,'reported');
 });
