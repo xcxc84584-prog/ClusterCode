@@ -43,6 +43,7 @@ jobs:
           CLUSTER_ORIGIN: ${{ vars.CLUSTER_ORIGIN }}
         run: |
           node --input-type=module <<'JS'
+          import {createEdgeVerifier} from './modules/iam/edge-password.mjs';
           const env=process.env;
           let db;try{db=new URL(env.DB02)}catch{throw Error('Missing or malformed DB02 credential')}
           if(!['postgres:','postgresql:'].includes(db.protocol)||!db.username||!db.password||db.hostname.replace(/-pooler(?=\.)/,'')!=='ep-soft-dew-bomnb3zs.c-11.us-east-2.aws.neon.tech'||!['require','verify-ca','verify-full'].includes(db.searchParams.get('sslmode')))throw Error('DB02 endpoint or TLS settings did not match the dedicated deployment');
@@ -51,7 +52,7 @@ jobs:
             let origin;try{origin=new URL(env.CLUSTER_ORIGIN)}catch{throw Error('Invalid canonical origin')}
             if(origin.protocol!=='https:'||origin.origin!==env.CLUSTER_ORIGIN||!/^([a-z0-9-]+\.)+workers\.dev$/.test(origin.hostname)||!origin.hostname.startsWith('clustercode.'))throw Error('Use the dedicated clustercode workers.dev origin (no path)');
             if(!/^[a-f0-9]{32}$/i.test(env.CLOUDFLARE_ACCOUNT_ID)||!env.GOOGLE_CLIENT_ID.endsWith('.apps.googleusercontent.com'))throw Error('Invalid Cloudflare account or Google OAuth client ID');
-            if(!/^pbkdf2-sha256-v1\$600000\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/.test(env.CLUSTER_ADMIN_PASSWORD_HASH))throw Error('Configure the edge administrator password hash first.');
+            if(!createEdgeVerifier(env.CLUSTER_ADMIN_PASSWORD_HASH).configured)throw Error('Configure the 90,000-round edge administrator password hash first.');
           }
           console.log('Deployment settings validated.');
           JS
@@ -106,4 +107,11 @@ jobs:
             if(denied.status!==401)throw Error('Diagnosis admin authentication gate failed');
           };
           for(let i=0;i<6;i++){try{await check();console.log('Live edge, Google provider and read-only IAM session passed. Full OAuth callback requires a real user.');break;}catch(e){if(i===5)throw e;await new Promise(r=>setTimeout(r,5000));}}
+          // One random synthetic incorrect candidate drives the actual hosted
+          // crypto path. An unexplained 503/CPU limit is NOT a successful deployment.
+          const random=crypto.getRandomValues(new Uint8Array(32));
+          const synthetic=Array.from(random,b=>b.toString(16).padStart(2,'0')).join('');
+          const login=await fetch(origin+'/api/diagnosis/admin',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({password:synthetic}),signal:AbortSignal.timeout(30000)});
+          if(login.status!==401||(await login.json()).code!=='INVALID_CREDENTIALS'||login.headers.has('set-cookie'))throw Error('Live hosted administrator cryptographic verification failed');
+          console.log('Live hosted administrator verifier rejected a random synthetic password. Real password requires owner acceptance.');
           JS

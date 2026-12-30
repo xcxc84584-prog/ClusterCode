@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createIamRuntime} from './runtime/iam-runtime.mjs';
-import {hashEdgePassword} from './modules/iam/edge-password.mjs';
+import {hashEdgePassword,createEdgeVerifier} from './modules/iam/edge-password.mjs';
+import {pbkdf2Sync} from 'node:crypto';
 import {runtimePolicyDefaults as defaults} from './contracts/public/iam-policy.mjs';
 import {createDiagnosis} from './ui/diagnosis-core.mjs';
 import {createNeonIdentityStore} from './providers/neon/identity-store.mjs';
@@ -71,6 +72,33 @@ test('real edge user, admin password, delegated token, MCP, revoke, actor audit 
  const rotated=createIamRuntime({store,origin,passwordHash:await hashEdgePassword('different-test-password-only'),now:clock});
  assert.equal((await cmd(rotated,'whoami',adminAgent)).status,401);
  time+=3600001;assert.equal((await cmd(rt,'whoami',adminAgent)).status,401);
+});
+test('native hosted-compatible 90k profile, old-format rejection and sanitized WebCrypto errors',async()=>{
+ const original=crypto.subtle.deriveBits,iterations=[],store=memory(Date.now),events=[];
+ let fault=false;
+ crypto.subtle.deriveBits=function(algorithm,...args){
+  iterations.push(algorithm.iterations);
+  if(fault||algorithm.iterations>100000)throw new DOMException('secret provider internals','NotSupportedError');
+  return original.call(this,algorithm,...args);
+ };
+ try{
+  await assert.rejects(hashEdgePassword('short-password-only'),/20/);
+  const passwordHash=await hashEdgePassword(password),[,count,salt,expected]=passwordHash.split('$');
+  assert.equal(count,'90000');
+  assert.equal(expected,pbkdf2Sync(password,Buffer.from(salt,'base64url'),90000,32,'sha256').toString('base64url'));
+  assert.equal(createEdgeVerifier(passwordHash.replace('$90000$','$600000$')).configured,false);
+  const rt=createIamRuntime({store,origin,passwordHash,edge:true,audit:e=>events.push(e)});
+  const wrong=await call(rt,'/api/diagnosis/admin',{password:'wrong password value'});
+  assert.equal(wrong.status,401);assert.equal(wrong.data.code,'INVALID_CREDENTIALS');assert.equal(wrong.cookie,null);
+  const ok=await call(rt,'/api/diagnosis/admin',{password});assert.equal(ok.status,200);assert.match(ok.cookie,/HttpOnly/);
+  assert.equal(store.tokens.size,1);assert.ok(iterations.every(n=>n===90000));assert.equal(iterations.length,3);
+  fault=true;
+  const unavailable=await call(rt,'/api/diagnosis/admin',{password});
+  assert.equal(unavailable.status,503);assert.equal(unavailable.data.code,'PASSWORD_VERIFIER_UNAVAILABLE');assert.equal(unavailable.cookie,null);
+  assert.doesNotMatch(JSON.stringify(unavailable),/secret provider internals/);
+  assert.equal(store.tokens.size,1);assert.equal(iterations.length,4);
+  assert.ok(!JSON.stringify(events).includes(password)&&!JSON.stringify(events).includes(passwordHash));
+ }finally{crypto.subtle.deriveBits=original;}
 });
 test('unconfigured admin fails closed; MCP cannot use cookie or forged actor; origin guard',async()=>{
  const rt=createIamRuntime({store:memory(Date.now),origin});

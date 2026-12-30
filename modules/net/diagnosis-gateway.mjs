@@ -14,7 +14,7 @@ async function body(req,signal){
  }catch(error){if(error.code==='CANCELLED')throw error;throw Object.assign(Error('Invalid request'),{code:'INVALID_REQUEST'});}finally{signal?.removeEventListener('abort',abort);reader.releaseLock();}
 }
 const status=code=>({INVALID_REQUEST:400,INVALID_SYNTAX:400,INVALID_PARAMETER:400,INVALID_FILTER:400,INVALID_VALUE:400,MISSING_VALUE:400,MISSING_PARAMETER:400,UNKNOWN_COMMAND:404,UNKNOWN_API:404,CONFIRM_REQUIRED:400,INVALID_IDENTITY:401,INVALID_CREDENTIALS:401,PERMISSION_DENIED:403,BACKPRESSURE:429,REVISION_CONFLICT:409,STALE_RESET_PLAN:409,UNKNOWN_RESET_JOB:404,UNKNOWN_RESET_TARGET:404,UNKNOWN_PROVIDER:404,UNKNOWN_MODULE:404,IDENTITY_LOCKED:403,CAPABILITY_UNAVAILABLE:503,ROUTE_UNAVAILABLE:503,OUTPUT_LIMIT:413,CANCELLED:408,OUTCOME_UNKNOWN:409,TIMEOUT:408}[code]??503);
-const errorResponse=e=>{const code=e?.code??'SERVICE_UNAVAILABLE';return json(status(code),{code,message:status(code)===503?'Service unavailable.':code.replaceAll('_',' ').toLowerCase()});};
+const errorResponse=e=>{const code=typeof e?.code==='string'&&/^[A-Z_]+$/.test(e.code)?e.code:'SERVICE_UNAVAILABLE';return json(status(code),{code,message:code==='PASSWORD_VERIFIER_UNAVAILABLE'?'Administrator password verification unavailable.':status(code)===503?'Service unavailable.':code.replaceAll('_',' ').toLowerCase()});};
 const versions=['2025-11-25','2025-06-18','2025-03-26'];
 const tools=[
  {name:'diagnosis.execute',description:'Execute an authorized Diagnosis command (one line).',inputSchema:{type:'object',properties:{line:{type:'string',maxLength:8192}},required:['line'],additionalProperties:false}},

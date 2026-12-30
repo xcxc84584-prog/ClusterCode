@@ -88,10 +88,17 @@ unset CC_PASSWORD
 ```
 
 Paste only the output into the existing protected GitHub environment `neon-database` as
-`CLUSTER_ADMIN_PASSWORD_HASH`. This format uses PBKDF2-SHA256, 600000 rounds, a random 128-bit salt
-and a 256-bit derived key. Existing Node administrator scrypt secrets are not interchangeable.
-Use a unique high-entropy password. Do not paste the actual password or hash into repository code
-or chat. Password changes are intentional deployments, not an unauthenticated password change API.
+`CLUSTER_ADMIN_PASSWORD_HASH`. Hosted Cloudflare Workers cap PBKDF2 at 100,000 rounds,
+so this exact profile uses PBKDF2-SHA256, 90,000 rounds, a fresh random 128-bit salt
+and a 256-bit derived key (`pbkdf2-sha256-v1$90000$...`). The former 600,000-round
+configuration is rejected and must be regenerated; no old-format fallback is
+allowed. This work factor is below contemporary 600,000-round PBKDF2-SHA256
+guidance, so generate a unique high-entropy password with a password manager
+or random generator (at least 20 bytes; length alone does not guarantee entropy).
+Existing Node administrator scrypt secrets are not interchangeable. Do not paste
+the password or hash into repository code or chat. Rotation invalidates old
+administrator sessions and delegations through the existing generation fence.
+Password changes are intentional deployments, not an unauthenticated password change API.
 
 The existing manual `deploy-identity.yml` workflow (main branch only) now applies 001, 002, 003 and
 004 to the pinned DB02 endpoint; it checks eight tables, then optionally deploys the Worker with
@@ -103,8 +110,10 @@ lifetime, timeout and token capacity use the existing DB02 runtime policy. The 2
 non-adjustable upward. The current deployment requires no new server or other compute provider.
 
 Deployment verification checks Worker Diagnosis HTML, identity endpoint, Google provider and the
-unauthenticated admin gate; a real administrator login and token/MCP live test must be conducted
-with actual credentials after deployment. No production credentials are created by tests.
+unauthenticated admin gate; a single random synthetic incorrect password must also return 401 /
+INVALID_CREDENTIALS (no session cookie) from the hosted cryptographic path. The owner still tests
+their real administrator login and token/MCP path privately. No production credentials are created
+by tests. A local WebCrypto test is not evidence of hosted execution capacity.
 
 ## Review R01–R09 and remaining limits
 
