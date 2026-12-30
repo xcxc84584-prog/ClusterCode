@@ -19,7 +19,24 @@
 .overlay.show .dialog.menu.settings-menu{animation:settings-pop var(--motion-normal) var(--motion-ease) both}
 @keyframes settings-pop{from{transform:translateY(-5px) scale(.98)}to{transform:translateY(0) scale(1)}}
 .settings-menu .item{min-height:44px;padding-block:9px}
-@media(prefers-reduced-motion:reduce){.overlay.show .dialog.menu.settings-menu{animation:none}}
+/* Keep the centered panels anchored while changing from the top-right menu.
+   An explicit entrance also works when the shared overlay is already visible. */
+.dialog.settings-panel,.overlay.show .dialog.settings-panel{transform:translate(-50%,-50%);transition:opacity var(--motion-normal) ease}
+.overlay.show .dialog.settings-panel.settings-enter{animation:settings-panel-pop var(--motion-normal) var(--motion-ease) both}
+@keyframes settings-panel-pop{from{opacity:.25;transform:translate(-50%,-48%) scale(.975)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
+.overlay:not(.show) .dialog.settings-panel{animation:settings-panel-dismiss var(--motion-normal) var(--motion-ease) both}
+@keyframes settings-panel-dismiss{from{transform:translate(-50%,-50%) scale(1)}to{transform:translate(-50%,-48%) scale(.975)}}
+.overlay:not(.show) .dialog.menu.settings-menu{animation:settings-pop-out var(--motion-normal) var(--motion-ease) both}
+@keyframes settings-pop-out{from{transform:translateY(0) scale(1)}to{transform:translateY(-5px) scale(.98)}}
+.overlay.show .dialog.auth-screen.settings-enter{animation:settings-auth-fade var(--motion-normal) ease both}
+@keyframes settings-auth-fade{from{opacity:.25}to{opacity:1}}
+.settings-panel .switch.settings-tab-slide::before{animation:settings-tab-shift 230ms var(--motion-ease) both}
+@keyframes settings-tab-shift{from{transform:translateX(calc(var(--settings-segment-start) * (100% + 2px)))}to{transform:translateX(calc(var(--segment-index) * (100% + 2px)))}}
+@media(prefers-reduced-motion:reduce){
+  .overlay.show .dialog.menu.settings-menu,.overlay:not(.show) .dialog.menu.settings-menu,
+  .overlay.show .dialog.settings-panel.settings-enter,.overlay:not(.show) .dialog.settings-panel,
+  .overlay.show .dialog.auth-screen.settings-enter,.settings-panel .switch.settings-tab-slide::before{animation:none}
+}
 .settings-menu .account-section{border-top:1px solid var(--line);margin:6px 4px 0;padding-top:6px}
 .settings-menu .account-section .item{gap:10px;padding-inline:5px}
 .settings-menu .account-section .grow{flex:0 1 auto}

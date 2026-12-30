@@ -61,11 +61,19 @@ const UI = {
     const replacing = overlay.classList.contains('show');
     if (!replacing) modalOrigin = active;
     const identity = replacing && dialog.contains?.(active) ? active?.dataset?.act : null;
+    // Submenus replace the same mounted dialog. A new settings stage needs
+    // its own entrance; refreshing choices within that stage must not replay it.
+    const stage = variant.split(' ').find(v => v.startsWith('settings-stage-') || v === 'auth-screen');
+    const entering = stage && (!replacing || !dialog.classList.contains(stage));
     dialog.className = 'dialog' + (menu ? ' menu' : '') + (variant ? ' '+variant : '');
     dialog.innerHTML = html;
     overlay.inert = false;
     overlay.setAttribute('aria-hidden', 'false');
     overlay.classList.add('show');
+    if (entering) {
+      void dialog.offsetWidth;
+      dialog.classList.add('settings-enter');
+    }
     // On a submenu refresh keep the activated control focused when it still exists.
     const next = identity && [...dialog.querySelectorAll('[data-act]')].find(b => b.dataset.act === identity);
     if (next) next.focus({preventScroll:true});
