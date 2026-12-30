@@ -44,12 +44,12 @@ test('persisted schedule survives restart, applies through owner API and is not 
  try{
  const p=await f.cli.execute('parameter schedule -Id database.routing.maxActive -Value 16 -At 2030-01-01T00:01:00Z -Revision 0 -Confirm');
  assert.equal(p.job.status,'pending');await f.parameters.tick();assert.equal((await f.call('database.routing.status')).config.maxActive,8);
- await f.parameters.close();await f.database.close();state.close();
+ await f.parameters.close();await f.database.close();await state.close();
  state=openStateDirectory(dir);f=setup(state,()=>now);now+=60000;await f.parameters.tick();
  assert.equal((await f.call('database.routing.status')).config.maxActive,16);
  assert.equal((await f.cli.execute('parameter schedule list')).items[0].status,'completed');
  const rev=(await f.call('database.routing.status')).revision;await f.parameters.tick();assert.equal((await f.call('database.routing.status')).revision,rev);
- }finally{await f.parameters.close();await f.database.close();state.close();rmSync(dir,{recursive:true,force:true});}
+ }finally{await f.parameters.close();await f.database.close();await state.close();rmSync(dir,{recursive:true,force:true});}
 });
 test('128 healthy test nodes remain eligible; full node admits delete but rejects put',async()=>{
  let now=0;const topo=emptyTopology(),adapter={capabilities:['health','managed-storage'],health:async()=>({usedBytes:1,capacityBytes:10}),read:async()=>null,write:async()=>({committed:true,count:1}),close:async()=>{}};
@@ -75,4 +75,23 @@ test('scheduler retries only pre-commit busy, cancellation prevents application'
   now+=2000;await p.tick();assert.equal(value,2);assert.equal(attempts,2);
   const jobs=(await system.invokeInternal('parameter.schedule.list',{})).items;assert.equal(jobs.find(j=>j.id===first.job.id).status,'completed');assert.equal(jobs.find(j=>j.id===second.job.id).status,'cancelled');
  }finally{await p.close();}
+});
+test('Fabric port policy is CLI-schedulable, persists across restart and keeps control available',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'fabric-policy-'));let now=Date.parse('2032-01-01T00:00:00Z'),state=openStateDirectory(dir),f=setup(state,()=>now);
+ try{
+  f.system.registerFabricParameters(f.parameters);
+  assert.equal((await f.cli.execute('parameter list -Module fabric')).total,2);
+  await f.cli.execute('fabric limit configure -Database 1 -Revision 0 -Confirm');
+  assert.equal((await f.cli.execute('fabric limit get')).limits.database,1);
+  await assert.rejects(f.cli.execute('fabric limit configure -Database 2 -Revision 0 -Confirm'),code('REVISION_CONFLICT'));
+  await f.cli.execute('parameter schedule -Id fabric.port.database -Value 4 -At 2032-01-01T00:01:00Z -Revision 0 -Confirm');
+  await f.parameters.close();await f.database.close();await state.close();
+  state=openStateDirectory(dir);f=setup(state,()=>now);f.system.registerFabricParameters(f.parameters);
+  assert.equal((await f.cli.execute('fabric limit get')).limits.database,1);
+  now+=60000;await f.parameters.tick();
+  assert.equal((await f.cli.execute('fabric limit get')).limits.database,4);
+  const rows=await f.cli.execute('parameter get -Id fabric.port.database');
+  assert.equal(rows.items[0].effectiveValue,4);
+  await assert.rejects(f.cli.execute('parameter set -Id database.routing.healthMaxAge -Value 1000 -Revision 0 -Confirm'),code('INVALID_VALUE'));
+ }finally{f.cli.dispose();await f.parameters.close();await f.database.close();await state.close();rmSync(dir,{recursive:true,force:true});}
 });

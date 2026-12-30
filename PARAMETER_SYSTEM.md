@@ -2,9 +2,10 @@
 
 The existing Diagnosis terminal exposes `parameter` (alias `diagnosis parameter`) and the system API catalogue exposes twelve sAPI contracts. All runtime values belong to their owning modules. Parameter System holds declarations, job state and change history, not a duplicate effective configuration store. It is installed by the trusted admin composition root, which injects the registration interface into service modules; remote commands cannot register code.
 
-## First registered owner groups
+## Registered owner groups
 
 - database.routing: maxActive, globalMaxActive, healthMaxAge, breakerMs, maxFailures, weights.
+- fabric.port: database, extension (0 disables the additional port-specific cap).
 - database.backup: keep, maxAgeHours, intervalMinutes.
 
 Owner definitions share validation and defaults with the existing Coordinator. The existing routing/configure and backup policy APIs remain authoritative. Parameters are effective immediately after an accepted owner revision CAS. The backup interval is a due-plan setting; it does not create automatic database backups.

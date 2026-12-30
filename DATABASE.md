@@ -120,3 +120,5 @@ environment variables, run `node scripts/register-neon.mjs` before starting
 existing routes; it refuses conflicting or draining node bindings. The CI
 runner's topology is temporary, not a shared production coordinator.
 Public Pages remains static; there is no public passwordless admin backend.
+
+Scoped maintenance: shard migration, backup and restore now exclude the affected shard(s), while unrelated data requests continue. See [DCAM_ARCHITECTURE.md](DCAM_ARCHITECTURE.md). A single topology editor remains, with global exclusion for reload/reset.

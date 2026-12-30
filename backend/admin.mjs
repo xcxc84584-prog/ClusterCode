@@ -17,16 +17,17 @@ const state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-co
 const token=Symbol('administrator');
 const system=createSystem({...state,authorize:credential=>credential===token?{id:'administrator',role:'admin'}:null});
 const parameters=installParameters(system,{...state.parameters,audit:state.audit,intervalMs:web?1000:0});
+system.registerFabricParameters(parameters);
 const database=installDatabase(system,{...state.database,audit:state.audit,healthIntervalMs:5000,parameters});
 const source=system.source(token);
-process.once('exit',state.close);
+process.once('exit',state.releaseOnExit);
 if(web){
   const server=createAdminWeb({source,origin});
   server.listen(port,host,()=>{
     console.log('Administrator Diagnosis: '+(origin??'http://127.0.0.1:'+port).replace(/\/$/,'')+'/ClusterCode/diagnosis/');
     console.log('Administrator login: enter /admin "" in the command window. Password authentication is pending; restrict access at the network/ingress.');
   });
-  const stop=()=>server.close(async()=>{try{await parameters.close();await database.close();}finally{state.close();process.exitCode=0;}});
+  const stop=()=>server.close(async()=>{try{await parameters.close();await database.close();}finally{await state.close();process.exitCode=0;}});
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }else{
   const cli=createDiagnosis({source});
@@ -40,5 +41,5 @@ if(web){
       readline.close();
     }
   }catch(error){console.error(error.code??'ERROR',error.message);process.exitCode=1;}
-  finally{cli.dispose();try{await parameters.close();await database.close();}finally{state.close();}}
+  finally{cli.dispose();try{await parameters.close();await database.close();}finally{await state.close();}}
 }

@@ -40,12 +40,17 @@ const sampleRequests={
   'reset status':{id:'<job-id>'},'reset history':{limit:10}
 };
 const pageSchema={items:'array',total:'integer',nextCursor:'string|null',revision:'integer (API lists only)'};
-export function createSystem({authorize=()=>null,initial,persist,audit=()=>{},fabricLimits={}}={}){
+export function createSystem({authorize=()=>null,initial,persist,audit=()=>{},fabricLimits={},fabricLimitState,fabricLimitPersist=()=>{},auditLog}={}){
   let auditErrors=0;
   const management=new Map();
   const record=event=>{try{audit({...event,ts:new Date().toISOString()});}catch{auditErrors++;}};
   const tree=createModuleTree(JSON.parse(readFileSync(new URL('../config/module-tree.json',import.meta.url),'utf8')));
-  const fabric=createFabric({tree,resolver:createAddressResolver(tree),audit:record,limits:fabricLimits});
+  const portDefaults={database:0,extension:0};
+  const validPortLimit=n=>Number.isSafeInteger(n)&&n>=0&&n<=8192;
+  let portState=fabricLimitState??{revision:0,limits:{...portDefaults,...Object.fromEntries(Object.entries(fabricLimits).filter(([id])=>Object.hasOwn(portDefaults,id)))}};
+  if(!Number.isSafeInteger(portState.revision)||portState.revision<0||!portState.limits||Object.keys(portState.limits).some(k=>!Object.hasOwn(portDefaults,k))||Object.keys(portDefaults).some(k=>!validPortLimit(portState.limits[k])))fail('INVALID_CONFIG','Invalid saved Fabric limits.');
+  const limits=()=>({...fabricLimits,...portState.limits});
+  const fabric=createFabric({tree,resolver:createAddressResolver(tree),audit:event=>{try{if(audit(event)===false)throw Error('Audit admission rejected');}catch(error){auditErrors++;throw error;}},limits:limits()});
   const api=createApiRegistry({initial,persist,dispatch:fabric.dispatch});
   const reset=createResetRegistry({revision:api.revision,audit:record});
   for(const c of uiContracts)api.register(c);
@@ -129,17 +134,33 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{},fa
       }
     }};
   }
+  const portRead=()=>structuredClone(portState);
+  function portConfigure(args){
+    if(args.confirm!==true)fail('CONFIRM_REQUIRED','Add -Confirm.');
+    if(args.revision!==portState.revision)fail('REVISION_CONFLICT','Refresh Fabric revision.');
+    if(!Object.keys(portDefaults).some(k=>args[k]!==undefined))fail('INVALID_REQUEST','Specify at least one port limit.');
+    const next={revision:portState.revision+1,limits:{...portState.limits}};
+    for(const key of Object.keys(portDefaults))if(args[key]!==undefined){if(!validPortLimit(args[key]))fail('INVALID_VALUE','Use 0–8192.');next.limits[key]=args[key];}
+    fabricLimitPersist(next,portState.revision);portState=next;fabric.configure(limits());return portRead();
+  }
+  reset.register({id:'fabric.ports',module:'fabric',description:'Restore port admission limits without stopping active calls.',scopes:['precise','partial','global']},()=>portConfigure({revision:portState.revision,confirm:true,...portDefaults}));
+  function registerFabricParameters(parameters){
+    const group='fabric.port',keys=Object.keys(portDefaults);
+    const read=()=>({revision:portState.revision,values:Object.fromEntries(keys.map(k=>[group+'.'+k,portState.limits[k]]))});
+    const apply=(patch,revision)=>{portConfigure({revision,confirm:true,...Object.fromEntries(keys.filter(k=>Object.hasOwn(patch,group+'.'+k)).map(k=>[k,patch[group+'.'+k]]))});return read();};
+    parameters.register(group,{contracts:keys.map(k=>({id:group+'.'+k,defaultValue:portDefaults[k],validate:validPortLimit,description:'Maximum active '+k+' Fabric calls; 0 disables the port-specific bound',mode:'dynamic',type:'integer'})),read,apply,reset:apply});
+  }
   for(const def of fabricCommands){
     const id='fabric.'+def.operation;
-    const operation=def.operation==='topology'?()=>fabric.describe():def.operation==='stats'?()=>fabric.stats():args=>{api.identity(args.id);return fabric.resolve(args.id);};
+    const operation=def.operation==='topology'?()=>fabric.describe():def.operation==='stats'?()=>fabric.stats():def.operation==='limit.get'?portRead:def.operation==='limit.configure'?portConfigure:def.operation==='audit'?args=>{if(!auditLog)fail('SERVICE_UNAVAILABLE','No audit sink attached.');return auditLog.query(args);}:def.operation==='audit.stats'?()=>{if(!auditLog)fail('SERVICE_UNAVAILABLE','No audit sink attached.');return auditLog.stats();}:args=>{api.identity(args.id);return fabric.resolve(args.id);};
     const validated=(raw)=>operation(validateArgs(def,raw??{}));
     management.set(def.path,{def,apiId:id});
-    const request=def.operation==='resolve'?{id:'database.query'}:{};
-    const response=def.operation==='resolve'?{id:'API ID',address:'logical API address',owner:'module ID',path:'direct-child module path'}:def.operation==='stats'?{ports:'per-owner request counters',auditErrors:'integer'}:{topology:'module tree',ports:'integer'};
-    const example=def.operation==='resolve'?fabric.resolve('database.query'):def.operation==='stats'?{ports:[],auditErrors:0}:fabric.describe();
-    api.register(apiContract(id,def.description,fields(def),response,{request,response:example}),validated);
+    const request=def.operation==='resolve'?{id:'database.query'}:def.operation==='limit.configure'?{database:256,revision:0,confirm:true}:{};
+    const response=def.operation.startsWith('limit.')?{revision:'integer',limits:{database:'integer',extension:'integer'}}:def.operation==='resolve'?{id:'API ID',address:'logical API address',owner:'module ID',path:'direct-child module path'}:def.operation==='stats'?{ports:'per-owner request counters',auditErrors:'integer'}:def.operation==='audit'?{source:'runtime-recent',items:'audit event[]'}:def.operation==='audit.stats'?{accepted:'integer',persisted:'integer',dropped:'integer',failed:'integer',writeErrors:'integer',inFlight:'integer',queued:'integer',recent:'integer',maxQueued:'integer',batchSize:'integer',recentLimit:'integer'}:{topology:'module tree',ports:'integer'};
+    const example=def.operation.startsWith('limit.')?{revision:def.operation==='limit.configure'?1:0,limits:{database:def.operation==='limit.configure'?256:0,extension:0}}:def.operation==='resolve'?fabric.resolve('database.query'):def.operation==='stats'?{ports:[],auditErrors:0}:def.operation==='audit'?{source:'runtime-recent',items:[]}:def.operation==='audit.stats'?{accepted:0,persisted:0,dropped:0,failed:0,writeErrors:0,inFlight:0,queued:0,recent:0,maxQueued:4096,batchSize:128,recentLimit:2000}:fabric.describe();
+    api.register(apiContract(id,def.description,fields(def),response,{request,response:example},{errors:['INVALID_REQUEST','PERMISSION_DENIED','SERVICE_UNAVAILABLE','INVALID_LIMIT','INVALID_VALUE','REVISION_CONFLICT','CONFIRM_REQUIRED','UNKNOWN_API','RESET_BUSY','BACKPRESSURE']}),validated);
   }
   // Caller authentication for extensions is the host's responsibility. No
   // unrestricted invocation command or API handler references are exposed.
-  return {source,registerApi,registerReset,registerManagement(def,handler){if(!/^diagnosis (?!system )[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){1,6}$/.test(def.path)||commands.has(def.path)||management.has(def.path)||typeof handler!=='function')fail('INVALID_COMMAND','Invalid management registration.');management.set(def.path,{def,apiId:def.path.slice(10).replaceAll(' ','.')});return (raw,context={})=>{if(def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');if(context.signal?.aborted)fail('CANCELLED','Request cancelled.');return handler(validateArgs(def,raw??{}),context);};},invokeInternal:api.invokeInternal,bindApi:api.bind,bindReset:reset.bind,invokeExtension:api.invokeExtension,stats:()=>({auditErrors})};
+  return {source,registerApi,registerReset,registerFabricParameters,registerManagement(def,handler){if(!/^diagnosis (?!system )[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){1,6}$/.test(def.path)||commands.has(def.path)||management.has(def.path)||typeof handler!=='function')fail('INVALID_COMMAND','Invalid management registration.');management.set(def.path,{def,apiId:def.path.slice(10).replaceAll(' ','.')});return (raw,context={})=>{if(def.mutation&&reset.busy())fail('RESET_BUSY','Wait for reset completion.');if(context.signal?.aborted)fail('CANCELLED','Request cancelled.');return handler(validateArgs(def,raw??{}),context);};},invokeInternal:api.invokeInternal,bindApi:api.bind,bindReset:reset.bind,invokeExtension:api.invokeExtension,stats:()=>({auditErrors})};
 }

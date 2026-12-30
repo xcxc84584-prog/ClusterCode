@@ -79,5 +79,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-code-admin');
     await bindNeon({state,nodes,verify,log:message=>console.log(message)});
   }catch(error){console.error('Neon binding failed:',error.code??'DEPLOYMENT_ERROR');process.exitCode=1;}
-  finally{state?.close();}
+  finally{await state?.close();}
 }

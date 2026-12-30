@@ -128,9 +128,9 @@ test('event schema registration filters unexpected fields, old lease and reset p
   assert.deepEqual(output[0].data,{count:2});
   logger.emit('database.query',{count:1});logger.resetBuffer();assert.equal(logger.stats().queued,0);assert.equal(logger.stats().dropped,1);logger.dispose();
 });
-test('local state persists via CAS and prevents concurrent admin processes',()=>{
+test('local state persists via CAS and prevents concurrent admin processes',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'cluster-api-'));
-  try{const a=openStateDirectory(dir);assert.throws(()=>openStateDirectory(dir),code('STATE_LOCKED'));a.persist({revision:1,identities:{'system.api.available':'mapi'}},0);assert.throws(()=>a.persist({revision:2,identities:{}},0),code('REVISION_CONFLICT'));a.close();const b=openStateDirectory(dir);assert.equal(b.initial.identities['system.api.available'],'mapi');b.close();}
+  try{const a=openStateDirectory(dir);assert.throws(()=>openStateDirectory(dir),code('STATE_LOCKED'));a.persist({revision:1,identities:{'system.api.available':'mapi'}},0);assert.throws(()=>a.persist({revision:2,identities:{}},0),code('REVISION_CONFLICT'));await a.close();const b=openStateDirectory(dir);assert.equal(b.initial.identities['system.api.available'],'mapi');await b.close();}
   finally{rmSync(dir,{recursive:true,force:true});}
 });
 test('reserved admin commands accept empty login only, preserve offline behavior and never forward credentials',async()=>{

@@ -5,7 +5,7 @@ import {createNeonControlPlane} from '../../providers/neon/neon-control.mjs';
 import {createNeonAdapter} from '../../providers/neon/neon.mjs';
 import {createCoordinator,parameterGroups} from './coordinator.mjs';
 import {fail} from '../../contracts/primitives.mjs';
-const errors=['INVALID_REQUEST','PERMISSION_DENIED','SERVICE_UNAVAILABLE','REVISION_CONFLICT','CONFIRM_REQUIRED','DATABASE_BUSY','NODE_UNAVAILABLE','NO_ELIGIBLE_NODE','DATABASE_REQUEST_FAILED','CHECKSUM_MISMATCH','BACKPRESSURE','INVALID_TARGET','CAPABILITY_UNAVAILABLE','TOPOLOGY_FAULTED','BACKUP_NOT_READY','CONTROL_PLANE_UNCONFIGURED','PROVIDER_CONTROL_FAILED','REPLICA_UNVERIFIED'];
+const errors=['INVALID_REQUEST','INVALID_CONFIG','PERMISSION_DENIED','SERVICE_UNAVAILABLE','REVISION_CONFLICT','CONFIRM_REQUIRED','DATABASE_BUSY','NODE_UNAVAILABLE','NO_ELIGIBLE_NODE','DATABASE_REQUEST_FAILED','CHECKSUM_MISMATCH','BACKPRESSURE','INVALID_TARGET','CAPABILITY_UNAVAILABLE','TOPOLOGY_FAULTED','BACKUP_NOT_READY','CONTROL_PLANE_UNCONFIGURED','PROVIDER_CONTROL_FAILED','REPLICA_UNVERIFIED'];
 const page={items:'array',total:'integer',nextCursor:'string|null',revision:'integer'};
 const examples={
  'provider.describe':{id:'neon'},'provider.discover':{id:'node01'},'provider.metrics':{id:'node01'},'topology.reload':{revision:0,confirm:true},'backup.policy.configure':{keep:2,maxagehours:168,intervalminutes:60,revision:0,confirm:true},'backup.reconcile':{id:'backup-id',revision:0,confirm:true},'backup.retention.apply':{id:['backup-id'],revision:0,confirm:true},
@@ -31,7 +31,7 @@ const responses={
  'topology.get':{revision:'integer',shards:'map of cluster:shard to primary ID',nodes:'NodeView[]'},
  'shard.locate':{cluster:'DB01|DB02',shard:'integer',node:'string|null',revision:'integer'},
  'shard.rebalance.plan':{revision:'integer',strategy:'logical-shard-count',proposals:'{cluster,shard,source,target}[]',excludedNodes:'node ID[]'},'shard.migrate':{revision:'integer',checksum:'SHA-256 hex',count:'integer',sourceRetained:'boolean'},
- 'routing.status':{revision:'integer',active:'integer',maintenance:'boolean',config:'RoutingConfig',nodes:'NodeView[]'},
+ 'routing.status':{revision:'integer',active:'integer',maintenance:'boolean',maintenanceScopes:'string[]',probes:'integer',config:'RoutingConfig',nodes:'NodeView[]'},
  'routing.configure':{revision:'integer',config:'RoutingConfig'},'storage.purge':{deleted:'integer 0–1000'},
  'backup.create':{id:'UUID',revision:'integer',count:'integer',checksum:'SHA-256 hex',status:'ready'},
  'backup.verify':{id:'UUID',verified:'boolean'},
@@ -50,7 +50,7 @@ const examplesOut={
  'node.drain':{revision:3},'node.remove':{revision:4},
  'topology.get':{revision:0,shards:{},nodes:[]},'shard.locate':{cluster:'DB02',shard:7,node:null,revision:0},
  'shard.rebalance.plan':{revision:0,strategy:'logical-shard-count',proposals:[],excludedNodes:[]},'shard.migrate':{revision:5,checksum:'<sha256>',count:10,sourceRetained:true},
- 'routing.status':{revision:0,active:0,maintenance:false,config:configSchema,nodes:[]},'routing.configure':{revision:5,config:configSchema},
+ 'routing.status':{revision:0,active:0,maintenance:false,maintenanceScopes:[],probes:0,config:configSchema,nodes:[]},'routing.configure':{revision:5,config:configSchema},
  'storage.purge':{deleted:0},'backup.create':{id:'backup-id',revision:5,count:10,checksum:'<sha256>',status:'ready'},
  'backup.verify':{id:'backup-id',verified:true},'backup.restore':{id:'backup-id',target:'node02',verified:true,routeChanged:false,revision:5},'backup.delete':{revision:6},
  'metrics.query':{points:[]}
@@ -98,7 +98,7 @@ export function installDatabase(system,{adapter=createNeonAdapter({controlPlane:
 
   if(parameters){
     for(const {group,fields,get,set} of parameterGroups){
-      const contracts=fields.map(([key,argument,defaultValue,validate,description])=>({id:group+'.'+key,defaultValue,validate,description,mode:'dynamic',type:Array.isArray(defaultValue)?'integer[]':'integer'}));
+      const contracts=fields.map(([key,argument,defaultValue,validate,description])=>({id:group+'.'+key,defaultValue,validate:key==='healthMaxAge'?v=>validate(v)&&v>=8*(healthIntervalMs||5000):validate,description,mode:'dynamic',type:Array.isArray(defaultValue)?'integer[]':'integer'}));
       async function read(){const result=await system.invokeInternal('database.'+get,{}),values=result.config??result.policy;return {revision:result.revision,values:Object.fromEntries(fields.map(([key])=>[group+'.'+key,values[key]]))};}
       const argsFor=(patch,revision)=>{const args={revision,confirm:true};for(const [key,arg] of fields)if(Object.hasOwn(patch,group+'.'+key))args[arg]=key==='weights'?patch[group+'.'+key].join(','):patch[group+'.'+key];return args;};
       parameters.register(group,{contracts,read,async apply(patch,revision){await system.invokeInternal('database.'+set,argsFor(patch,revision));return read();},async reset(patch,revision){await db.operations[set](argsFor(patch,revision));return read();}});

@@ -111,7 +111,7 @@ test('Neon adapter loads lazily, rejects unsafe or mismatched credentials, binds
   await assert.rejects(bad.read(n,1,'n','x',0),e=>e.code==='DATABASE_REQUEST_FAILED'&&!e.message.includes('secret'));
 });
 test('local topology persistence uses state directory CAS and no credential values',async()=>{
-  const path=mkdtempSync(join(tmpdir(),'cluster-db-'));try{const state=openStateDirectory(path);const f=setup({...state.database});await f.add('primary','DB02');state.close();const next=openStateDirectory(path);assert.equal(next.database.initial.nodes.primary.status,'online');assert.equal(next.database.initial.revision,2);assert.throws(()=>next.database.persist(next.database.initial,0),isCode('REVISION_CONFLICT'));next.close();f.cli.dispose();}finally{rmSync(path,{recursive:true,force:true});}
+  const path=mkdtempSync(join(tmpdir(),'cluster-db-'));try{const state=openStateDirectory(path);const f=setup({...state.database});await f.add('primary','DB02');await state.close();const next=openStateDirectory(path);assert.equal(next.database.initial.nodes.primary.status,'online');assert.equal(next.database.initial.revision,2);assert.throws(()=>next.database.persist(next.database.initial,0),isCode('REVISION_CONFLICT'));await next.close();f.cli.dispose();}finally{rmSync(path,{recursive:true,force:true});}
 });
 
 test('1000 requests over multiple shards have bounded admission and correct results',async()=>{
@@ -245,13 +245,42 @@ test('Neon deployment preflights distinct endpoints and binds through durable da
     try{
       const result=await bindNeon({state,nodes,adapter,verify:true});
       assert.equal(result.total,3);assert.ok(result.items.every(n=>n.nodes===1&&n.healthy===1));
-    }finally{state.close();}
+    }finally{await state.close();}
     state=openStateDirectory(path);
     try{
       assert.equal(Object.keys(state.database.initial.backups).length,0);
       const result=await bindNeon({state,nodes,adapter});
       assert.ok(result.items.every(n=>n.nodes===1&&n.healthy===1));
       await assert.rejects(bindNeon({state,nodes:neonNodes({...env,DATABASE_URL:'postgresql://u:p@wrong.neon.tech/db'}),adapter}),/binding differs/);
-    }finally{state.close();}
+    }finally{await state.close();}
   }finally{rmSync(path,{recursive:true,force:true});}
+});
+
+test('scoped migration excludes its shard, permits other shards and DB01; failure releases lock',async()=>{
+ const adapter=fixtureAdapter(),original=adapter.snapshot;let hook;adapter.snapshot=(...args)=>hook?hook(...args):original(...args);const f=setup({adapter});
+ await f.add('cache','DB01');await f.add('primary','DB02');await f.add('target','DB02');
+ const ns='isolated',key='moving';let other='other';while(shardOf(ns,other)===shardOf(ns,key))other+='x';
+ const request={namespace:ns,key,type:'put',value:1},otherReq={...request,key:other,value:2},cache={...request,cluster:'DB01',ttlMs:60000};
+ await f.call('execute',request);await f.call('execute',otherReq);await f.call('execute',cache);
+ const shard=await f.call('shard.locate',{namespace:ns,key}),target=shard.node==='primary'?'target':'primary';
+ let release,started;const entered=new Promise(r=>started=r);
+ hook=async(n,s)=>{if(n.id===shard.node&&s===shard.shard){started();await new Promise(r=>release=r);}return original(n,s);};
+ const pending=f.change('shard.migrate',{cluster:'DB02',shard:shard.shard,target});await entered;
+ assert.deepEqual((await f.call('routing.status')).maintenanceScopes,['DB02:'+shard.shard]);
+ await assert.rejects(f.call('query',request),isCode('DATABASE_BUSY'));
+ await assert.rejects(f.call('execute',request),isCode('DATABASE_BUSY'));
+ assert.equal((await f.call('query',cache)).value,1);
+ assert.equal((await f.call('query',otherReq)).value,2);
+ // Concurrent creation in an unrelated shard must survive the migration commit.
+ let fresh='fresh';while([shardOf(ns,key),shardOf(ns,other)].includes(shardOf(ns,fresh)))fresh+='x';
+ await f.call('execute',{...request,key:fresh,value:3});
+ release();await pending;
+ assert.equal((await f.call('query',{namespace:ns,key:fresh})).value,3);
+ assert.equal((await f.call('query',request)).value,1);
+ const next=await f.call('shard.locate',{namespace:ns,key});
+ hook=async()=>{throw Error('injected outage');};
+ await assert.rejects(f.change('shard.migrate',{cluster:'DB02',shard:next.shard,target:shard.node}),/injected outage/);
+ assert.equal((await f.call('routing.status')).maintenance,false);
+ assert.equal((await f.call('query',request)).value,1);
+ f.cli.dispose();
 });

@@ -60,8 +60,48 @@ test-only adapter is not a Neon throughput result. Static artifacts contain only
 UI and public contract modules; no private runtime or credentials.
 
 Not complete: distributed Fabric/leases/fencing, durable shared topology,
-fine-grained maintenance locking, full provider lifecycle, log query and asynchronous
-sink, full UI component decomposition, conditional/adaptive scheduling, live remote
-host deployment and multi-provider failover. Existing synchronous audit storage is
-retained. No live Neon operation is performed by this migration. The current
+distributed maintenance locking, full provider lifecycle, historical log query and durable log retention, full UI component decomposition, conditional/adaptive scheduling, live remote
+host deployment and multi-provider failover. Audit storage now uses bounded asynchronous batches; topology CAS remains synchronous. No live Neon operation is performed by this migration. The current
 implementation still has one coordinator/process per admin service.
+
+## Second migration: scoped maintenance, admission and audit
+
+A single topology editor remains; local data leases now exclude exact shards or
+clusters during maintenance. Migration excludes only its shard, shard backup and
+restore exclude the affected DB02 shard (full backup excludes DB02), backup-only
+verification, reconciliation and deletion exclude DB03, and TTL purge excludes
+DB01. Global configuration, topology reload, reset and close still drain globally.
+Other shards and clusters can continue data operations and new shard allocation;
+topology mutations commit against the latest revision after provider work. Health
+probes for unrelated clusters can run during scoped maintenance. This is **not**
+distributed fencing; never run multiple writers on the same provider topology.
+
+The administrator's Fabric policy is persisted by local revision CAS in
+`fabric.json`. Database and extension admission limits are independent of
+control-plane calls. Zero means no additional port-specific cap; the DB coordinator
+still enforces its own limits. Lowering a limit only rejects new calls; existing
+calls finish. CLI or scheduled parameter updates use the same authoritative owner.
+
+    fabric limit get
+    fabric limit configure -Database 256 -Extension 64 -Revision <revision> -Confirm
+    parameter list -Module fabric
+    parameter set -Id fabric.port.database -Value 256 -Revision <revision> -Confirm
+    fabric audit -Limit 30
+    fabric audit -Trace <trace-id>
+    fabric audit stats
+    database routing status
+
+Audit events use a bounded asynchronous serial batch writer (4096 outstanding,
+128 per append, 2000 recent accepted events); explicit graceful shutdown awaits
+the drain before releasing the state-directory lock. Disk failures or admission
+drops are counted, never falsely reported as persisted, and never turn committed
+business data into a failed response. The CLI queries recent in-memory events,
+not complete historical JSONL; accepted but unpersisted entries may appear.
+No fsync guarantee, crash-proof queue, rotation or durable search yet.
+Parameter owner validation rejects health freshness shorter than two nominal
+full probe sweeps (40s at the default 5s cadence). Existing persisted settings
+are not silently overwritten. Slow providers can still delay health checks.
+
+Tests exercise overlapping independent operations during a migration, failed
+migration release, dynamic admission without cancelling running calls,
+parameter scheduling/restart, sink overflow/disk error and graceful drain.

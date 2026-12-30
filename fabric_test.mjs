@@ -77,3 +77,15 @@ test('32-node isolated workload can exceed old global cap; configured budget sti
  assert.equal((await batch()).filter(r=>r.status==='fulfilled').length,128);
  await c.close();
 });
+test('hot Fabric admission change limits new requests, never cancels existing calls or blocks control',async()=>{
+ const system=createSystem(),pending=[];
+ system.registerApi(apiContract('database.demo','Probe',{},'integer',{request:{},response:1}),()=>new Promise(resolve=>pending.push(resolve)));
+ const a=system.invokeInternal('database.demo',{}),b=system.invokeInternal('database.demo',{});
+ system.invokeInternal('fabric.limit.configure',{database:1,revision:0,confirm:true});
+ assert.throws(()=>system.invokeInternal('database.demo',{}),code('BACKPRESSURE'));
+ assert.equal(system.invokeInternal('fabric.limit.get',{}).limits.database,1);
+ pending[0](1);assert.equal(await a,1);
+ assert.throws(()=>system.invokeInternal('database.demo',{}),code('BACKPRESSURE'));
+ pending[1](2);assert.equal(await b,2);
+ const c=system.invokeInternal('database.demo',{});pending[2](3);assert.equal(await c,3);
+});

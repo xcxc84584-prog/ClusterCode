@@ -6,6 +6,7 @@ import {fail} from '../contracts/primitives.mjs';
 export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}){
   const ports=new Map(),stats=new Map();
   let auditErrors=0;
+  let policy={...limits};
   const emit=e=>{try{audit(e);}catch{auditErrors++;}};
   function state(owner){if(!stats.has(owner))stats.set(owner,{active:0,accepted:0,completed:0,failed:0,rejected:0});return stats.get(owner);}
   function mount(id){
@@ -17,7 +18,7 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
         if(!child||!tree.direct(id,next))fail('FABRIC_ROUTE_INVALID','Only direct child bridges are permitted.');
         return child(packet,index+1,handler,args,context);
       }
-      const s=state(id),limit=limits[id]??Infinity;
+      const s=state(id),limit=policy[id]||Infinity;
       if(context.signal?.aborted){s.rejected++;fail('CANCELLED','Request cancelled before execution.');}
       if(s.active>=limit){s.rejected++;fail('BACKPRESSURE','Module port is saturated.');}
       s.active++;s.accepted++;
@@ -32,7 +33,8 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
     };
     ports.set(id,port);return port;
   }
-  for(const [id,value] of Object.entries(limits))if(!tree.path(id)||!Number.isSafeInteger(value)||value<1)fail('INVALID_CONFIG','Port limit must be a positive integer.');
+  function validate(next){for(const [id,value] of Object.entries(next))if(!tree.path(id)||!Number.isSafeInteger(value)||value<0||value>8192)fail('INVALID_CONFIG','Port limit must be 0–8192 (0 disables the port-specific bound).');}
+  validate(policy);
   const root=mount(tree.root);
   return Object.freeze({
     dispatch(id,handler,args,context={}){
@@ -40,8 +42,10 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
       const route=resolver.resolve(id),packet={...route,traceId:context.traceId??randomUUID()};
       return root(packet,0,handler,args,context);
     },
+    configure(next){validate(next);policy={...next};},
+    limits:()=>({...policy}),
     describe:()=>({topology:tree.describe(),ports:ports.size}),
     resolve:id=>resolver.resolve(id),
-    stats:()=>({ports:[...stats].map(([owner,s])=>({owner,...s})),auditErrors})
+    stats:()=>({ports:[...stats].map(([owner,s])=>({owner,...s,limit:policy[owner]||null})),auditErrors})
   });
 }
