@@ -2,8 +2,8 @@ import { createDiagnosis } from './diagnosis-core.mjs';
 import { plotMarkup } from './diagnosis-plot.mjs';
 import { palette, normalizeAppearance } from './starlight.mjs';
 
-const get=(key,fallback)=>{try{return JSON.parse(localStorage.getItem('cluster-code.ui.'+key))??fallback;}catch{return fallback;}};
-const set=(key,value)=>{try{localStorage.setItem('cluster-code.ui.'+key,JSON.stringify(value));}catch{}};
+import {createPreferenceStore} from './preference-store.mjs';
+const {get,set}=createPreferenceStore();
 const MAX_COMMANDS=100,MAX_BATCH_CHARS=32768,MAX_OUTPUT=140000,MAX_ENTRIES=400;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const strings={
@@ -32,7 +32,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   function append(value,kind=''){
     let text;
     try{text=typeof value==='string'?value:JSON.stringify(value,null,2)??'—';}catch{text='[Unserializable response]';}
-    text=text.slice(0,12000);
+    if(text.length>120000)text=text.slice(0,119900)+'\n[OUTPUT_LIMIT: request a smaller page using -Limit and -Cursor.]';
     const node=document.createElement('span');if(kind)node.className=kind;
     node.textContent=text+'\n';output.append(node);entries.push({node,size:text.length+1});total+=text.length+1;
     while(entries.length>MAX_ENTRIES||total>MAX_OUTPUT){const old=entries.shift();old.node.remove();total-=old.size;}

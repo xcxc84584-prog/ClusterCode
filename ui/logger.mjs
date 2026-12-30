@@ -34,6 +34,7 @@ export const logEvents = Object.freeze(Object.keys(specs));
  * below 512 bytes, so 1,024 records are also below the 1 MiB budget.
  */
 export function createLogger({capacity = 1024, batchSize = 100, intervalMs = 250, timeoutMs = 1500} = {}) {
+  const catalog=new Map(Object.entries(specs));
   const bounded = (value, max) => Number.isFinite(value) ? Math.min(max, Math.max(1, Math.floor(value))) : max;
   capacity = bounded(capacity, 1024);
   batchSize = bounded(batchSize, 100);
@@ -56,10 +57,10 @@ export function createLogger({capacity = 1024, batchSize = 100, intervalMs = 250
     }
   }
   function emit(event, data = {}, {outcome, durationMs} = {}) {
-    if (disposed || typeof event !== 'string' || !Object.hasOwn(specs,event)) return;
+    if (disposed || typeof event !== 'string' || !catalog.has(event)) return;
     const seq = ++totals.emitted;
     if (!active) { totals.dropped++; return; }
-    const [module, level, fields] = specs[event];
+    const [module, level, fields] = catalog.get(event);
     const safe = {};
     for (const [key, check] of Object.entries(fields)) {
       // Read data properties only, without invoking user-provided getters.
@@ -147,5 +148,30 @@ export function createLogger({capacity = 1024, batchSize = 100, intervalMs = 250
     active = null;
     dropQueue();
   }
-  return {emit, setSink, flush, stats, dispose};
+  function registerEvent({id,module,level='info',fields={}}){
+    if(disposed||typeof module!=='string'||!/^[a-z][a-z0-9-]{0,31}$/.test(module)||typeof id!=='string'||
+       id.length>80||!id.startsWith(module+'.')||!/^[a-z][a-z0-9.-]+$/.test(id)||catalog.has(id)||catalog.size>=256||
+       !['debug','info','warn','error'].includes(level)||!fields||typeof fields!=='object'||Object.keys(fields).length>4)
+      throw new TypeError('Invalid log event contract');
+    const checks=Object.create(null);
+    for(const [key,type] of Object.entries(fields)){
+      if(!/^[a-z][a-zA-Z0-9]{0,19}$/.test(key)||!['count','boolean'].includes(type))throw new TypeError('Invalid log field');
+      checks[key]=type==='count'?count:boolean;
+    }
+    const record=[module,level,checks];catalog.set(id,record);
+    return ()=>{if(catalog.get(id)===record)catalog.delete(id);};
+  }
+  return {emit, setSink, flush, stats, dispose,registerEvent,events:()=>[...catalog.keys()],resetBuffer:dropQueue};
 }
+
+import {localApi} from './api-contract.mjs';
+const statsShape={emitted:'integer',delivered:'integer',dropped:'integer',sinkErrors:'integer',queued:'integer',inFlight:'integer'};
+export const apiContracts=[
+  localApi('logger.emit','emit','Emit a registered event. Unknown fields are discarded; no delivery guarantee.',{event:'registered string',data:'object?',outcome:'ok|failed|cancelled|rejected?',durationMs:'number?'},'void',{event:'ui.init',data:{}},null),
+  localApi('logger.sink.set','setSink','Attach a trusted in-process sink, or detach with null.',{sink:'trusted LogSink|null'},'local disposer function',{sink:null},'<disposer>'),
+  localApi('logger.flush','flush','Flush enqueued records, subject to sink timeout.',{}, {delivered:'integer',dropped:'integer',sinkErrors:'integer',queued:'integer'}, {},{delivered:0,dropped:0,sinkErrors:0,queued:0}),
+  localApi('logger.stats','stats','Read in-memory logger counters.',{},statsShape,{}, {emitted:0,delivered:0,dropped:0,sinkErrors:0,queued:0,inFlight:0}),
+  localApi('logger.event.register','registerEvent','Register an owned event with bounded count/boolean fields.',{id:'string',module:'string',level:'debug|info|warn|error',fields:'map<string,count|boolean>'},'local disposer function',{id:'database.query',module:'database',fields:{count:'count'}},'<disposer>'),
+  localApi('logger.reset','resetBuffer','Drop waiting records, preserving monotonic counters and in-flight records.',{},'void',{},null),
+  localApi('logger.dispose','dispose','Stop this logger and release waiting records.',{},'void',{},null)
+];

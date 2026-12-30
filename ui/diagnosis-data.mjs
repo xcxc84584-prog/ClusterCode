@@ -23,8 +23,9 @@ export function createDataRegistry(definitions=DEFAULTS){
     if(typeof id!=='string'||!/^[a-z][a-z0-9.-]*$/i.test(id)||typeof label!=='string'||!['time','number','category'].includes(kind)||typeof dataset!=='string'||!dataset||typeof unit!=='string'||!Array.isArray(grain)||!grain.length||!grain.every(x=>typeof x==='string'&&x))fail('DATA_CONTRACT','Invalid data definition.');
     const key=id.toLowerCase();
     if(items.has(key))fail('DATA_EXISTS',id);
-    items.set(key,Object.freeze({id:key,label,kind,dataset,unit,grain:Object.freeze([...new Set(grain)])}));
-    return ()=>items.delete(key);
+    const record=Object.freeze({id:key,label,kind,dataset,unit,grain:Object.freeze([...new Set(grain)])});
+    items.set(key,record);
+    return ()=>{if(items.get(key)===record)items.delete(key);};
   };
   definitions.forEach(register);
   const get=id=>items.get(String(id).toLowerCase());

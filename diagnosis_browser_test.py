@@ -2,6 +2,13 @@
 from http.server import ThreadingHTTPServer
 from threading import Thread
 import os
+import socket
+import subprocess
+import tempfile
+import time
+import secrets
+import urllib.request
+import urllib.error
 from playwright.sync_api import expect, sync_playwright
 from serve import Handler, ROUTE
 
@@ -100,6 +107,52 @@ def verify_source(browser,origin):
     page.close()
 
 
+def verify_admin(browser):
+    # Real local management runtime, not an injected mock source.
+    with tempfile.TemporaryDirectory() as state:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port=sock.getsockname()[1]
+        origin=f"http://127.0.0.1:{port}"
+        password=secrets.token_urlsafe(24)
+        env=dict(os.environ, CLUSTER_ADMIN_STATE_DIR=state, CLUSTER_ADMIN_PASSWORD=password)
+        process=subprocess.Popen(["node","backend/admin.mjs","--web",str(port)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        try:
+            for _ in range(100):
+                try:
+                    urllib.request.urlopen(origin,timeout=0.5)
+                except urllib.error.HTTPError as error:
+                    if error.code==401:
+                        break
+                    raise
+                except OSError:
+                    if process.poll() is not None:
+                        raise AssertionError("Local admin failed to start")
+                    time.sleep(0.05)
+            else:
+                raise AssertionError("Local admin not ready")
+            context=browser.new_context(http_credentials={"username":"admin","password":password},viewport={"width":390,"height":820})
+            page=context.new_page()
+            errors=[]
+            page.on("pageerror",lambda error:errors.append(str(error)))
+            assert page.goto(origin+ROUTE+"diagnosis/").status==200
+            batch(page,["system api list -Id system.api.available"])
+            expect(page.locator("#diagOutput")).to_contain_text('"status": "active"')
+            batch(page,["system api identity set -Id system.api.available -Type mapi -Revision 0 -Confirm"])
+            expect(page.locator("#diagOutput")).to_contain_text('"identity": "mapi"')
+            batch(page,["system api identity reset -Id system.api.available -Revision 1 -Confirm"])
+            expect(page.locator("#diagOutput")).to_contain_text('"revision": 2')
+            assert not errors,errors
+            context.close()
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 if __name__=="__main__":
     server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
     Thread(target=server.serve_forever,daemon=True).start()
@@ -110,6 +163,7 @@ if __name__=="__main__":
             for width in (1280,390,320):
                 verify(browser,origin,width)
             verify_source(browser,origin)
+            verify_admin(browser)
             browser.close()
     finally:
         server.shutdown()

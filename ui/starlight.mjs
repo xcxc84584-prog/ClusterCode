@@ -173,5 +173,5 @@ export function createStarField() {
   window.addEventListener('resize', sync);
   document.addEventListener('visibilitychange', sync);
   motion.addEventListener?.('change', sync);
-  return { update };
+  return {update,dispose(){update(null,false,null);window.removeEventListener('resize',sync);document.removeEventListener('visibilitychange',sync);motion.removeEventListener?.('change',sync);}};
 }

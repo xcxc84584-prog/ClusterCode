@@ -1,6 +1,7 @@
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
 const aliases=new Set(['help','get-help','?']);
 const key=s=>s.toLowerCase();
+const canonical=parts=>key(parts[0]||'')==='system'?['diagnosis',...parts]:parts;
 export function tokenize(line){
   const tokens=[];let buf='',quote='',started=false;
   for(let i=0;i<line.length;i++){
@@ -22,19 +23,20 @@ export function createCommandRegistry(){
   const commands=new Map();
   function register(def){
     const path=String(def?.path||'').trim().toLowerCase().split(/\s+/);
-    if(path.length!==4||path[0]!=='diagnosis'||path.some(p=>!/^[a-z][a-z0-9-]*$/.test(p))||typeof def.run!=='function')fail('COMMAND_CONTRACT','Expected diagnosis parent child point.');
+    if((path.length<2||path.length>8)||path[0]!=='diagnosis'||path.some(p=>!/^[a-z][a-z0-9-]*$/.test(p))||typeof def.run!=='function')fail('COMMAND_CONTRACT','Expected a diagnosis command path (2–8 segments).');
     const id=path.join(' ');
     if(commands.has(id))fail('COMMAND_EXISTS',id);
     const params=def.params||[],names=new Set();
     for(const p of params){
-      if(typeof p.name!=='string'||!/^[a-z][a-z0-9-]*$/i.test(p.name)||!['string','integer','switch','enum'].includes(p.type)||names.has(key(p.name))||(p.type==='enum'&&!Array.isArray(p.values)))fail('COMMAND_CONTRACT','Invalid parameter.');
+      if(typeof p.name!=='string'||!/^[a-z][a-z0-9-]*$/i.test(p.name)||!['string','integer','switch','enum','list'].includes(p.type)||names.has(key(p.name))||(p.type==='enum'&&!Array.isArray(p.values)))fail('COMMAND_CONTRACT','Invalid parameter.');
       names.add(key(p.name));
     }
-    commands.set(id,{...def,path:id,params});
-    return ()=>commands.delete(id);
+    const record={...def,path:id,params:params.map(p=>({...p,values:p.values&&[...p.values]}))};
+    commands.set(id,record);
+    return ()=>{if(commands.get(id)===record)commands.delete(id);};
   }
   function help(path=[],mode=''){
-    let parts=path.map(key);
+    let parts=canonical(path).map(key);
     if(!parts.length)parts=['diagnosis'];
     const id=parts.join(' '),def=commands.get(id);
     if(def){
@@ -65,6 +67,11 @@ export function createCommandRegistry(){
       let value=tokens[++i];
       if(p.type==='integer'){if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value)))fail('INVALID_VALUE',arg);value=Number(value);}
       if(p.type==='enum'){value=key(value);if(!p.values.includes(value))fail('INVALID_VALUE',arg+': '+p.values.join(', '));}
+      if(p.type==='list'){
+        value=value.split(',').map(v=>v.trim());
+        if(!value.length||value.length>100||value.some(v=>!v||v.length>128))fail('INVALID_VALUE',arg);
+        value=[...new Set(value)];
+      }
       values[name]=value;
     }
     for(const p of def.params)if(p.required&&!Object.hasOwn(values,key(p.name)))fail('MISSING_PARAMETER','-'+p.name);
@@ -82,19 +89,21 @@ export function createCommandRegistry(){
       if(tokens.length!==1)fail('INVALID_PARAMETER',tokens.slice(1).join(' '));return {clear:true};
     }
     if(tokens.at(-1)==='-?')return help(tokens.slice(0,-1));
-    const path=tokens.slice(0,4).map(key).join(' '),def=commands.get(path);
+    const words=canonical(tokens),paramStart=words.findIndex(s=>s.startsWith('-'));
+    const length=paramStart<0?words.length:paramStart;
+    const path=words.slice(0,length).map(key).join(' '),def=commands.get(path);
     if(!def){
-      if(tokens.length<4)return help(tokens);
+      if(paramStart<0)return help(words);
       fail('UNKNOWN_COMMAND',path+' · Use help diagnosis.');
     }
-    return await def.run(parseParams(def,tokens.slice(4)),context);
+    return await def.run(parseParams(def,words.slice(length)),context);
   }
   function complete(line){
     const tokens=line.trim().split(/\s+/),trailing=/\s$/.test(line)&&line.trim().length>0;
     if(trailing)tokens.push('');
     const prefix=key(tokens.pop()||''),helpMode=aliases.has(key(tokens[0]||''));
-    const base=helpMode?tokens.slice(1):tokens;
-    if(!tokens.length){return [...new Set(['diagnosis','help','Get-Help','Clear-Host','cls'].filter(s=>key(s).startsWith(prefix)))];}
+    const base=canonical(helpMode?tokens.slice(1):tokens);
+    if(!tokens.length){return [...new Set(['diagnosis','system','help','Get-Help','Clear-Host','cls'].filter(s=>key(s).startsWith(prefix)))];}
     const def=commands.get(base.map(key).join(' '));
     if(def&&!helpMode)return def.params.map(p=>'-'+p.name).filter(s=>key(s).startsWith(prefix));
     return [...new Set([...commands.keys()].map(p=>p.split(' ')).filter(p=>base.every((b,i)=>key(b)===p[i])).map(p=>p[base.length]).filter(p=>p?.startsWith(prefix)))].sort();

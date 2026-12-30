@@ -1,5 +1,6 @@
 import { createCommandRegistry } from './diagnosis-command.mjs';
 import { createWindows,RANGES,TYPES } from './diagnosis-windows.mjs';
+import {systemCommands} from './system-commands.mjs';
 
 const str=(name,required=false)=>({name,type:'string',required});
 const integer=(name,required=false)=>({name,type:'integer',required});
@@ -43,6 +44,10 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       return await source.execute({path:'diagnosis '+path,args:{...p}},{signal:ctx.signal});
     });
   };
+  for(const definition of systemCommands)registry.register({...definition,run:(args,{signal}={})=>{
+    if(typeof source?.execute!=='function')fail('SOURCE_UNAVAILABLE','No management service connected.');
+    return source.execute({path:definition.path,args:{...args}},{signal});
+  }});
   const listParams=[integer('Limit'),str('Cursor'),str('Search')];
   remote('data summary list','Read rolling observations from the management source.',[str('Item',true),integer('Window')]);
   remote('log user list','List users.',listParams);
@@ -59,5 +64,22 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   remote('database replication status','Inspect database replication.',[str('Cluster')]);
   remote('system health check','Request a real health check.',[str('Provider')]);
   remote('system resource list','List registered resources.',listParams);
-  return {execute:registry.execute,complete:registry.complete,help:registry.help,registerCommand:registry.register,registerData:charts.registerData,snapshot:charts.snapshot,dispose:charts.dispose};
+  return {execute:registry.execute,complete:registry.complete,help:registry.help,registerCommand:registry.register,registerData:charts.registerData,snapshot:charts.snapshot,listCommands:registry.list,listData:charts.listData,query:charts.query,compatibility:charts.pair,resetChart(){charts.clear();charts.setLayout('auto');},dispose:charts.dispose};
 }
+
+import {localApi} from './api-contract.mjs';
+const chartRequest={x:'registered axis ID',y:'registered numeric axis ID',range:'5m|15m|1h|24h|7d|30d'};
+export const apiContracts=[
+  localApi('diagnosis.command.register','registerCommand','Register a trusted in-process command and return a disposer.',{definition:'command definition with trusted run handler'},'local disposer function',{definition:{path:'diagnosis example operation list',description:'Example'}},'<disposer>'),
+  localApi('diagnosis.command.execute','execute','Execute a registered command with cancellation context.',{line:'string',context:'AbortSignal context?'},'string|object|null',{line:'help diagnosis'},'NAME …'),
+  localApi('diagnosis.command.help','help','Inspect command syntax and parameters.',{path:'string[]',mode:'-full|-detailed|-examples?'},'string',{path:['diagnosis','chart']},'COMMANDS …'),
+  localApi('diagnosis.command.complete','complete','Suggest command segments or parameters.',{line:'string'},'string[]',{line:'diagnosis chart win'},['window']),
+  localApi('diagnosis.data.register','registerData','Register axis metadata; does not fabricate observations.',{definition:{id:'string',label:'string',kind:'time|category|number',dataset:'string',grain:'string[]',unit:'string?'}},'local disposer function',{definition:{id:'example.count',label:'Count',kind:'number',dataset:'example',grain:['time'],unit:'count'}},'<disposer>'),
+  localApi('diagnosis.command.list','listCommands','List registered CLI command paths.',{},'string[]',{},['diagnosis chart window list']),
+  localApi('diagnosis.data.list','listData','Read registered axis descriptors.',{},'AxisDescriptor[]',{},[]),
+  localApi('diagnosis.data.query','query','Query a connected authorized source; maximum 120 observations.',chartRequest,{x:'string',y:'string',unit:'string',points:'{x,y}[]'},{x:'time',y:'example.count',range:'24h'},{x:'time',y:'example.count',unit:'count',points:[]}),
+  localApi('diagnosis.data.compatibility','compatibility','Validate a compatible axis pair.',{x:'axis ID',y:'axis ID'},{x:'AxisDescriptor',y:'AxisDescriptor',grain:'string',dataset:'string'},{x:'time',y:'example.count'},{x:{id:'time'},y:{id:'example.count'},grain:'time',dataset:'example'}),
+  localApi('diagnosis.chart.reset','resetChart','Abort chart queries, clear windows and restore automatic layout.',{},'void',{},null),
+  localApi('diagnosis.chart.snapshot','snapshot','View the current chart windows and layout.',{}, {mode:'auto|custom',windows:'array'}, {},{mode:'auto',windows:[]}),
+  localApi('diagnosis.dispose','dispose','Cancel outstanding chart requests and release chart state.',{},'void',{},null)
+];

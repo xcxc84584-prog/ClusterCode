@@ -45,3 +45,7 @@ diagnosis chart window clear
 ## 驗證
 
 `node --test test.mjs diagnosis_test.mjs`、`python -m unittest test_build.py`、`python diagnosis_browser_test.py`（Playwright + Chromium）。測試注入資料只存在於測試檔，正式建置不包含測試資產。
+
+## 第二階段：System API / Reset
+
+`system` 是 `diagnosis system` 的簡寫；命令註冊表接受 2–8 層路徑，支援逗號批量參數及 API 篩選。System API／Reset 管理命令透過既有 source.execute 執行，無服務時保持 SOURCE_UNAVAILABLE。完整操作、狀態區別、本機經驗證管理入口及部署限制見 [SYSTEM_API.md](SYSTEM_API.md)。

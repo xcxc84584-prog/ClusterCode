@@ -1,0 +1,54 @@
+import {createServer} from 'node:http';
+import {timingSafeEqual,createHash} from 'node:crypto';
+import {readFileSync,readdirSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {join} from 'node:path';
+
+const root=fileURLToPath(new URL('..',import.meta.url));
+const base='/ClusterCode/';
+const digest=value=>createHash('sha256').update(value).digest();
+const types={'.mjs':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.html':'text/html; charset=utf-8'};
+const transport=`import {mountDiagnosis} from '/ClusterCode/ui/diagnosis-ui.mjs';
+mountDiagnosis({source:{async execute(request,{signal}={}){
+  const response=await fetch('/admin/execute',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),signal});
+  const result=await response.json();
+  if(!response.ok)throw Object.assign(new Error(result.message),{code:result.code});
+  return result;
+}}});`;
+export function createAdminWeb({password,source}){
+  if(typeof password!=='string'||password.length<16||!source?.execute)throw new TypeError('Strong local password and management source required');
+  const auth=digest('Basic '+Buffer.from('admin:'+password).toString('base64'));
+  const assets=new Map(readdirSync(join(root,'ui')).filter(name=>/^[a-z0-9-]+\.(mjs|css)$/.test(name)).map(name=>[base+'ui/'+name,join(root,'ui',name)]));
+  const html=readFileSync(join(root,'diagnosis/index.html'),'utf8').replace("connect-src 'none'","connect-src 'self'").replace('../ui/diagnosis-main.mjs','/admin/source.mjs');
+  const error=(res,status,code,message)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify({code,message}));};
+  const server=createServer(async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
+    const host=req.headers.host;
+    if(req.socket.remoteAddress!=='127.0.0.1'||host!=='127.0.0.1:'+server.address()?.port){error(res,403,'INVALID_HOST','Use the loopback address.');return;}
+    if(!timingSafeEqual(digest(req.headers.authorization??''),auth)){
+      res.setHeader('WWW-Authenticate','Basic realm="Cluster Code local administrator", charset="UTF-8"');error(res,401,'PERMISSION_DENIED','Administrator authorization required.');return;
+    }
+    const path=req.url;
+    if(req.method==='GET'){
+      if(path==='/'||path==='/diagnosis'){res.writeHead(302,{Location:base+'diagnosis/'});res.end();return;}
+      if(path===base||path===base+'index.html'){res.writeHead(200,{'Content-Type':types['.html']});res.end(readFileSync(join(root,'index.html')));return;}
+      if(path===base+'diagnosis/'){res.writeHead(200,{'Content-Type':types['.html']});res.end(html);return;}
+      if(path==='/admin/source.mjs'){res.writeHead(200,{'Content-Type':types['.mjs']});res.end(transport);return;}
+      if(assets.has(path)){const file=assets.get(path);res.writeHead(200,{'Content-Type':file.endsWith('.css')?types['.css']:types['.mjs']});res.end(readFileSync(file));return;}
+      error(res,404,'NOT_FOUND','Unknown route.');return;
+    }
+    if(req.method!=='POST'||path!=='/admin/execute'){error(res,404,'NOT_FOUND','Unknown route.');return;}
+    if(req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json'||req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin'){
+      error(res,403,'INVALID_ORIGIN','Same-origin JSON requests required.');return;
+    }
+    let length=0;const chunks=[];
+    try{
+      for await(const chunk of req){length+=chunk.length;if(length>32768){error(res,413,'REQUEST_LIMIT','Request is too large.');return;}chunks.push(chunk);}
+      let request;try{request=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{error(res,400,'INVALID_REQUEST','Invalid JSON.');return;}
+      const result=await source.execute(request);
+      res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(result));
+    }catch(e){if(!res.headersSent)error(res,e.code==='PERMISSION_DENIED'?403:400,e.code??'ERROR',e.code?e.message:'Request failed.');}
+  });
+  server.requestTimeout=15000;server.headersTimeout=10000;
+  return server;
+}

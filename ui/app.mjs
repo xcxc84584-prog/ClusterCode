@@ -1,3 +1,4 @@
+import {createPreferenceStore} from './preference-store.mjs';
 import { $, esc, icon, UI } from './components.mjs';
 import { translations, locales } from './locale.mjs';
 import { createLayout } from './layout.mjs';
@@ -18,20 +19,7 @@ export function mountApp({
   agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger(),
   attachmentLimits = {count:64, bytes:100 * 1024 * 1024}
 } = {}) {
-  const store = {
-    get(k, d) {
-      try {
-        return JSON.parse(localStorage.getItem('cluster-code.ui.' + k)) ?? d;
-      } catch {
-        return d;
-      }
-    },
-    set(k, v) {
-      try {
-        localStorage.setItem('cluster-code.ui.' + k, JSON.stringify(v));
-      } catch {}
-    }
-  };
+  const store=createPreferenceStore();
   let lang = store.get('lang', 'zh-TW');
   if (!locales.includes(lang)) lang = 'zh-TW';
   let copy = translations(lang);
@@ -59,7 +47,7 @@ export function mountApp({
     language: () => lang,
     onChanged: (kind, option) => logger.emit('ui.theme.changed', {kind, option})
   });
-  const binding = createBindings({
+  const {open:binding} = createBindings({
     bt,
     t,
     onCreated: bindingType => logger.emit('binding.created', {bindingType}),
@@ -82,7 +70,7 @@ export function mountApp({
     }
   }
   const viewOf = id => rooms.read(id)?.view ?? 'chat';
-  const queryOf = (id, view) => rooms.read(id)?.queries.get(view) ?? '';
+  const queryOf = (id, view) => rooms.query(id,view) ?? '';
   const normalizeQuery=s=>String(s??'').normalize('NFKC').trim().toLowerCase();
   const matchesQuery=(candidate,query)=>normalizeQuery(candidate).includes(normalizeQuery(query));
   let selection=null, selectionBusy=false, selectionAbort;
@@ -210,8 +198,8 @@ export function mountApp({
   function remember() {
     if (work === 'chat') {
       let input = $('#draft');
-      if (input) rooms.state(agentId).draft = input.value;
-      if ($('.messages')&&viewOf(agentId)==='chat') rooms.state(agentId).scrollTop = $('.messages').scrollTop;
+      if (input) rooms.updateState(agentId,{draft:input.value});
+      if ($('.messages')&&viewOf(agentId)==='chat') rooms.updateState(agentId,{scrollTop:$('.messages').scrollTop});
     }
   }
   function navigate(w, id) {
@@ -225,7 +213,7 @@ export function mountApp({
     work = w;
     if (w === 'chat') {
       if(id)agentId=id;
-      enterConversation(current());
+      enterConversation(current(),agents);
       if(viewOf(agentId)!=='chat'){toolMenu='chat';toolsOpen=true;}
     }
     render();
@@ -386,7 +374,7 @@ export function mountApp({
         expanded.delete(id);
       } else {
         clearedHistory.add(id);
-        delete a.at;
+        agents.update(id,{at:undefined});
       }
     }
     if (deletedAgents.size) agents.remove(deletedAgents);
@@ -397,7 +385,7 @@ export function mountApp({
   function renameAgent(id,name) {
     const a=agents.get(id);if(!a)return;
     if(work==='chat')remember();
-    a.name=name;a.manualName=true;render();
+    agents.update(id,{name,manualName:true});render();
     logger.emit('agent.renamed');
   }
   const cardUI=createAgentCardUI({t,interactions,viewportBounds:layout.viewportBounds,getAgent:id=>agents.get(id),refresh:renderSide,rename:renameAgent,
@@ -436,7 +424,7 @@ export function mountApp({
     if (downloading) logger.emit('chat.download.started', {count:items.length});
     try{
       if(downloading)await downloadMessages(items,t,L,{signal:selectionAbort.signal});
-      else if(snapshot.view==='favorites')for(const m of items)m.favorite=false;
+      else if(snapshot.view==='favorites')rooms.updateMessages(snapshot.room,items.map(m=>m.id),{favorite:false});
       else {
         const ids=new Set(items.map(m=>m.id)),room=snapshot.room;
         rooms.removeMessages(room, ids);
@@ -455,7 +443,7 @@ export function mountApp({
       if(selection)refreshSelection();
     }
   }
-  createMessageUI({t,L,interactions,getMessage,changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast});
+  createMessageUI({t,L,interactions,getMessage,updateMessage:(id,changes)=>rooms.updateMessages(agentId,[id],changes),changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast});
   const previews = new Map();
   let previewObserver, previewBytes = 0;
   function releasePreviews() {
@@ -612,7 +600,7 @@ export function mountApp({
     const input = $('#draft');
     if (input.value !== rooms.state(id).draft) input.value = rooms.state(id).draft;
     input.oninput = () => {
-      rooms.state(agentId).draft = input.value;
+      rooms.updateState(agentId,{draft:input.value});
       fitInput(input);
       composer();
     };
@@ -632,7 +620,7 @@ export function mountApp({
         toast(t('attachmentLimit'));
         return;
       }
-      files.push(...picked);
+      rooms.addAttachments(agentId,picked);
       if (picked.length) logger.emit('attachment.added', {
         count:picked.length, bytes
       });
@@ -675,7 +663,7 @@ export function mountApp({
     const changed = a.status !== status || !!a.busy !== busy || !!a.completed !== completed;
     if (!changed && typeof message !== 'string') return;
     if (a.status !== status) changedAgents++;
-    if (changed) Object.assign(a, {status, busy, completed, reviewedCompletion:false});
+    if (changed) agents.update(id,{status,busy,completed,reviewedCompletion:false});
     if (typeof message === 'string') {
       rooms.append(id, {id:nextMessage(), role:'assistant', text:message});
     }
@@ -698,18 +686,15 @@ export function mountApp({
     }
     const a = materializeRoom(), id = a.id;
     if (id.startsWith('room') && !rooms.messages(id).length && !a.manualName) {
-      a.name = defaultAgentName(text || files[0].name);
+      agents.update(id,{name:defaultAgentName(text || files[0].name)});
     }
     const message = {id:nextMessage(), role:'user', text, files:[...files]};
     const first = !rooms.messages(id).length;
     rooms.append(id, message);
     if (first) logger.emit('chat.created');
     logger.emit('chat.local_message.added', {count:1});
-    a.at = Date.now();
-    a.order = messageSequence;
-    rooms.state(id).draft = '';
-    rooms.state(id).attachments = [];
-    delete rooms.state(id).scrollTop;
+    agents.update(id,{at:Date.now(),order:messageSequence});
+    rooms.clearDraft(id);
     toolsOpen = false;
     toolMenu = 'main';
     if (a.workMode) opened = true;
@@ -718,6 +703,11 @@ export function mountApp({
     execution?.submit?.(id, message);
     composer();
     $('#draft')?.focus();
+  }
+  function setLocale(locale){
+    if(!locales.includes(locale))return false;
+    remember();lang=locale;logger.emit('ui.language.changed',{language:lang});
+    copy=translations(lang);apply();render();UI.close();return true;
   }
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
@@ -747,14 +737,14 @@ export function mountApp({
       composer();
     },
     chatMenu:()=>{toolMenu='chat';toolsOpen=true;composer()},
-    chatBack:()=>{selection=null;remember();rooms.state(agentId).view='chat';toolMenu='main';toolsOpen=true;chat()},
-    chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;selection=null;remember();rooms.state(agentId).view=value;toolMenu='chat';toolsOpen=true;chat()},
+    chatBack:()=>{selection=null;remember();rooms.updateState(agentId,{view:'chat'});toolMenu='main';toolsOpen=true;chat()},
+    chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;selection=null;remember();rooms.updateState(agentId,{view:value});toolMenu='chat';toolsOpen=true;chat()},
     workMode: () => {
       remember();
       const a = materializeRoom();
-      setWorkMode(a, !a.workMode, agents);
-      logger.emit('agent.mode.changed', {enabled:a.workMode});
-      if (a.workMode) opened = true;
+      const enabled=!a.workMode;setWorkMode(a,enabled,agents);
+      logger.emit('agent.mode.changed',{enabled});
+      if(enabled)opened=true;
       renderSide();
       composer();
     },
@@ -771,7 +761,7 @@ export function mountApp({
     },
     submit: post,
     drop: i => {
-      if (rooms.state(agentId).attachments.splice(+i, 1).length) logger.emit('attachment.removed', {count:1});
+      if (rooms.removeAttachment(agentId,+i)) logger.emit('attachment.removed', {count:1});
       composer();
     },
     go: id => {
@@ -779,15 +769,7 @@ export function mountApp({
       navigate('chat', id);
     },
     language: () => UI.modal(UI.title(t('language')) + '<div class="grid duo">' + ['繁體中文', 'English', 'Français', '日本語', 'Español', 'हिन्दी'].map((v, i) => UI.choice(v, 'lang:' + i, locales[i] === lang)).join('') + '</div>'),
-    lang: i => {
-      remember();
-      lang = locales[i];
-      logger.emit('ui.language.changed', {language:lang});
-      copy = translations(lang);
-      apply();
-      render();
-      UI.close();
-    },
+    lang: i => setLocale(locales[i]),
     palette: () => appearance(),
     styles: () => appearance(true),
     custom: () => appearance(false, true),
@@ -814,7 +796,7 @@ export function mountApp({
   $('#librarySearch').oninput=e=>{
     const view=viewOf(agentId);if(work!=='chat'||view==='chat')return;
     if(selection){selection=null;chat()}
-    rooms.state(agentId).queries.set(view,e.target.value.slice(0,160));
+    rooms.setQuery(agentId,view,e.target.value.slice(0,160));
     if (view === 'favorites') chat();
     else refreshLibrary();
   };
@@ -841,5 +823,11 @@ export function mountApp({
   logger.emit('ui.init');
   window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}));
   window.addEventListener('unhandledrejection', () => logger.emit('ui.runtime.error', {source:'unhandledrejection'}));
-  return {applyExecutionState};
+  return {applyExecutionState,getLocale:()=>lang,setLocale};
 }
+
+import {localApi} from './api-contract.mjs';
+export const apiContracts=[
+  localApi('ui.locale.get','getLocale','Read current mounted language.',{},'locale',{},'zh-TW'),
+  localApi('ui.locale.set','setLocale','Change mounted language, preserve draft and refresh localized UI.',{locale:'zh-TW|en|fr|ja|es|hi'},'boolean',{locale:'en'},true)
+];

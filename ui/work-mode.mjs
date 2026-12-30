@@ -1,6 +1,7 @@
 // Work visibility belongs to the conversation, not the running job. A finished
 // conversation remains discoverable until reviewed and left. General-mode
 // jobs still run independently.
+const patch=(agent,changes,index)=>index?.update?index.update(agent.id,changes):Object.assign(agent,changes);
 export function setWorkMode(agent, enabled, agents = [agent]) {
   if (!agent) return;
   const children = new Map();
@@ -13,15 +14,14 @@ export function setWorkMode(agent, enabled, agents = [agent]) {
     const a = stack.pop();
     if (seen.has(a.id)) continue;
     seen.add(a.id);
-    a.workMode = Boolean(enabled);
-    a.reviewedCompletion = false;
+    patch(a,{workMode:Boolean(enabled),reviewedCompletion:false},agents);
     if (!enabled) {
       for (const child of agents.children?.(a.id) ?? children.get(a.id) ?? []) stack.push(child);
     }
   }
 }
-export function enterConversation(agent) {
-  if(agent?.workMode && agent.completed) agent.reviewedCompletion=true;
+export function enterConversation(agent,agents) {
+  if(agent?.workMode && agent.completed) patch(agent,{reviewedCompletion:true},agents);
 }
 export function leaveConversation(agent, agents) {
   if(agent?.workMode && agent.completed && agent.reviewedCompletion) setWorkMode(agent,false,agents);
