@@ -115,3 +115,55 @@ test('Cloudflare worker import and static assets do not generate random values o
  const again=await worker.fetch(new Request(origin+'/api/auth/session'),{CLUSTER_ORIGIN:origin});
  assert.equal(again.status,503);assert.equal(calls,1,'One identifier is retained for the isolate');
 });
+
+test('browser identity bootstrap bypasses a frozen tab for existing identities and shares one inflight request',async()=>{
+ const {createAuthClient}=await import('./ui/auth-client.mjs');
+ for(const type of ['visitor','user']){
+  const identity={id:'confirmed',type},calls=[];
+  const client=createAuthClient({enabled:true,locks:{request(){assert.fail('Existing identity must not acquire bootstrap lock');}},fetcher:async(path,init)=>{
+   calls.push([path,init.method]);return Response.json({identity});
+  }});
+  const first=client.ensure(),second=client.ensure();
+  assert.equal(first,second);await first;
+  assert.deepEqual(client.snapshot(),{identity,error:false});
+  assert.deepEqual(calls,type==='visitor'?[['/api/auth/session','GET'],['/api/auth/visitor','POST']]:[['/api/auth/session','GET']]);
+ }
+});
+
+test('browser bootstrap recovers the identity of another tab after bounded lock failure without creating a second visitor',async()=>{
+ const {createAuthClient}=await import('./ui/auth-client.mjs');
+ const identity={id:'other-tab',type:'visitor'};let session=null,posts=0,locks=0;
+ const client=createAuthClient({enabled:true,locks:{async request(_name,options){locks++;assert.ok(options.signal);session=identity;throw new DOMException('Timed out','TimeoutError');}},fetcher:async(path)=>{
+  if(path.endsWith('/visitor'))posts++;
+  return Response.json({identity:session});
+ }});
+ await client.ensure();assert.deepEqual(client.snapshot(),{identity,error:false});assert.equal(posts,0);assert.equal(locks,1);
+});
+
+test('browser bootstrap rechecks server session under shared lock; genuine outage stays retryable',async()=>{
+ const {createAuthClient}=await import('./ui/auth-client.mjs');
+ const identity={id:'same-cookie',type:'visitor'};let session=null,posts=0,creates=0,offline=false,tail=Promise.resolve();
+ const lock={request(_name,_opts,fn){const run=tail.then(fn);tail=run.catch(()=>{});return run;}};
+ const fetcher=async(path)=>{
+  if(offline)return Response.json({code:'SERVICE_UNAVAILABLE'},{status:503});
+  if(path.endsWith('/visitor')){posts++;if(!session){creates++;session=identity;}}
+  return Response.json({identity:session});
+ };
+ const a=createAuthClient({enabled:true,fetcher,locks:lock}),b=createAuthClient({enabled:true,fetcher,locks:lock});
+ await Promise.all([a.ensure(),b.ensure()]);assert.equal(creates,1);assert.equal(posts,2);
+ assert.deepEqual(a.snapshot(),b.snapshot());
+ offline=true;await a.ensure();assert.equal(a.snapshot().error,true);assert.equal(creates,1);
+ offline=false;await a.ensure();assert.deepEqual(a.snapshot(),{identity,error:false});assert.equal(creates,1);
+});
+
+test('browser identity rejects malformed success and recovers if POST response was lost after cookie set',async()=>{
+ const {createAuthClient}=await import('./ui/auth-client.mjs');let session=null,posts=0;
+ const identity={id:'persisted',type:'visitor'};
+ const client=createAuthClient({enabled:true,locks:null,fetcher:async(path)=>{
+  if(path.endsWith('/visitor')){posts++;session=identity;throw Error('Network disconnected after response headers');}
+  return Response.json({identity:session});
+ }});
+ await client.ensure();assert.deepEqual(client.snapshot(),{identity,error:false});assert.equal(posts,1);
+ const malformed=createAuthClient({enabled:true,locks:null,fetcher:async()=>Response.json({})});
+ await malformed.ensure();assert.deepEqual(malformed.snapshot(),{identity:null,error:true});
+});

@@ -749,7 +749,7 @@ def verify_auth_brand(browser):
         assert response.ok and "image/svg+xml" in response.headers["content-type"]
         page.locator("#settings").click()
         offline=page.locator('#settingsDialog [data-act="account"] .account-identity')
-        expect(offline).to_have_text("身份服務無法使用")
+        expect(offline).to_have_text("靜態預覽不提供身份服務，請使用正式站")
         page.locator('[data-act="account"]').click()
         screen=page.locator(".auth-screen")
         expect(screen).to_be_visible()
@@ -771,6 +771,7 @@ def verify_auth_brand(browser):
         requests.append(route.request.method)
         route.fulfill(json={"identity":{"type":"visitor","id":"00000000-0000-4000-8000-000000000001"}})
     page.route("**/api/auth/visitor",visitor)
+    page.route("**/api/auth/session",lambda route:route.fulfill(json={"identity":{"type":"visitor","id":"00000000-0000-4000-8000-000000000001"} if requests else None}))
     page.goto(url)
     expect(page.locator("#globalLoader")).to_be_hidden()
     page.locator("#settings").click()
@@ -782,6 +783,24 @@ def verify_auth_brand(browser):
     page.locator("#settings").click()
     expect(page.locator("#settingsDialog")).to_contain_text("00000000-0000-4000-8000-000000000001")
     assert requests==["POST","POST"],requests
+    context.close()
+    # Frozen/aborted cross-tab bootstrap must recover a server-confirmed identity.
+    context=browser.new_context(viewport={"width":390,"height":844})
+    page=context.new_page()
+    page.add_init_script("Object.defineProperty(navigator,'locks',{value:{request:()=>Promise.reject(new DOMException('timeout','TimeoutError'))}})")
+    page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
+    reads=[]
+    def session(route):
+        reads.append(route.request.method)
+        route.fulfill(json={"identity":{"type":"visitor","id":"00000000-0000-4000-8000-000000000002"} if len(reads)>1 else None})
+    writes=[]
+    page.route("**/api/auth/session",session)
+    page.route("**/api/auth/visitor",lambda route:(writes.append(route.request.method),route.abort()))
+    page.goto(url)
+    expect(page.locator("#globalLoader")).to_be_hidden()
+    page.locator("#settings").click()
+    expect(page.locator("#settingsDialog")).to_contain_text("00000000-0000-4000-8000-000000000002")
+    assert reads==["GET","GET"] and not writes,(reads,writes)
     context.close()
     print("Brand favicon, responsive sign-in, offline disabled state, visitor identity and loader passed")
 
@@ -803,6 +822,7 @@ def verify_settings_loader_layout(browser):
         page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
         identity={"type":"user","id":"test-user","name":long_name} if i%2 else {"type":"visitor","id":"00000000-0000-4000-8000-000000000001"}
         page.route("**/api/auth/visitor",lambda route:route.fulfill(json={"identity":identity}))
+        page.route("**/api/auth/session",lambda route:route.fulfill(json={"identity":identity}))
         page.goto(url)
         expect(page.locator("#globalLoader")).to_be_hidden()
         page.locator("#settings").click()
