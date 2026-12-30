@@ -1,5 +1,4 @@
 import {createInterface} from 'node:readline/promises';
-import {randomBytes} from 'node:crypto';
 import {createSystem} from './system.mjs';
 import {createDiagnosis} from '../ui/diagnosis-core.mjs';
 import {createAdminWeb} from './admin-web.mjs';
@@ -8,18 +7,17 @@ import {openStateDirectory} from './state-file.mjs';
 const args=process.argv.slice(2),web=args[0]==='--web';
 const port=web?Number(args[1]??8766):0;
 if(web&&(!Number.isInteger(port)||port<1024||port>65535))throw new Error('Invalid port.');
+if(web&&Object.hasOwn(process.env,'CLUSTER_ADMIN_PASSWORD'))throw new Error('Password authentication is not implemented. Unset CLUSTER_ADMIN_PASSWORD before starting the local development service.');
 const state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-code-admin');
 const token=Symbol('local administrator');
 const system=createSystem({...state,authorize:credential=>credential===token?{id:'local-admin',role:'admin'}:null});
 const source=system.source(token);
 process.once('exit',state.close);
 if(web){
-  const password=process.env.CLUSTER_ADMIN_PASSWORD??randomBytes(24).toString('base64url');
-  const server=createAdminWeb({password,source});
+  const server=createAdminWeb({source});
   server.listen(port,'127.0.0.1',()=>{
     console.log('Local Diagnosis: http://127.0.0.1:'+port+'/ClusterCode/diagnosis/');
-    console.log('Username: admin');
-    if(!process.env.CLUSTER_ADMIN_PASSWORD)console.log('Session password: '+password);
+    console.log('Development login: enter /admin "" in the command window. Loopback only; no password authentication.');
   });
   const stop=()=>server.close(()=>{state.close();process.exitCode=0;});
   process.once('SIGINT',stop);process.once('SIGTERM',stop);

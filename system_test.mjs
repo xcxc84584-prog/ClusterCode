@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
+import {request as httpRequest} from 'node:http';
 import {createSystem} from './backend/system.mjs';
 import {createAdminWeb} from './backend/admin-web.mjs';
 import {openStateDirectory} from './backend/state-file.mjs';
@@ -132,20 +133,71 @@ test('local state persists via CAS and prevents concurrent admin processes',()=>
   try{const a=openStateDirectory(dir);assert.throws(()=>openStateDirectory(dir),code('STATE_LOCKED'));a.persist({revision:1,identities:{'system.api.available':'mapi'}},0);assert.throws(()=>a.persist({revision:2,identities:{}},0),code('REVISION_CONFLICT'));a.close();const b=openStateDirectory(dir);assert.equal(b.initial.identities['system.api.available'],'mapi');b.close();}
   finally{rmSync(dir,{recursive:true,force:true});}
 });
-test('loopback web admin requires authentication, same origin, and keeps public CSP unchanged',async()=>{
-  const password='local-test-password-1234',system=make(),server=createAdminWeb({password,source:system.source(admin)});
+test('reserved admin commands accept empty login only, preserve offline behavior and never forward credentials',async()=>{
+  const calls=[];
+  const cli=createDiagnosis({source:{login:(password,context)=>{calls.push({password,context});return {status:'authenticated'};},logout:()=>({status:'signed-out'})}});
+  const context={signal:new AbortController().signal};
+  for(const line of ['/admin','/admin ""',"/ADMIN ''"]){
+    assert.equal((await cli.execute(line,context)).status,'authenticated');
+  }
+  assert.deepEqual(calls,Array(3).fill({password:'',context}));
+  for(const line of ['/admin "private"','/admin " "'])await assert.rejects(cli.execute(line),code('PASSWORD_NOT_CONFIGURED'));
+  for(const line of ['/admin private','/admin "private','/admin "" extra'])await assert.rejects(cli.execute(line),code('INVALID_SYNTAX'));
+  assert.equal(calls.length,3);
+  assert.match(await cli.execute('help /admin'),/Local development login only/);
+  assert.deepEqual(cli.complete('/ad'),['/admin']);
+  assert.deepEqual(cli.complete('/admin "private'),[]);
+  assert.equal((await cli.execute('/logout')).status,'signed-out');
+  cli.dispose();
+  const offline=createDiagnosis();
+  await assert.rejects(offline.execute('/admin ""'),code('SOURCE_UNAVAILABLE'));
+  await assert.rejects(offline.execute('/logout'),code('SOURCE_UNAVAILABLE'));
+  offline.dispose();
+});
+
+test('loopback web admin gates execution on a same-origin session, rotates and expires credentials',async()=>{
+  let time=10000;
+  const system=make(),server=createAdminWeb({source:system.source(admin),now:()=>time,sessionDurationMs:1000});
   server.listen(0,'127.0.0.1');await once(server,'listening');
-  const origin='http://127.0.0.1:'+server.address().port,headers={Authorization:'Basic '+Buffer.from('admin:'+password).toString('base64')};
+  const origin='http://127.0.0.1:'+server.address().port;
+  const post=(path,body,headers={})=>fetch(origin+'/admin/'+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:origin,...headers},body:JSON.stringify(body)});
+  const command={path:'diagnosis system api list',args:{limit:1}};
+  const execute=cookie=>post('execute',command,cookie?{Cookie:cookie}:{});
+  const login=headers=>post('login',{password:''},headers);
+  const cookieOf=res=>res.headers.get('set-cookie').split(';')[0];
   try{
-    assert.equal((await fetch(origin+'/ClusterCode/diagnosis/')).status,401);
-    const html=await (await fetch(origin+'/ClusterCode/diagnosis/',{headers})).text();assert.match(html,/connect-src 'self'/);assert.match(html,/admin\/source.mjs/);
+    const page=await fetch(origin+'/ClusterCode/diagnosis/');
+    assert.equal(page.status,200);assert.equal(page.headers.get('www-authenticate'),null);
+    const html=await page.text();assert.match(html,/connect-src 'self'/);assert.match(html,/admin\/source.mjs/);
     assert.match(readFileSync(new URL('./diagnosis/index.html',import.meta.url),'utf8'),/connect-src 'none'/);
-    const body=JSON.stringify({path:'diagnosis system api list',args:{limit:1}});
-    const post=origin+'/admin/execute';
-    assert.equal((await fetch(post,{method:'POST',headers:{...headers,'Content-Type':'application/json',Origin:'https://other.invalid'},body})).status,403);
-    const response=await fetch(post,{method:'POST',headers:{...headers,'Content-Type':'application/json',Origin:origin},body});
-    assert.equal(response.status,200);assert.equal((await response.json()).items.length,1);
-    const forbidden=await fetch(post,{method:'POST',headers:{...headers,'Content-Type':'application/json',Origin:origin},body:JSON.stringify({path:'diagnosis database cluster list',args:{}})});
+    const unauthorized=await execute();assert.equal(unauthorized.status,401);assert.equal((await unauthorized.json()).code,'ADMIN_LOGIN_REQUIRED');
+    assert.equal((await login({Origin:'https://other.invalid'})).status,403);
+    assert.equal((await login({'Sec-Fetch-Site':'cross-site'})).status,403);
+    // Fetch normalizes Host; exercise the actual wire header via node:http.
+    const badHost=await new Promise((resolve,reject)=>{
+      const req=httpRequest(origin+'/admin/login',{method:'POST',headers:{Host:'example.invalid',Origin:origin,'Content-Type':'application/json'}},res=>{res.resume();resolve(res.statusCode);});
+      req.on('error',reject);req.end('{"password":""}');
+    });
+    assert.equal(badHost,403);
+    const invalid=await post('login',{password:'do-not-log'});assert.equal(invalid.status,400);assert.equal(invalid.headers.get('set-cookie'),null);
+    assert.doesNotMatch(await invalid.text(),/do-not-log/);
+    assert.equal((await post('login',{})).status,400);
+    assert.equal((await post('login',{password:'',role:'admin'})).status,400);
+    const logged=await login();assert.equal(logged.status,200);
+    const header=logged.headers.get('set-cookie');assert.match(header,/HttpOnly/);assert.match(header,/SameSite=Strict/);assert.match(header,/Path=\/admin\//);assert.match(header,/Max-Age=1/);
+    const cookie=cookieOf(logged);
+    assert.equal((await logged.json()).status,'authenticated');
+    assert.equal((await execute()).status,401);
+    assert.equal((await execute('cc_admin_session='+'a'.repeat(43))).status,401);
+    assert.equal((await post('execute',command,{Cookie:cookie,Origin:'https://other.invalid'})).status,403);
+    const response=await execute(cookie);assert.equal(response.status,200);assert.equal((await response.json()).items.length,1);
+    const forbidden=await post('execute',{path:'diagnosis database cluster list',args:{}},{Cookie:cookie});
     assert.equal(forbidden.status,400);assert.equal((await forbidden.json()).code,'SOURCE_UNAVAILABLE');
+    const renewed=await login({Cookie:cookie}),newCookie=cookieOf(renewed);
+    assert.notEqual(newCookie,cookie);assert.equal((await execute(cookie)).status,401);
+    const logout=await post('logout',{},{Cookie:newCookie});assert.equal(logout.status,200);assert.match(logout.headers.get('set-cookie'),/Max-Age=0/);
+    assert.equal((await execute(newCookie)).status,401);
+    const expiring=cookieOf(await login());time+=1000;
+    assert.equal((await execute(expiring)).status,401);
   }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 });

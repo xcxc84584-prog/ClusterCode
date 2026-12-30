@@ -8,7 +8,13 @@ Node.js 22+。本機 WEB CLI：
 ```sh
 node backend/admin.mjs --web 8766
 ```
-在自己的電腦開啟終端顯示的 `http://127.0.0.1:8766/ClusterCode/diagnosis/`。使用者名稱 admin；每次啟動的亂數密碼顯示在本機終端（也可由安全的本機環境設定 CLUSTER_ADMIN_PASSWORD，至少 16 字元）。瀏覽器原生 HTTP Basic 驗證，不新增前端管理畫面。服務僅限 loopback；驗證 Host、來源及 JSON 請求大小，不可將此本機入口直接公開到 Internet。
+在自己的電腦開啟終端顯示的 `http://127.0.0.1:8766/ClusterCode/diagnosis/`。直接在命令窗口輸入：
+```powershell
+/admin ""
+system api list -Limit 10
+/logout
+```
+也接受無參數的 `/admin`，以及 `/admin ''`。目前不實作密碼驗證，非空密碼會拒絕且不回顯／保存到命令歷史；不再使用瀏覽器 HTTP Basic 登入彈窗或 CLUSTER_ADMIN_PASSWORD（若舊環境仍設定此變數，啟動會拒絕，需先移除）。登入成功後由後端建立 1 小時有效的本機開發工作階段，透過 HttpOnly、SameSite=Strict Cookie 連接；重新登入撤銷原工作階段，登出或服務重啟後失效。未登入或到期直接呼叫管理 API 返回 ADMIN_LOGIN_REQUIRED。這不是正式身份驗證：任何可控制此電腦本機開發服務的使用者均可執行空密碼登入。僅綁定 loopback，驗證 Host、來源及 JSON 請求大小，不可透過反向代理、Tunnel 或其他方式公開到 Internet。
 
 也可以使用同一套命令的本機終端：
 ```sh
@@ -17,7 +23,17 @@ node backend/admin.mjs system api list -Module system -Limit 10
 ```
 預設以 OS 使用者控制本機程序的管理權限。配置與管理操作紀錄保留在 `.cluster-code-admin/`（Git 忽略），可以以 CLUSTER_ADMIN_STATE_DIR 指定。一次只允許一個程序持有目錄鎖。異常終止後如果確定沒有管理程序仍持有目錄，才可手動移除該目錄下的 .lock。API 身份使用版本比較及原子檔案替換；這不是多實例資料庫、一致性服務或防竄改審計儲存。
 
-正式靜態 Diagnosis 保留 `connect-src 'none'`，遠端管理命令回 SOURCE_UNAVAILABLE。只有本機受保護的管理服務提供專用 transport 與 `connect-src 'self'`，其伺服器程式、密碼及狀態檔不進入 Pages 建置。
+本機 transport 契約（僅同源 JSON POST）：
+
+| 路徑 | 請求 | 回應 |
+| --- | --- | --- |
+| /admin/login | `{"password":""}` | `{"status":"authenticated","mode":"local-development","expiresInSeconds":3600}` + 工作階段 Cookie |
+| /admin/logout | `{}` | `{"status":"signed-out"}` + 清除 Cookie |
+| /admin/execute | `{"path":"diagnosis system api list","args":{"limit":10}}` | 已登入的管理命令回應；未登入 HTTP 401 |
+
+這些是本機管理 transport 的保留端點，不是可切換為 mAPI 的擴充模組接口。
+
+正式靜態 Diagnosis 保留 `connect-src 'none'`，登入與遠端管理命令回 SOURCE_UNAVAILABLE。只有本機開發管理服務提供專用 transport 與 `connect-src 'self'`，其伺服器程式、工作階段及狀態檔不進入 Pages 建置。
 
 ## API 命令
 
@@ -78,4 +94,4 @@ python diagnosis_browser_test.py
 python browser_test.py
 ```
 
-新測試涵蓋批量查詢、游標、契約詳情、身份原子性／過期版本／權限重查、生命週期綁定、重製計畫確認及依賴失敗、元件資料所有權、事件欄位限制、本機配置鎖及 HTTP 授權／同源限制。現有 Chromium CI 保留。
+新測試涵蓋批量查詢、游標、契約詳情、身份原子性／過期版本／權限重查、生命週期綁定、重製計畫確認及依賴失敗、元件資料所有權、事件欄位限制、本機配置鎖及 HTTP 登入、工作階段輪替／過期／登出、同源限制與公開頁隔離。現有 Chromium CI 保留。

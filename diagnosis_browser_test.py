@@ -6,9 +6,7 @@ import socket
 import subprocess
 import tempfile
 import time
-import secrets
 import urllib.request
-import urllib.error
 from playwright.sync_api import expect, sync_playwright
 from serve import Handler, ROUTE
 
@@ -86,6 +84,8 @@ def verify(browser, origin, width):
     expect(page.locator("#diagOutput")).to_contain_text("help diagnosis data")
     editor.press("ArrowUp")
     assert editor.evaluate("el=>el.textContent")=="help diagnosis chart\nhelp diagnosis data"
+    batch(page,['/admin ""'])
+    expect(page.locator("#diagOutput")).to_contain_text("SOURCE_UNAVAILABLE")
     batch(page,["cls"])
     expect(page.locator("#diagOutput")).to_have_text("")
     assert not errors,errors
@@ -114,34 +114,49 @@ def verify_admin(browser):
             sock.bind(("127.0.0.1", 0))
             port=sock.getsockname()[1]
         origin=f"http://127.0.0.1:{port}"
-        password=secrets.token_urlsafe(24)
-        env=dict(os.environ, CLUSTER_ADMIN_STATE_DIR=state, CLUSTER_ADMIN_PASSWORD=password)
+        env=dict(os.environ, CLUSTER_ADMIN_STATE_DIR=state)
+        env.pop("CLUSTER_ADMIN_PASSWORD",None)
         process=subprocess.Popen(["node","backend/admin.mjs","--web",str(port)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         try:
             for _ in range(100):
                 try:
-                    urllib.request.urlopen(origin,timeout=0.5)
-                except urllib.error.HTTPError as error:
-                    if error.code==401:
-                        break
-                    raise
+                    with urllib.request.urlopen(origin,timeout=0.5) as response:
+                        if response.status==200:
+                            break
                 except OSError:
                     if process.poll() is not None:
                         raise AssertionError("Local admin failed to start")
                     time.sleep(0.05)
             else:
                 raise AssertionError("Local admin not ready")
-            context=browser.new_context(http_credentials={"username":"admin","password":password},viewport={"width":390,"height":820})
+            context=browser.new_context(viewport={"width":390,"height":820})
             page=context.new_page()
             errors=[]
             page.on("pageerror",lambda error:errors.append(str(error)))
             assert page.goto(origin+ROUTE+"diagnosis/").status==200
             batch(page,["system api list -Id system.api.available"])
-            expect(page.locator("#diagOutput")).to_contain_text('"status": "active"')
+            output=page.locator("#diagOutput")
+            expect(output).to_contain_text("ADMIN_LOGIN_REQUIRED")
+            batch(page,['/admin "do-not-retain"'])
+            expect(output).to_contain_text("PASSWORD_NOT_CONFIGURED")
+            expect(output).not_to_contain_text("do-not-retain")
+            editor=page.locator("#diagInput")
+            editor.press("ArrowUp")
+            expect(editor).not_to_contain_text("do-not-retain")
+            batch(page,['/admin ""',"system api list -Id system.api.available"])
+            expect(output).to_contain_text('"status": "authenticated"')
+            expect(output).to_contain_text('"status": "active"')
+            editor.press("ArrowUp")
+            expect(editor).to_have_text("system api list -Id system.api.available")
             batch(page,["system api identity set -Id system.api.available -Type mapi -Revision 0 -Confirm"])
             expect(page.locator("#diagOutput")).to_contain_text('"identity": "mapi"')
             batch(page,["system api identity reset -Id system.api.available -Revision 1 -Confirm"])
             expect(page.locator("#diagOutput")).to_contain_text('"revision": 2')
+            batch(page,["/logout","system api list -Id system.api.available"])
+            expect(output).to_contain_text('"status": "signed-out"')
+            assert output.inner_text().count("ADMIN_LOGIN_REQUIRED")==2
+            batch(page,["/admin","system api list -Id system.api.available"])
+            assert output.inner_text().count('"status": "authenticated"')==2
             assert not errors,errors
             context.close()
         finally:
