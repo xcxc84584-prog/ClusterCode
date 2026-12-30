@@ -100,3 +100,12 @@ test('bounded admin ingress preserves recovery slot and rejects origin before po
  assert.equal((await gateway(request('/api/diagnosis/execute'))).status,429);
  assert.equal((await gateway(request('/api/diagnosis/admin'))).status,200);release();assert.equal((await pending).status,200);
 });
+
+test('OAuth multi-authority requires a durable principal reservation before any write',async()=>{
+ const spec=topology(fake('a'),fake('b')),args={id:userA,issuer:'issuer',subject:'subject',hash:'new-token'};
+ const absent=createIdentityProfile({topology:spec,directory:{locate:async()=>({revision:7,group:'b'})},global});
+ await assert.rejects(absent.login(args),e=>e.code==='ROUTE_UNAVAILABLE');
+ const valid=createIdentityProfile({topology:spec,directory:{locate:async key=>({revision:7,group:key.operation==='session'?'a':'b',principalId:userB})},global});
+ const created=await valid.login(args);assert.equal(created.id,'b');assert.equal(created.args.id,userB);assert.equal(created.args.expectedPrincipalId,userB);
+ await assert.rejects(valid.login({...args,oldHash:'old-token'}),e=>e.code==='ROUTE_UNAVAILABLE');
+});

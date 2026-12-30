@@ -40,9 +40,9 @@ export function createNeonIdentityStore({url,sql:injectedSql}={}){
     },
     async putFlow({stateHash,browserHash,provider,verifier,nonce,seconds}){await sql`INSERT INTO cc_iam_oauth(state_hash,browser_hash,provider,verifier,nonce,expires_at) VALUES(${stateHash},${browserHash},${provider},${verifier},${nonce},now()+${seconds}*interval '1 second')`;},
     async consumeFlow({stateHash,browserHash}){return one(await sql`DELETE FROM cc_iam_oauth WHERE state_hash=${stateHash} AND browser_hash=${browserHash} AND expires_at>now() RETURNING provider,verifier,nonce`);},
-    async login({id,issuer,subject,name,email,hash,minutes,oldHash,provider,traceId}){
-      return one(await sql`WITH person AS (INSERT INTO cc_iam_principal(id,kind,issuer,subject,display_name,email) VALUES(${id},'user',${issuer},${subject},${name},${email}) ON CONFLICT(issuer,subject) DO UPDATE SET display_name=EXCLUDED.display_name,email=EXCLUDED.email,last_active=now() RETURNING id,kind,display_name),
-      revoked AS (DELETE FROM cc_iam_session WHERE token_hash=${oldHash??null}),
+    async login({id,issuer,subject,name,email,hash,minutes,oldHash,provider,traceId,expectedPrincipalId=null}){
+      return one(await sql`WITH person AS (INSERT INTO cc_iam_principal(id,kind,issuer,subject,display_name,email) VALUES(${id},'user',${issuer},${subject},${name},${email}) ON CONFLICT(issuer,subject) DO UPDATE SET display_name=EXCLUDED.display_name,email=EXCLUDED.email,last_active=now() WHERE ${expectedPrincipalId}::uuid IS NULL OR cc_iam_principal.id=${expectedPrincipalId}::uuid RETURNING id,kind,display_name),
+      revoked AS (DELETE FROM cc_iam_session WHERE token_hash=${oldHash??null} AND EXISTS(SELECT 1 FROM person)),
       session AS (INSERT INTO cc_iam_session(token_hash,principal_id,expires_at) SELECT ${hash},id,now()+${minutes}*interval '1 minute' FROM person RETURNING principal_id,expires_at), logged AS (INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,provider,trace_id) SELECT id,kind,'iam.login','ok',${provider},${traceId} FROM person)
       SELECT person.id,person.kind,person.display_name,session.expires_at FROM person JOIN session ON session.principal_id=person.id`);
     },

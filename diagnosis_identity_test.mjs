@@ -215,3 +215,14 @@ test('global control command wiring, protected password provider and shared API 
  assert.equal((await run(b,'system reset status -Id '+plan.id)).status,'planned');
  assert.ok((await run(b,'system module list')).items.some(x=>x.id==='mcp'));
 });
+test('actual PostgreSQL: fenced OAuth directory mismatch cannot rotate or revoke an existing session', {skip:!container},async()=>{
+ const store=createNeonIdentityStore({sql}),id=crypto.randomUUID(),oldHash='old-'+id;
+ const args={id,issuer:'test-issuer',subject:'subject-'+id,name:'Test',email:null,hash:oldHash,minutes:60,provider:'google',traceId:crypto.randomUUID()};
+ assert.equal((await store.login({...args,expectedPrincipalId:id})).id,id);
+ const wrong=crypto.randomUUID();
+ assert.equal(await store.login({...args,id:wrong,expectedPrincipalId:wrong,hash:'wrong-'+id,oldHash}),null);
+ assert.equal((await store.session({hash:oldHash})).id,id);
+ assert.equal(await store.session({hash:'wrong-'+id}),null);
+ const rotated=await store.login({...args,expectedPrincipalId:id,hash:'new-'+id,oldHash});
+ assert.equal(rotated.id,id);assert.equal(await store.session({hash:oldHash}),null);
+});

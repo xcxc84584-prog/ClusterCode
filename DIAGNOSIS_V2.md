@@ -214,7 +214,7 @@ its credentials exist only in process memory.
 - Credential issuance is fenced with the authoritative runtime policy row in
   the same PostgreSQL transaction. Existing issued credentials are not
   retroactively revoked by a limit reduction. Multi-shard visitor placement
-  rejects directory mismatches; cross-authority session replacement is rejected
+  rejects directory mismatches; OAuth multi-authority additionally requires a durable subject-to-principal reservation before a session write. A mismatched reservation cannot revoke an existing session. Cross-authority session replacement is rejected
   until a real migration coordinator exists. No live sharding is enabled.
 - Gateway admission has separate bounded admin/user lanes and deadline includes
   policy refresh. The DB/Fabric resources are still shared; a full production

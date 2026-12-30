@@ -1,7 +1,7 @@
 // Relational adapter boundary. No arbitrary endpoint, SQL, hidden write retry,
 // or global fanout. Placement and health algorithms are composed by the host.
 import {fail} from '../../contracts/primitives.mjs';
-import {ADMIN_ID} from '../../contracts/public/diagnosis-policy.mjs';
+import {ADMIN_ID,uuid} from '../../contracts/public/diagnosis-policy.mjs';
 const controlOps=['policy','configure','runtimeGet','runtimeConfigure','taskClaim','taskSave','taskStatus'];
 const optionalControl=['controlGet','controlConfigure','controlPlan','controlReset','controlStatus','controlHistory','controlMetrics'];
 const opaqueOps=['visitor','session','revoke','putFlow','consumeFlow','login','diagnosisResolve'];
@@ -46,6 +46,12 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
   const route=await directory.locate(key,{revision:placement.revision,signal:ctx.signal});
   if(!route||route.revision!==placement.revision||typeof route.group!=='string')fail('ROUTE_UNAVAILABLE','Identity directory has no current authoritative route.');
   const g=placement.group(route.group);
+  // Existing OAuth subject mappings and new principal reservations must come
+  // from the durable directory. A random candidate ID alone is not authority.
+  if(op==='login'){
+   if(!uuid(route.principalId)||placement.owner(route.principalId).id!==g.id)fail('ROUTE_UNAVAILABLE','OAuth subject has no durable principal placement.');
+   return {...g,principalId:route.principalId};
+  }
   if(key.admin?g.id!==placement.control:key.owner&&placement.owner(key.owner).id!==g.id)fail('ROUTE_UNAVAILABLE','Identity directory disagrees with bucket ownership.');
   return g;
  }
@@ -62,7 +68,7 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
    const replica=routing.choose(candidates);
    if(replica)try{return await run(replica,op,args,ctx);}catch(error){if(ctx.signal?.aborted)throw error;/* read-only fallback within the same authority */}
   }
-  return run(group.primary,op,args,ctx);
+  return run(group.primary,op,op==='login'&&multi?{...args,id:group.principalId,expectedPrincipalId:group.principalId}:args,ctx);
  };
  adapter.setRuntimePolicy=p=>{activePolicy(p);for(const g of groups)for(const n of [g.primary,...g.replicas])n.store.setRuntimePolicy?.(p);};
  adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id)})))});
