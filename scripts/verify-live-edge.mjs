@@ -5,7 +5,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const safeCode=value=>typeof value==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(value)?value:'UNAVAILABLE';
-const assets=['ui/diagnosis.css','ui/workspace.css'];
+const assets=['ui/diagnosis.css','ui/workspace.css','ui/auth-client.mjs','ui/auth.mjs'];
 export async function verifyLiveEdge({origin,fetcher=fetch,readAsset=path=>readFile(new URL('../dist/'+path,import.meta.url)),sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=console.log,identityBootstrap=false}={}){
  let target;
  try{target=new URL(origin);}catch{throw Error('Invalid canonical Worker origin');}
@@ -45,7 +45,7 @@ export async function verifyLiveEdge({origin,fetcher=fetch,readAsset=path=>readF
   const probe=async(path,init={})=>{
    const start=Date.now(),res=await request(path,init);let data=null;
    if((res.headers.get('content-type')??'').includes('application/json'))try{data=await res.json();}catch{}
-   const code=safeCode(data?.code),trace=res.headers.get('x-cc-trace-id')??'',ray=res.headers.get('cf-ray')??'';
+   const code=res.ok&&data&&!data.code?'OK':safeCode(data?.code),trace=res.headers.get('x-cc-trace-id')??'',ray=res.headers.get('cf-ray')??'';
    log(JSON.stringify({check:path,status:res.status,code,elapsedMs:Date.now()-start,trace:/^[0-9a-f-]{36}$/i.test(trace)?trace:null,ray:/^[0-9a-f]{8,32}-[A-Z]{3}$/i.test(ray)?ray:null,setCookie:res.headers.has('set-cookie')}));
    return {res,data};
   };

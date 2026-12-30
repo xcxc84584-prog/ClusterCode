@@ -1,6 +1,9 @@
 import {createAuthClient} from './auth-client.mjs';
 import {esc,icon,UI} from './components.mjs';
 import {portalMarkup} from './portal.mjs';
+const preview={
+ 'zh-TW':'靜態預覽不提供身份服務，請使用正式站',en:'Sign-in is unavailable in the static preview. Open the deployed site.',fr:'Connexion indisponible dans cet aperçu statique. Ouvrez le site déployé.',ja:'静的プレビューでは認証できません。正式サイトを開いてください。',es:'La vista previa estática no admite el acceso. Abre el sitio desplegado.',hi:'स्थिर पूर्वावलोकन में साइन-इन उपलब्ध नहीं है। तैनात साइट खोलें।'
+};
 const texts={
  'zh-TW':['登入','登出','訪客','使用 Google 登入','繼續以訪客登入','身份服務無法使用','登入失敗'],
  en:['Sign in','Sign out','Visitor','Sign in with Google','Continue as visitor','Identity service unavailable','Sign-in failed'],
@@ -17,14 +20,14 @@ export function createAuthUI({enabled=false,locale=()=> 'zh-TW',fetcher=globalTh
   function markup(){
     const {identity,error}=client.snapshot(),w=t(),user=identity?.type==='user';
     const name=user?(identity.name||identity.id):identity?.id?w[2]+' · '+identity.id:'';
-    const status=error||!enabled?w[5]:'',summary=[name,status].filter(Boolean).join(' · ');
+    const status=!enabled?(preview[locale()]??preview.en):error?w[5]:'',summary=[name,status].filter(Boolean).join(' · ');
     const detail=summary?'<span class="account-identity ellipsis" title="'+esc(summary)+'">'+esc(status||name)+'</span>':'';
     return '<div class="account-section">'+UI.item(user?'exit':'login',user?w[1]:w[0],'account',detail)+'</div>';
   }
   function show(){
     const {identity,error}=client.snapshot();const w=t(),user=identity?.type==='user';
     const button=(label,action,type)=>'<button data-act="'+action+'"'+(!enabled?' disabled':'')+'>'+icon(type)+'<span>'+esc(label)+'</span></button>';
-    UI.modal(UI.btn('close','×','close','iconbtn auth-close')+'<div class="auth-entry-page"><div class="auth-brand"><div data-portal-host>'+portalMarkup('boot')+'</div><h1>Cluster Code</h1></div><div class="auth-entry"><div class="auth-actions">'+(user?button(w[1],'authLogout','exit'):button(w[3],'authGoogle','login')+button(w[4],'authVisitor','visitor'))+'</div><p role="status">'+esc(!enabled||error?w[5]:callbackFailed?w[6]:user?identity.name||identity.id:'')+'</p></div><footer>Cluster Code</footer></div>',false,'auth-screen');
+    UI.modal(UI.btn('close','×','close','iconbtn auth-close')+'<div class="auth-entry-page"><div class="auth-brand"><div data-portal-host>'+portalMarkup('boot')+'</div><h1>Cluster Code</h1></div><div class="auth-entry"><div class="auth-actions">'+(user?button(w[1],'authLogout','exit'):button(w[3],'authGoogle','login')+button(w[4],'authVisitor','visitor'))+'</div><p role="status">'+esc(!enabled?(preview[locale()]??preview.en):error?w[5]:callbackFailed?w[6]:user?identity.name||identity.id:'')+'</p></div><footer>Cluster Code</footer></div>',false,'auth-screen');
   }
   let busy=false;
   async function action(op){if(!enabled||busy)return;callbackFailed=false;busy=true;const job=loader.start(op==='authLogout'?t()[1]:t()[0]);try{
