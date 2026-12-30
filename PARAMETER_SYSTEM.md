@@ -49,3 +49,5 @@ Schedule mutation revision is **scheduleRevision**, separate from the owner revi
 Register remaining tunable parameters (UI, logger, admin session, transport, scheduling and database limits), unified log sink/history, strict physical module dependency tree, persistent shared topology with fencing, fine-grained locks, streamed backup, UI lifecycle and high-volume optimization. Recurring, conditional and adaptive parameter policies are not implemented; fixed-time one-shot execution is active. Fixed protocol constants and shard-layout migration are not hot parameters. Parameter schedule history is local, not multi-instance; owner state and history are separate CAS stores, so a crash after owner commit may leave a pending history intent. Inspect effective owner values before retrying.
 
 The 3L-DCAM migration branch incorporates the administrator changes of PR #13.
+
+Runtime observation and breaker policy, and owner-revision boundaries: see [review V5](ARCHITECTURE_REVIEW_V5.md#authority-and-observability).

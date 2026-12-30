@@ -232,3 +232,5 @@ its credentials exist only in process memory.
 Apply migrations 001–005 only to the dedicated DB02 through the existing protected
 deployment workflow. The PR CI uses disposable PostgreSQL. No live credentials
 or production configuration are changed by these code changes.
+
+Durable observations, provider selection, and current-instance status: see [review V5](ARCHITECTURE_REVIEW_V5.md).

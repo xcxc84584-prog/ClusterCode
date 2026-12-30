@@ -133,3 +133,5 @@ the default 256 virtual buckets resolve to one existing DB02 authority. Use
 a read-only plan, not KV migration or SQL relocation. Multi-authority activation requires a real
 durable identity directory, global aggregation/cleanup, and fenced relational migration. Replica
 read admission requires fresh verified lag and explicit eventual log reads. See DIAGNOSIS_V2.md.
+
+DB02 observations and fenced promotion constraints: see [review V5](ARCHITECTURE_REVIEW_V5.md#supplier-and-db-resilience).

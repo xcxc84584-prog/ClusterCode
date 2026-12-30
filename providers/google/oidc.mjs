@@ -11,7 +11,7 @@ export function createGoogleProvider({clientId,clientSecret,redirectUri,request,
   async function key(kid,timeoutMs,ctx){
     if(!cached||cached.expires<=now()||!cached.keys.some(k=>k.kid===kid)){
       const load=async()=>{
-        const jwks=await request({id:'google.jwks',timeoutMs},{traceId:ctx?.traceId,signal:ctx?.signal});
+        const jwks=await request({id:'google.jwks',timeoutMs},ctx);
         if(!Array.isArray(jwks.keys)||jwks.keys.length>32)invalid();
         cached={keys:jwks.keys,expires:now()+(typeof jwksCacheMs==='function'?jwksCacheMs():jwksCacheMs)};
       };

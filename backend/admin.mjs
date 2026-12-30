@@ -1,3 +1,4 @@
+import {ADMIN_ID} from '../contracts/public/diagnosis-policy.mjs';
 import {createAdminVerifier} from '../modules/iam/admin-password.mjs';
 import {installIamManagement} from '../modules/iam/management.mjs';
 import {installParameters} from '../dcam/control/parameter-system.mjs';
@@ -18,7 +19,7 @@ if(web&&(!Number.isInteger(port)||port<1024||port>65535))throw new Error('Invali
 const verifyPassword=createAdminVerifier(process.env.CLUSTER_ADMIN_PASSWORD_HASH);
 const state=openStateDirectory(process.env.CLUSTER_ADMIN_STATE_DIR??'.cluster-code-admin');
 const token=Symbol('administrator');
-const system=createSystem({...state,authorize:credential=>credential===token?{id:'administrator',role:'admin'}:null});
+const system=createSystem({...state,authorize:credential=>credential===token?{id:ADMIN_ID,role:'admin'}:null});
 const parameters=installParameters(system,{...state.parameters,audit:state.audit,intervalMs:web?1000:0});
 system.registerFabricParameters(parameters);
 const database=installDatabase(system,{...state.database,audit:state.audit,healthIntervalMs:5000,parameters});
@@ -37,7 +38,7 @@ if(web){
   process.once('SIGINT',stop);process.once('SIGTERM',stop);
 }else{
   let expires=0;
-  const localSource={login:async password=>{if(!await verifyPassword(password)){state.audit({event:'iam.admin.login',outcome:'failed',principalType:'admin'});throw Object.assign(Error('Invalid administrator credentials.'),{code:'INVALID_CREDENTIALS'});}expires=Date.now()+3600000;state.audit({event:'iam.admin.login',outcome:'ok',principalId:'administrator',principalType:'admin'});return {status:'authenticated'};},logout:()=>{expires=0;state.audit({event:'iam.admin.logout',outcome:'ok',principalId:'administrator',principalType:'admin'});return {status:'signed-out'};},execute:(request,context)=>{if(expires<=Date.now())throw Object.assign(Error('Administrator login required.'),{code:'ADMIN_LOGIN_REQUIRED'});return source.execute(request,context);}};
+  const localSource={login:async password=>{if(!await verifyPassword(password)){state.audit({event:'iam.admin.login',outcome:'failed',principalType:'admin'});throw Object.assign(Error('Invalid administrator credentials.'),{code:'INVALID_CREDENTIALS'});}expires=Date.now()+3600000;state.audit({event:'iam.admin.login',outcome:'ok',principalId:ADMIN_ID,principalType:'admin'});return {status:'authenticated'};},logout:()=>{expires=0;state.audit({event:'iam.admin.logout',outcome:'ok',principalId:ADMIN_ID,principalType:'admin'});return {status:'signed-out'};},execute:(request,context)=>{if(expires<=Date.now())throw Object.assign(Error('Administrator login required.'),{code:'ADMIN_LOGIN_REQUIRED'});return source.execute(request,context);}};
   const cli=createDiagnosis({source:localSource});
   try{
     if(args.length)throw Error('Use the interactive CLI to authenticate; credentials must not be command-line arguments.');

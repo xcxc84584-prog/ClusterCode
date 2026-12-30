@@ -14,12 +14,12 @@ export function createRouting({now=Date.now,config=defaults}={}){
     }return best;
   }
   function health(id,observation){const s=state(id);s.checked=now();s.health=observation?'healthy':'unhealthy';if(observation){for(const key of ['usedBytes','capacityBytes','replicationLagMs','transferInBytes','transferOutBytes','connectionCount'])s[key]=Number.isFinite(observation[key])&&observation[key]>=0?observation[key]:null;s.streak=0;s.until=0;}}
-  async function run(node,work){const s=state(node.id),start=now();s.active++;
-    let ok=false;try{const result=await work();ok=true;return result;}finally{
+  async function run(node,work,{neutral=()=>false}={}){const s=state(node.id),start=now();s.active++;
+    let ok=false,skip=false;try{const result=await work();ok=true;skip=neutral(result);return result;}finally{
       s.active--;s.requests++;const latency=Math.max(0,now()-start);s.latency=s.latency===null?latency:s.latency*.8+latency*.2;
-      if(ok)s.streak=0;else{s.failures++;if(++s.streak>=settings.maxFailures)s.until=now()+settings.breakerMs;}
+      if(!skip){if(ok)s.streak=0;else{s.failures++;if(++s.streak>=settings.maxFailures||s.until>0)s.until=now()+settings.breakerMs;}}
       samples[sampleCursor]={time:now(),node:node.id,cluster:node.cluster,latency,ok};sampleCursor=(sampleCursor+1)%samples.length;sampleCount=Math.min(samples.length,sampleCount+1);
     }
   }
-  return {state:id=>({...state(id)}),eligible,choose,health,run,config:()=>structuredClone(settings),configure(next){settings=structuredClone({...defaults,...next});},samples:()=>Array.from({length:sampleCount},(_,i)=>samples[(sampleCursor-sampleCount+i+samples.length)%samples.length]),resetMetrics(){samples.fill(undefined);sampleCursor=sampleCount=0;for(const s of states.values()){s.requests=0;s.failures=0;s.latency=null;}},resetHealth(){for(const s of states.values()){s.health='unknown';s.checked=null;s.streak=0;s.until=0;}},forget:id=>states.delete(id)};
+  return {state:id=>({...state(id)}),eligible,choose,health,run,recovered:id=>{const s=state(id);s.streak=0;s.until=0;},config:()=>structuredClone(settings),configure(next){settings=structuredClone({...defaults,...next});},samples:()=>Array.from({length:sampleCount},(_,i)=>samples[(sampleCursor-sampleCount+i+samples.length)%samples.length]),resetMetrics(){samples.fill(undefined);sampleCursor=sampleCount=0;for(const s of states.values()){s.requests=0;s.failures=0;s.latency=null;}},resetHealth(){for(const s of states.values()){s.health='unknown';s.checked=null;s.streak=0;s.until=0;}},forget:id=>states.delete(id)};
 }

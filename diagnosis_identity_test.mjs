@@ -122,7 +122,7 @@ const literal=v=>v==null?'NULL':typeof v==='number'?String(v):typeof v==='boolea
 const sql=async(strings,...args)=>{
  const q=strings.reduce((s,p,i)=>s+p+(i<args.length?literal(args[i]):''),'');
  // Wrap statements returning rows as JSON with a CTE, PostgreSQL parses real SQL.
- const returns=/\bRETURNING\b|^\s*SELECT\b/i.test(q);
+ const returns=/\bRETURNING\b|^\s*(SELECT|WITH)\b/i.test(q);
  // Nested WITH + data modifying CTE cannot be wrapped. Use psql CSV instead.
  const r=await new Promise((resolve,reject)=>{const child=spawn('docker',['exec','-i',container,'psql','-U','postgres','-v','ON_ERROR_STOP=1','--csv','-q','-P','null=__NULL__']);let stdout='',stderr='';child.stdout.setEncoding('utf8').on('data',v=>stdout+=v);child.stderr.setEncoding('utf8').on('data',v=>stderr+=v);child.on('error',reject);child.on('close',status=>resolve({status,stdout,stderr}));child.stdin.end(q+';\n');});
  if(r.status!==0)throw Error(r.stderr);
@@ -325,4 +325,45 @@ test('actual PostgreSQL: extensible member levels, blacklist CAS and delegation 
  assert.equal((await store.session({hash})).blocked,true);assert.equal(await store.diagnosisResolve({hash:token,kind:'agent'}),null);
  const normal=await store.controlPrincipalset({id,type:'user',revision:blocked.revision});assert.equal(normal.type,'user');
  assert.equal(await store.diagnosisResolve({hash:token,kind:'agent'}),null);
+});
+
+test('request-local provider batches are deferred and contain no credentials or response payload',async()=>{
+ const store=memory(Date.now),batches=[],pending=[];
+ (await store.runtimeGet()).values.observationSamplePermille=1000;
+ store.controlObservationappend=async b=>{batches.push(b);return {inserted:b.rows.length};};
+ const rt=createIamRuntime({store,origin,edge:true,policy:{observationSamplePermille:1000}});
+ for(let i=0;i<3;i++)assert.equal((await rt.handle(new Request(origin+'/api/auth/provider'),{waitUntil:p=>pending.push(p)})).status,200);
+ await Promise.all(pending);assert.equal(batches.length,3);assert.equal(new Set(batches.map(b=>b.traceId)).size,3);
+ assert.ok(batches.every(b=>b.rows.some(r=>r.capability==='edge.runtime'&&r.outcome==='ok')));
+ assert.ok(!JSON.stringify(batches).includes('passwordHash'));
+});
+test('password selection is authoritative, old credentials never resurrect on switch-back',async()=>{
+ const store=memory(Date.now),state={revision:0,identities:{},disabled:{},selected:{},passwordEpoch:0,runtimeRevision:0,iamRevision:0};
+ store.controlGet=async()=>structuredClone(state);
+ store.controlConfigure=async a=>{assert.equal(a.revision,state.revision);if(a.selected&&JSON.stringify(a.selected)!==JSON.stringify(state.selected))state.passwordEpoch++;for(const k of ['identities','disabled','selected'])if(a[k])state[k]=a[k];state.revision++;return structuredClone(state);};
+ const second='secondary-test-password-only',rt=createIamRuntime({store,origin,passwordHash:await hash(),passwordProviders:[{id:'alternate',hash:await hashEdgePassword(second)}]});
+ const login=async value=>{const r=await call(rt,'/api/diagnosis/admin',{password:value});assert.equal(r.status,200,JSON.stringify(r.data));return {Cookie:r.cookie.split(';')[0],'X-CC-Diagnosis-Mode':'admin'};};
+ const a=await login(password);
+ assert.equal((await cmd(rt,'supplier capability disable -Capability password.verify -Provider cloudflare -Revision 0 -Confirm',a)).status,503);
+ assert.equal((await cmd(rt,'supplier capability switch -Capability password.verify -Provider alternate -Revision 0 -Confirm',a)).status,200);
+ assert.equal((await cmd(rt,'whoami',a)).status,401);
+ assert.equal((await call(rt,'/api/diagnosis/admin',{password})).status,401);
+ const b=await login(second);
+ assert.equal((await cmd(rt,'supplier capability switch -Capability password.verify -Provider cloudflare -Revision 1 -Confirm',b)).status,200);
+ assert.equal((await cmd(rt,'whoami',a)).status,401);assert.equal((await cmd(rt,'whoami',b)).status,401);
+ assert.equal((await cmd(rt,'whoami',await login(password))).status,200);
+});
+test('actual PostgreSQL operational event idempotency, owner filtering, metrics and retention', {skip:!container},async()=>{
+ const store=createNeonIdentityStore({sql}),user=crypto.randomUUID(),traceId=crypto.randomUUID();
+ const row={event:'ui.init',provider:null,capability:null,outcome:'reported',durationMs:null,count:2,principalId:user,principalType:'visitor',samplePermille:1000};
+ const batch={traceId,kind:'ui',rows:[row,{...row,event:'ui.runtime.error',outcome:'failed',count:1}]};
+ assert.equal((await store.controlObservationappend(batch)).inserted,3);assert.equal((await store.controlObservationappend(batch)).inserted,0);
+ const page=await store.controlObservationquery({user,limit:1});assert.ok(page.nextCursor);assert.equal(page.items[0].count,1);
+ const next=await store.controlObservationquery({user,limit:1,at:page.at,cursor:page.nextCursor});assert.equal(next.items[0].count,2);
+ assert.equal((await store.controlObservationquery({user:crypto.randomUUID()})).items.length,0);
+ const provider={...row,event:'provider.operation',provider:'test-observations',capability:'test.oauth',outcome:'failed',durationMs:23,count:1,principalId:null,principalType:null};
+ await store.controlObservationappend({traceId,kind:'provider',rows:[provider]});
+ const metrics=await store.controlObservationmetrics({minutes:60});assert.equal(metrics.items.find(r=>r.id===provider.provider).failed,1);
+ await sql`UPDATE cc_operational_event SET ts=now()-interval '60 days' WHERE trace_id=${traceId}::uuid`;
+ assert.ok((await store.controlObservationcleanup({batch:1000})).deleted>=3);
 });

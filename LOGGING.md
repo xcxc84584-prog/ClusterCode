@@ -66,3 +66,5 @@ fabric topology check
 ## Cloudflare Worker UI 遙測
 
 已驗證的訪客、使用者或會員可送出最多 100 筆 allowlist 事件。服務端依事件名稱、結果、耗時精確分組，在單次批次內以 count 保存重複次數。Worker Logs 收錄安全的 UI 成功、一般回報、取消及失敗摘要；一般後端事件仍僅輸出安全錯誤摘要。UI 回報是 clientReported，不可視為 IAM 審計或可信的後端用量。Workers Logs 不包含 principalId、檔名、聊天內容、Cookie、憑證及自由文字。此修改不引入新的網路 sink，亦不承諾跨節點查詢、永久留存、逐筆時序重建或無遺失交付。DB02 持久化 IAM 審計及原有 Diagnosis 查詢不變。
+
+Operational events and retention: see [review V5](ARCHITECTURE_REVIEW_V5.md#authority-and-observability).

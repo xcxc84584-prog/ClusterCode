@@ -1,4 +1,6 @@
-import {readFileSync,readdirSync,existsSync} from 'node:fs';
+import {parse} from 'acorn';
+import {isBuiltin} from 'node:module';
+import {readFileSync,readdirSync,statSync,existsSync} from 'node:fs';
 import {resolve,relative,dirname,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createModuleTree} from '../dcam/module/dependency-tree.mjs';
@@ -38,18 +40,36 @@ export function allowed(from,to){
   return Object.hasOwn(config.nodes,a)&&Object.hasOwn(config.nodes,b)&&tree.direct(a,b);
 }
 function files(dir){return readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?files(resolve(dir,entry.name)):entry.isFile()&&entry.name.endsWith('.mjs')?[resolve(dir,entry.name)]:[]);}
+export function importReferences(source){
+  const root=parse(source,{ecmaVersion:'latest',sourceType:'module',locations:true}),pending=[root],imports=[],errors=[];
+  while(pending.length){
+    const n=pending.pop();if(!n||typeof n!=='object')continue;
+    if(['ImportDeclaration','ExportNamedDeclaration','ExportAllDeclaration','ImportExpression'].includes(n.type)&&n.source){
+      if(n.source.type==='Literal'&&typeof n.source.value==='string')imports.push({spec:n.source.value,line:n.loc.start.line});
+      else errors.push('Computed import at line '+n.loc.start.line);
+    }
+    if(n.type==='CallExpression'&&n.callee.type==='Identifier'&&['require','eval'].includes(n.callee.name)||n.type==='NewExpression'&&n.callee.type==='Identifier'&&n.callee.name==='Function')errors.push('Runtime code loader at line '+n.loc.start.line);
+    for(const [key,value] of Object.entries(n))if(key!=='loc'&&value&&typeof value==='object'){if(Array.isArray(value))pending.push(...value);else if(value.type)pending.push(value);}
+  }
+  return {imports,errors};
+}
+function approvedExternal(from,spec){
+  if(['public-contract','ui'].includes(owner(from)))return false;
+  if(spec.startsWith('node:'))return isBuiltin(spec);
+  return from.startsWith('providers/neon/')&&spec==='@neondatabase/serverless';
+}
 export function inspect(){
   const errors=[],graph=new Map();let count=0,edges=0;
   for(const dir of ['backend','runtime','fabric','dcam','modules','providers','contracts','infrastructure','ui']){
     for(const path of files(resolve(root,dir))){
       count++;const from=relative(root,path).split(sep).join('/'),source=readFileSync(path,'utf8');graph.set(from,[]);
-      // Static import, export-from and literal import(). Dynamic imports in the
-      // existing Neon driver are external packages, not path-based locators.
-      for(const m of source.matchAll(/(?:\bfrom\s+|\bimport\s+(?=['\"])|\bimport\s*\(\s*)['"]([^'"]+)['"]/g)){
-        const spec=m[1];if(!spec.startsWith('.')){if(owner(from)==='public-contract'||owner(from)==='ui')errors.push(from+' imports non-browser dependency '+spec);continue;}
+      let refs;try{refs=importReferences(source);}catch(error){errors.push(from+' parse error: '+error.message);continue;}
+      for(const error of refs.errors)errors.push(from+': '+error);
+      for(const {spec,line} of refs.imports){
+        if(!spec.startsWith('.')){if(!approvedExternal(from,spec))errors.push(from+':'+line+' imports unapproved dependency '+spec);continue;}
         edges++;const to=relative(root,resolve(dirname(path),spec)).split(sep).join('/');
         if(!allowed(from,to))errors.push(from+' -> '+to);
-        else if(owner(to)){if(!existsSync(resolve(root,to)))errors.push('Missing import: '+from+' -> '+to);else graph.get(from).push(to);}
+        else if(owner(to)){if(!existsSync(resolve(root,to))||!statSync(resolve(root,to)).isFile())errors.push('Missing import: '+from+' -> '+to);else graph.get(from).push(to);}
       }
       if(!owner(from))errors.push('Unowned source '+from);
     }

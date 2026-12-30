@@ -1,6 +1,7 @@
 import {validTelemetryRows} from '../../contracts/public/ui-telemetry.mjs';
+import {observationRow} from '../../contracts/public/observations.mjs';
 import {fail} from '../../contracts/primitives.mjs';
-export function createTelemetryHandler({resolveIdentity,audit=()=>{}}){
+export function createTelemetryHandler({resolveIdentity,audit=()=>{},persist}){
  return async({visitorToken,userToken,rows},ctx)=>{
   if(!validTelemetryRows(rows))fail('INVALID_REQUEST','Invalid client event batch.');
   const {identity}=await resolveIdentity({visitorToken,userToken,touch:false,readOnly:true},ctx);
@@ -13,6 +14,8 @@ export function createTelemetryHandler({resolveIdentity,audit=()=>{}}){
    groups.set(key,{event:'ui.telemetry',reportedEvent:row.event,clientReported:true,traceId:ctx.traceId,principalId:identity.id,principalType:identity.type,outcome,durationMs:row.durationMs,count:1});
   }
   for(const event of groups.values())try{audit(event);}catch{/* telemetry is best-effort, not authorization */}
-  return {accepted:rows.length};
+  if(!persist)return {accepted:rows.length};
+  try{const result=await persist({traceId:ctx.traceId,kind:'ui',rows:[...groups.values()].map(e=>observationRow(e,'ui'))},ctx);return {accepted:rows.length,persisted:result.inserted};}
+  catch{return {accepted:rows.length,persisted:0};}
  };
 }

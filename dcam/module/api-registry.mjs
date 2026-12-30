@@ -7,6 +7,9 @@ const plain = value => value && typeof value === 'object' && !Array.isArray(valu
 const clone = value => JSON.parse(JSON.stringify(value));
 const revisionOf = value => Number.isSafeInteger(value) && value >= 0;
 const unique = values => [...new Set(values)];
+const validId=v=>typeof v==='string'&&v.length<=128&&idPattern.test(v);
+const validState=v=>plain(v)&&revisionOf(v.revision)&&plain(v.identities)&&Object.keys(v.identities).length<=4096&&Object.entries(v.identities).every(([k,value])=>validId(k)&&identityTypes.includes(value));
+const distinct=values=>new Set(values).size===values.length;
 function filters(value, glob=false) {
   if (value===undefined) return [];
   const values=Array.isArray(value)?value:typeof value==='string'?value.split(','):[];
@@ -31,19 +34,19 @@ export function validateContract(input) {
   let serialized;try{serialized=JSON.stringify(input,(_,v)=>{if(['function','symbol','undefined','bigint'].includes(typeof v)||typeof v==='number'&&!Number.isFinite(v))throw Error();return v;});}catch{fail('INVALID_CONTRACT','Contract must be serializable.');}
   if(!serialized||serialized.length>16000)fail('INVALID_CONTRACT','Contract is too large.');
   const c=JSON.parse(serialized);
-  if(!idPattern.test(c.id??'')||typeof c.module!=='string'||!/^[a-z][a-z0-9-]*$/.test(c.module)||c.id.split('.')[0]!==c.module||
+  if(!validId(c.id)||typeof c.module!=='string'||!/^[a-z][a-z0-9-]*$/.test(c.module)||c.id.split('.')[0]!==c.module||
      !/^\d+\.\d+\.\d+$/.test(c.version??'')||typeof c.description!=='string'||!c.description||
      !['local','http','event','stream'].includes(c.transport)||!Array.isArray(c.allowedIdentities)||!c.allowedIdentities.length||
-     !c.allowedIdentities.every(v=>identityTypes.includes(v))||!c.allowedIdentities.includes(c.defaultIdentity)||
+     !distinct(c.allowedIdentities)||!c.allowedIdentities.every(v=>identityTypes.includes(v))||!c.allowedIdentities.includes(c.defaultIdentity)||
      !Array.isArray(c.permissions)||!c.permissions.length||!c.permissions.every(v=>typeof v==='string'&&v)||
-     !Array.isArray(c.dependencies)||!c.dependencies.every(v=>typeof v==='string'&&idPattern.test(v)&&v!==c.id)||
+     !Array.isArray(c.dependencies)||c.dependencies.length>128||!distinct(c.dependencies)||!c.dependencies.every(v=>validId(v)&&v!==c.id)||
      !plain(c.request)||!(plain(c.response)||typeof c.response==='string')||!Array.isArray(c.errors)||!c.errors.every(v=>typeof v==='string')||
      !Array.isArray(c.examples)||!c.examples.length||!c.examples.every(v=>plain(v)&&Object.hasOwn(v,'request')&&Object.hasOwn(v,'response')))
     fail('INVALID_CONTRACT','Missing or invalid API contract fields.');
   return c;
 }
 export function createApiRegistry({initial={revision:0,identities:{}},persist=()=>{},dispatch=(_id,handler,args,ctx)=>handler(args,ctx)}={}) {
-  if(!plain(initial)||!revisionOf(initial.revision)||!plain(initial.identities)||!Object.entries(initial.identities).every(([k,v])=>idPattern.test(k)&&identityTypes.includes(v)))fail('INVALID_STATE','Invalid identity state.');
+  if(!validState(initial))fail('INVALID_STATE','Invalid identity state.');
   let state=clone(initial),generation=0;
   const records=new Map();
   const current=r=>r.contract.allowedIdentities.includes(state.identities[r.contract.id])?state.identities[r.contract.id]:r.contract.defaultIdentity;
@@ -52,7 +55,7 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
   const entry=r=>({id:r.contract.id,module:r.contract.module,version:r.contract.version,identity:current(r),defaultIdentity:r.contract.defaultIdentity,allowedIdentities:[...r.contract.allowedIdentities],transport:r.contract.transport,status:status(r),revision:state.revision});
   function register(contract,handler) {
     const c=validateContract(contract);
-    if(records.has(c.id)||handler!==undefined&&typeof handler!=='function')fail('API_REGISTER_FAILED','Duplicate API or invalid handler.');
+    if(records.size>=4096||records.has(c.id)||handler!==undefined&&typeof handler!=='function')fail('API_REGISTER_FAILED','Duplicate API or invalid handler.');
     const record={contract:c,handler};
     records.set(c.id,record);generation++;
     return ()=>{if(records.get(c.id)===record){records.delete(c.id);generation++;}};
@@ -79,12 +82,19 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
   function list(query={},view='list',visible=()=>true) {
     const selected=select(query).filter(r=>visible(r.contract));
     if(view!=='list'&&!selected.length)fail('UNKNOWN_API','No matching APIs.');
-    function dependencies(id,path=new Set()){
-      if(path.has(id))return {missing:[],cycles:[id]};
-      const r=records.get(id);if(!r)return {missing:[id],cycles:[]};
-      const next=new Set(path).add(id),missing=[],cycles=[];
-      for(const dep of r.contract.dependencies){const result=dependencies(dep,next);missing.push(...result.missing);cycles.push(...result.cycles);}
-      return {missing:unique(missing),cycles:unique(cycles)};
+    // Each reachable vertex is visited once per validated API, even for diamonds.
+    function dependencies(id){
+      const colors=new Map(),missing=new Set(),cycles=new Set(),unbound=new Set(),stack=[{id,exit:false}];
+      while(stack.length){const item=stack.pop(),key=item.id;
+        if(item.exit){colors.set(key,2);continue;}
+        if(colors.get(key)===1){cycles.add(key);continue;}
+        if(colors.get(key)===2)continue;
+        const r=records.get(key);if(!r){missing.add(key);colors.set(key,2);continue;}
+        if(!r.handler)unbound.add(key);
+        colors.set(key,1);stack.push({id:key,exit:true});
+        for(let i=r.contract.dependencies.length-1;i>=0;i--)stack.push({id:r.contract.dependencies[i],exit:false});
+      }
+      return {missing:[...missing],cycles:[...cycles],unbound:[...unbound]};
     }
     const page=paginate(selected.map(r=>({id:r.contract.id})),query,state.revision+':'+generation+':'+view);
     const rows=page.items.map(({id})=>{const r=get(id);
@@ -92,7 +102,7 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
       if(view==='describe')return {...clone(c),...base};
       if(view==='example')return {id:c.id,examples:clone(c.examples)};
       if(view==='dependency')return {id:c.id,dependencies:c.dependencies.map(id=>({id,registered:records.has(id)}))};
-      if(view==='validate'){const result=dependencies(c.id);return {id:c.id,valid:!result.missing.length&&!result.cycles.length,...result};}
+      if(view==='validate'){const result=dependencies(c.id);return {id:c.id,valid:!result.missing.length&&!result.cycles.length,active:!result.missing.length&&!result.cycles.length&&!result.unbound.length,...result};}
       return base;
     });
     return {...page,items:rows,revision:state.revision};
@@ -119,9 +129,10 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
   }
   // Not a general service locator. Only a trusted host may call this with an
   // authenticated extension principal. A module gets no raw handler reference.
+  const validExtension=p=>p?.kind==='extension'&&typeof p.id==='string'&&p.id.length>0&&Array.isArray(p.grants);
   function checkExtension(principal,id){
     const r=records.get(id);
-    return !!(r&&principal?.kind==='extension'&&typeof principal.id==='string'&&principal.id&&Array.isArray(principal.grants)&&
+    return !!(r&&validExtension(principal)&&
       current(r)==='mapi'&&r.contract.permissions.every(p=>principal.grants.includes(p)));
   }
   function invokeExtension(principal,id,args,context={}) {
@@ -131,9 +142,10 @@ export function createApiRegistry({initial={revision:0,identities:{}},persist=()
     return dispatch(id,r.handler,args,{...context,principal});
   }
   function listGranted(principal,query={}){
-    const selected=select({...query,type:'mapi'}).filter(r=>r.contract.permissions.every(p=>principal.grants.includes(p)));
+    if(!validExtension(principal))fail('PERMISSION_DENIED','Verified extension principal required.');
+    const selected=select({...query,type:'mapi'}).filter(r=>checkExtension(principal,r.contract.id));
     return paginate(selected.map(entry),query,state.revision+':'+generation+':granted');
   }
   return {invokeInternal(id,args,context={}){const r=get(id);if(!r.handler)fail('SERVICE_UNAVAILABLE','API is not bound.');return dispatch(id,r.handler,args,{...context,principal:undefined});},register,bind,list,listGranted,revision:()=>state.revision,generation:()=>generation,
-    replaceState(next){if(!revisionOf(next.revision)||!plain(next.identities))fail('INVALID_STATE','Invalid authority state.');if(next.revision>=state.revision)state=clone({revision:next.revision,identities:next.identities});},identity:id=>entry(get(id)),setIdentity:change,resetAll,checkExtension,invokeExtension};
+    replaceState(next){if(!validState(next))fail('INVALID_STATE','Invalid authority state.');if(next.revision===state.revision&& (Object.keys(next.identities).length!==Object.keys(state.identities).length||Object.entries(next.identities).some(([k,v])=>state.identities[k]!==v)))fail('REVISION_CONFLICT','Conflicting authority snapshot.');if(next.revision>state.revision)state=clone({revision:next.revision,identities:next.identities});},identity:id=>entry(get(id)),setIdentity:change,resetAll,checkExtension,invokeExtension};
 }
