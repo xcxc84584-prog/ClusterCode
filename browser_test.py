@@ -3,6 +3,7 @@ from http.server import ThreadingHTTPServer
 from threading import Thread
 from pathlib import Path
 import os
+import re
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -837,6 +838,42 @@ def verify_auth_brand(browser):
     page.locator("#settings").click()
     expect(page.locator("#settingsDialog")).to_contain_text("00000000-0000-4000-8000-000000000002")
     assert reads==["GET","GET"] and not writes,(reads,writes)
+    context.close()
+    # A transient mobile network failure must not imply that the previous
+    # account is verified. Online recovery updates the open menu in place;
+    # a same-principal membership change must preserve the draft.
+    context=browser.new_context(viewport={"width":390,"height":844})
+    page=context.new_page()
+    page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
+    profile={"identity":{"type":"user","id":"test-user","name":"Account"},"offline":False}
+    calls=[]
+    def identity_session(route):
+        calls.append(route.request.method)
+        if profile["offline"]:
+            route.fulfill(status=503,json={"code":"SERVICE_UNAVAILABLE"},headers={"X-CC-Trace-ID":"12345678-1234-1234-1234-123456789abc"})
+        else:
+            route.fulfill(json={"identity":profile["identity"]})
+    page.route("**/api/auth/session",identity_session)
+    page.route("**/api/auth/visitor",lambda route:route.abort())
+    page.goto(url)
+    expect(page.locator("#globalLoader")).to_be_hidden()
+    page.locator("#draft").fill("Preserve my draft")
+    page.locator("#settings").click()
+    expect(page.locator(".account-identity")).to_have_text("Account")
+    profile["offline"]=True
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.locator(".account-identity")).to_have_text("身份服務無法使用")
+    expect(page.locator(".account-identity")).to_have_attribute("title",re.compile("SERVICE_UNAVAILABLE"))
+    page.locator('[data-act="account"]').click()
+    expect(page.locator('[data-act="authRetry"]')).to_be_enabled()
+    profile["offline"]=False
+    profile["identity"]={"type":"member","id":"test-user","name":"Account","memberLevel":1,"memberName":"plus"}
+    page.locator('[data-act="authRetry"]').click()
+    expect(page.locator('[data-act="authLogout"]')).to_be_enabled()
+    expect(page.locator(".auth-entry p")).to_have_text("Account · plus")
+    page.locator(".auth-close").click()
+    expect(page.locator("#draft")).to_have_value("Preserve my draft")
+    assert all(method=="GET" for method in calls),calls
     context.close()
     print("Brand favicon, responsive sign-in, offline disabled state, visitor identity and loader passed")
 

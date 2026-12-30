@@ -7,14 +7,14 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
   if(base.protocol!=='https:'||base.origin!==origin)throw Error('Canonical HTTPS origin required.');
   const response=(status,data,extra={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',...extra}});
   function identityResponse(result,ctx){
-    try{audit({event:'iam.identity.resolved',outcome:'ok',traceId:ctx.traceId,principalId:result.identity?.id,principalType:result.identity?.type});}catch{}const res=response(200,{identity:result.identity});
+    try{audit({event:'iam.identity.resolved',outcome:'ok',traceId:ctx.traceId,principalId:result.identity?.id,principalType:result.identity?.type});}catch{}const res=response(200,{identity:result.identity},{'X-CC-Trace-ID':ctx.traceId});
     if(result.visitorToken)res.headers.append('Set-Cookie',set(names.visitor,result.visitorToken,result.visitorMaxAge));
     if(result.clearUser)res.headers.append('Set-Cookie',set(names.user,'',0));return res;}
   async function redirect(location,cookie){const res=new Response(null,{status:303,headers:{Location:location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});for(const c of cookie)res.headers.append('Set-Cookie',c);return res;}
   return async (req,{traceId=crypto.randomUUID()}={})=>{
     const url=new URL(req.url),ctx={traceId,signal:req.signal},jar=cookies(req);
-    if(url.origin!==base.origin)return response(403,{code:'INVALID_ORIGIN'});
-    if(req.method==='POST'&&(req.headers.get('origin')!==origin||req.headers.get('sec-fetch-site')==='cross-site'))return response(403,{code:'INVALID_ORIGIN'});
+    if(url.origin!==base.origin)return response(403,{code:'INVALID_ORIGIN'},{'X-CC-Trace-ID':traceId});
+    if(req.method==='POST'&&(req.headers.get('origin')!==origin||req.headers.get('sec-fetch-site')==='cross-site'))return response(403,{code:'INVALID_ORIGIN'},{'X-CC-Trace-ID':traceId});
     try{
       await prepare(ctx);
       const args={visitorToken:jar[names.visitor],userToken:jar[names.user]};
@@ -39,6 +39,11 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
       }
       if(url.pathname==='/api/auth/logout'&&req.method==='POST')return identityResponse(await invoke('iam.session.revoke',args,ctx),ctx);
       return response(404,{code:'NOT_FOUND'});
-    }catch(e){return response(e.code==='INVALID_IDENTITY'?401:e.code==='BACKPRESSURE'?429:e.code==='UNKNOWN_PROVIDER'?404:503,{code:e.code==='INVALID_IDENTITY'?'INVALID_IDENTITY':e.code==='BACKPRESSURE'?'BACKPRESSURE':e.code==='UNKNOWN_PROVIDER'?'UNKNOWN_PROVIDER':'SERVICE_UNAVAILABLE'});}
+    }catch(e){const code=['INVALID_IDENTITY','BACKPRESSURE','UNKNOWN_PROVIDER'].includes(e.code)?e.code:'SERVICE_UNAVAILABLE';
+      const status=code==='INVALID_IDENTITY'?401:code==='BACKPRESSURE'?429:code==='UNKNOWN_PROVIDER'?404:503;
+      // Only fixed error codes and trace identifiers; never include cookies,
+      // provider messages or request payloads.
+      try{audit({event:'iam.request.failed',outcome:'failed',traceId:ctx.traceId,code,status});}catch{}
+      return response(status,{code},{'X-CC-Trace-ID':ctx.traceId});}
   };
 }

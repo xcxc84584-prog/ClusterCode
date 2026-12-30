@@ -20,9 +20,12 @@ export function createIam({call,providers,enabled=async()=>true,now=Date.now}){
   return {
     providers:async(_args,ctx)=>{const ids=[];for(const id of registry.keys())if(await enabled(id,ctx))ids.push(id);return ids;},
     async ensure({visitorToken,userToken,touch=true,readOnly=false},ctx){
-      const policy=await store('policy',{},ctx);
+      // A cookie-free read cannot have an identity. Existing registered
+      // sessions do not need guest policy, reducing cold-start DB round trips.
       const user=valid(userToken)?await store('session',{hash:await digest(userToken)},ctx):null;
       if(user)return {identity:publicIdentity(user)};
+      if(readOnly&&!valid(visitorToken))return {identity:null};
+      const policy=await store('policy',{},ctx);
       if(readOnly){const row=valid(visitorToken)?await store('visitor',{hash:await digest(visitorToken),days:policy.visitorDays,touchMin:policy.visitorTouchMin,create:false,touch:false},ctx):null;return {identity:publicIdentity(row)};}
       const guest=await visitor(visitorToken,policy,ctx,touch);
       return {identity:publicIdentity(guest.row),visitorToken:guest.token,visitorMaxAge:Math.max(1,Math.floor((Date.parse(guest.row.expires_at)-now())/1000)),clearUser:!!userToken};
