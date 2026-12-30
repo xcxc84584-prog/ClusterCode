@@ -8,13 +8,13 @@ export function createDiagnosisClient({fetcher=globalThis.fetch}={}){
  async function request(path,body={},signal,override={}){
   const m=override.mode??mode,t=override.token??token;
   const res=await fetcher('/api/diagnosis/'+path,{method:'POST',credentials:'same-origin',cache:'no-store',signal,headers:{'Content-Type':'application/json',...(m==='admin'?{'X-CC-Diagnosis-Mode':'admin'}:{}),...(m==='agent'&&t?{Authorization:'Bearer '+t}:{})},body:JSON.stringify(body)});
-  const data=await res.json();if(!res.ok)throw Object.assign(Error(data.message??'Diagnosis unavailable.'),{code:data.code??'SERVICE_UNAVAILABLE'});return data;
+  const data=await res.json();if(!res.ok){const trace=res.headers.get('x-cc-trace-id'),message=data.message??'Diagnosis unavailable.';throw Object.assign(Error(data.code==='OUTCOME_UNKNOWN'&&trace?message+' · Trace '+trace:message),{code:data.code??'SERVICE_UNAVAILABLE'});}return data;
  }
  function install(data){const next=createCommandRegistry();for(const d of data.commands??[])next.register({...d,run:()=>{}});catalog=next;}
  const ready=()=>initial??=(async()=>{await browser.ensure();install(await request('catalog'));})().catch(e=>{initial=null;throw e;});
  async function switchMode(next,nextToken,signal){
   const overrides={mode:next,token:nextToken};
-  const [session,commands]=await Promise.all([request('session',{},signal,overrides),request('catalog',{},signal,overrides)]);
+  const session=await request('session',{},signal,overrides),commands=Array.isArray(session.commands)?session:await request('catalog',{},signal,overrides);
   mode=next;token=nextToken;install(commands);initial=Promise.resolve();return {mode,identity:session.result};
  }
  return {

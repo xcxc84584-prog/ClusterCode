@@ -63,8 +63,7 @@ grants must be intersected before new capabilities are exposed.
   independent. User/agent/admin switches clear terminal output and chart state.
 - Agent: 256-bit random opaque token, DB02 stores only SHA-256 digest, metadata, owner, expiry and
   scopes. Max lifetime 24h is enforced in service and database. Visitor lifetime is an additional
-  bound; admin password rotation invalidates old sessions and admin delegations. Slot uniqueness
-  bounds active issuances across Worker isolates; a concurrent slot collision returns BACKPRESSURE.
+  bound; admin password rotation invalidates old sessions and admin delegations. Per-owner/generation transaction locking bounds active issuances across Worker isolates, even after a lower capacity policy. New password generations have independent credential slots.
   Credential metadata slots may be reused after expiry/revocation. Audit history remains queryable
   by owned token ID for the audit retention period. Tokens are shown once on creation, never listed
   in cleartext. Browser delegation tokens are memory-only and CLI input history redacts credentials.
@@ -94,8 +93,8 @@ and a 256-bit derived key. Existing Node administrator scrypt secrets are not in
 Use a unique high-entropy password. Do not paste the actual password or hash into repository code
 or chat. Password changes are intentional deployments, not an unauthenticated password change API.
 
-The existing manual `deploy-identity.yml` workflow (main branch only) now applies 001, 002 and
-003 to the pinned DB02 endpoint; it checks eight tables, then optionally deploys the Worker with
+The existing manual `deploy-identity.yml` workflow (main branch only) now applies 001, 002, 003 and
+004 to the pinned DB02 endpoint; it checks eight tables, then optionally deploys the Worker with
 the dedicated Google/Cloudflare variables and encrypted admin hash. Missing/malformed hash stops
 Worker deployment. The Worker remains fail-closed for admin login if no hash is configured.
 Cloudflare platform rate limit bindings are 5/min for admin login and 120/min for Diagnosis, keyed
@@ -125,3 +124,51 @@ The edge does not yet host Node-only DB01/DB02/DB03 topology mutations, local au
 reset or arbitrary scheduled parameter changes; they are not advertised as executable remote
 commands. Their persistence requires a future shared coordinator adapter, not local files in
 Workers. The original Node CLI remains intact. Do not claim full management parity.
+
+
+## Review optimization and DB02 scaling interface
+
+The relational IAM/Diagnosis store now uses the shared DCMA identity profile in both Worker
+and Node. The existing managed-KV coordinator is not reused as a fake relational migration engine.
+A fixed 256-bucket Address map uses the existing hash primitive, and provider-neutral Data routing
+uses the existing node admission, latency, failure and health observations. All deployed buckets
+currently map to the existing **db02-main** authority; the real URL is injected by the host only.
+
+```text
+database identity topology
+database identity shard plan -Shard 5 -Target db02-other -Revision 0
+log event list -Self -Window 12h -At "2026-12-10T12:00:00+08:00"
+log event list -Self -Trace UUID -Window 12h
+log event list -Self -Window 12h -Consistency eventual
+parameter get -Id runtime.edge.identityNodeMaxActive
+parameter get -Id runtime.edge.identityReplicaMaxLagMs
+```
+
+- Strong is the default. Only explicit eventual log queries can use same-group, host-verified
+  replicas with fresh lag observations within policy. No credential validation, revocation or
+  write can be sent to a replica. No cross-authority retry. An eventual read can fall back to
+  the same primary. Provider adapters are injected; replica registration and observations are
+  trusted-host capabilities, not browser assertions.
+- A multi-authority host must supply a durable credential directory and a global maintenance/
+  aggregation adapter. The directory must reserve/bind route keys BEFORE issuance (an orphan
+  reservation is harmless), preserve owner/opaque-session/OAuth/credential mappings, resolve
+  at the topology revision, and fence writes while moving a bucket. An owner route must match
+  the fixed bucket mapping. Unknown/stale routes fail closed, no fanout lookup. Admin authorities
+  and global policies remain on the control group. A plan is read-only and explicitly
+  non-executable; no public activation or real data relocation is implemented here.
+- Migration 004 adds per-owner/generation serialized issuance and generation-specific slots,
+  atomic session replacement, target and trace indexes. Lowered quotas block further issuance
+  while old valid credentials expire/revoke. Old password generations no longer consume current
+  capacity. Rotation is enforced by the current Worker secret; overlapping old Worker versions
+  must be retired before claiming global rotation completion. No production migration was run.
+- MCP is assigned its own services port (`mcp.dispatch`) and configurable admission, separate from
+  NET provider requests. Tool discovery is scope-filtered. Web mode switching reuses a single
+  verified session/catalog response; compiled command registries are bounded and shared by
+  permission profile, never capture actor credentials.
+- SQL gets the caller's cancellation signal and remaining deadline. Cancelled requests cannot
+  acknowledge late success. Uncertain mutations return OUTCOME_UNKNOWN and trace ID; do not
+  automatically replay. The command audit has a bounded completion grace. Target token,
+  trace, user, event time, paging and optional consistent/as-of read are queryable.
+- Formal Neon replicas, durable directory, fenced migration execution, global aggregation,
+  durable audit outbox/compression and high-load/HA deployment benchmarks remain next-stage
+  requirements; the current code does not claim active multi-project write sharding.

@@ -9,6 +9,8 @@ export {publicActor};
 export function auditFilters(args){
  const hours=args.hours??12,limit=args.limit??20,cursor=args.cursor??null;
  if(!Number.isInteger(hours)||hours<1||hours>744||!Number.isInteger(limit)||limit<1||limit>100||cursor!==null&&!/^\d{1,19}$/.test(cursor))fail('INVALID_REQUEST','Invalid audit page.');
- if(args.user!=null&&!uuid(args.user)||args.tokenId!=null&&!uuid(args.tokenId)||args.actorType!=null&&!['user','admin','agent'].includes(args.actorType)||args.transport!=null&&!['web','mcp','internal'].includes(args.transport)||args.event!=null&&(typeof args.event!=='string'||args.event.length>80))fail('INVALID_REQUEST','Invalid audit filter.');
- return {...args,hours,limit,cursor};
+ if(args.user!=null&&!uuid(args.user)||args.tokenId!=null&&!uuid(args.tokenId)||args.traceId!=null&&!uuid(args.traceId)||args.actorType!=null&&!['user','admin','agent'].includes(args.actorType)||args.transport!=null&&!['web','mcp','internal'].includes(args.transport)||args.event!=null&&(typeof args.event!=='string'||args.event.length>80))fail('INVALID_REQUEST','Invalid audit filter.');
+ if(args.consistency!==undefined&&!['strong','eventual'].includes(args.consistency))fail('INVALID_REQUEST','Invalid consistency.');
+ if(args.at!==undefined&&(typeof args.at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(args.at)||!Number.isFinite(Date.parse(args.at))))fail('INVALID_REQUEST','Use an ISO timestamp with timezone.');
+ return {...args,hours,limit,cursor,at:args.at?new Date(args.at).toISOString():new Date().toISOString(),consistency:args.consistency??'strong'};
 }

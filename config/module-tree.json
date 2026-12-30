@@ -50,6 +50,7 @@
     "database": "database",
     "iam": "iam",
     "net": "net",
+    "mcp": "services",
     "task": "task"
   },
   "trustedRegistrationOwner": "extension"

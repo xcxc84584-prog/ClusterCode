@@ -2,10 +2,11 @@ import {fail} from '../../contracts/primitives.mjs';
 import {createEdgeVerifier,digest,secret,validSecret} from './edge-password.mjs';
 import {ADMIN_ID,uuid,permissions,auditFilters} from '../../contracts/public/diagnosis-policy.mjs';
 const adminScopes=permissions('admin');
-export function createDiagnosisIdentity({call,resolveBrowser,passwordHash,policy,now=Date.now}){
+export function createDiagnosisIdentity({call,resolveBrowser,passwordHash,policy,now=Date.now,auditSink=()=>{}}){
  const verifier=createEdgeVerifier(passwordHash);
  const db=(op,args,ctx)=>call('database.diagnosis.'+op,args,ctx);
- const audit=(operation,outcome,actor,ctx)=>db('audit',{operation,outcome,principalId:actor?.id,principalType:actor?.role,actorType:actor?.actorType,tokenId:actor?.tokenId,transport:ctx.transport??'web',traceId:ctx.traceId},ctx);
+ const audit=(operation,outcome,actor,ctx,targetId)=>db('audit',{operation,outcome,principalId:actor?.id,principalType:actor?.role,actorType:actor?.actorType,tokenId:actor?.tokenId,targetId,transport:ctx.transport??'web',traceId:ctx.traceId},ctx);
+ const completion=async(operation,actor,ctx,targetId)=>{try{await audit(operation,'ok',actor,{...ctx,signal:undefined,deadlineAt:Date.now()+policy().auditCompletionTimeoutMs},targetId);}catch{try{auditSink({event:'diagnosis.audit.failure',operation,traceId:ctx.traceId,principalId:actor.id,outcome:'failed'});}catch{}}};
  const owned=actor=>{if(!actor||actor.actorType==='agent')fail('PERMISSION_DENIED','A human identity is required.');return {owner:actor.id,role:actor.role};};
  const validId=id=>{if(!uuid(id))fail('INVALID_REQUEST','Invalid credential ID.');return id;};
  async function resolveCredential(token,kind,ctx){
@@ -27,18 +28,18 @@ export function createDiagnosisIdentity({call,resolveBrowser,passwordHash,policy
   const name=args.name??(kind==='admin'?'Administrator session':'Agent');
   if(typeof name!=='string'||!name.trim()||name.length>80)fail('INVALID_REQUEST','Invalid token name.');
   const token=secret(),id=crypto.randomUUID(),generation=actor.role==='admin'?await verifier.generation():null;
-  const row=await db('issue',{id,hash:await digest(token),owner:actor.id,role:actor.role,kind,name,scopes:[...new Set(scope)],seconds,generation,maxActive:kind==='admin'?16:p.agentTokenMaxActive},ctx);
+  const row=await db('issue',{id,hash:await digest(token),owner:actor.id,role:actor.role,kind,name,scopes:[...new Set(scope)],seconds,generation,maxActive:kind==='admin'?p.adminSessionMaxActive:p.agentTokenMaxActive,replaceHash:kind==='admin'&&validSecret(args.replaceToken)?await digest(args.replaceToken):null},ctx);
   return {...row,token};
  }
  function parseTTL(value){const m=/^(\d{1,5})([smhd])$/.exec(value??'');return m?Number(m[1])*({s:1,m:60,h:3600,d:86400}[m[2]]):NaN;}
  return {
-  async authenticate({password},ctx){
+  async authenticate({password,replaceToken},ctx){
    if(!verifier.configured)fail('SERVICE_UNAVAILABLE','Administrator password is not configured.');
    const actor={id:ADMIN_ID,role:'admin',actorType:'admin',scopes:adminScopes};
    if(!await verifier.verify(password)){await audit('iam.admin.authenticate','failed',actor,ctx);fail('INVALID_CREDENTIALS','Invalid administrator credentials.');}
-   const reply=await issue(actor,'admin',{},ctx);await audit('iam.admin.authenticate','ok',{...actor,tokenId:reply.id},ctx);return reply;
+   const reply=await issue(actor,'admin',{replaceToken},ctx);await completion('iam.admin.authenticate',{...actor,tokenId:reply.id},ctx,reply.id);return reply;
   },
-  async logout({token},ctx){if(!validSecret(token))return {revoked:false};return {revoked:!!(await db('revoke',{hash:await digest(token),kind:'admin'},ctx)).revoked};},
+  async logout({token},ctx){if(!validSecret(token))return {revoked:false};const hash=await digest(token),row=await db('resolve',{hash,kind:'admin'},ctx);const revoked=!!(await db('revoke',{hash,kind:'admin'},ctx)).revoked;if(row&&revoked)await completion('iam.admin.logout',{id:row.owner,role:row.role,actorType:'admin',tokenId:row.id},ctx,row.id);return {revoked};},
   async resolve({mode,token,visitorToken,userToken},ctx){
    if(mode==='agent')return resolveCredential(token,'agent',ctx);
    if(mode==='admin')return resolveCredential(token,'admin',ctx);

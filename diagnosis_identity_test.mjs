@@ -6,7 +6,7 @@ import {runtimePolicyDefaults as defaults} from './contracts/public/iam-policy.m
 import {createDiagnosis} from './ui/diagnosis-core.mjs';
 import {createNeonIdentityStore} from './providers/neon/identity-store.mjs';
 import {createDiagnosisClient} from './ui/diagnosis-client.mjs';
-import {spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 
 const origin='https://test.clustercode.invalid',visitor=crypto.randomUUID(),other=crypto.randomUUID(),cookie='A'.repeat(43);
 const password='independent-test-password-only';
@@ -26,7 +26,7 @@ function memory(now){
   async diagnosisDescribe({owner,role,id}){return [...tokens.values()].find(r=>r.owner===owner&&r.role===role&&r.kind==='agent'&&r.id===id)??null;},
   async diagnosisRevoke({owner,role,id,all,hash,kind}){let count=0;for(const [key,r] of tokens)if(r.kind===kind&&!r.revokedAt&&(hash===key||owner===r.owner&&role===r.role&&(all||id===r.id))){r.revokedAt=new Date(now()).toISOString();count++;}return {revoked:count};},
   async diagnosisAudit(a){audit.push(a);},
-  async diagnosisLogs(args){return {items:audit.filter(a=>!args.user||a.principalId===args.user).filter(a=>!args.tokenId||a.tokenId===args.tokenId),nextCursor:null};}
+  async diagnosisLogs(args){return {items:audit.filter(a=>!args.user||a.principalId===args.user).filter(a=>!args.tokenId||a.tokenId===args.tokenId||a.targetId===args.tokenId),nextCursor:null};}
  };
 }
 const call=async(rt,path,body={},headers={})=>{
@@ -58,6 +58,7 @@ test('real edge user, admin password, delegated token, MCP, revoke, actor audit 
  assert.equal((await cmd(rt,'parameter get -Id runtime.edge.netConcurrency',agent)).status,404);
  const rpc=await call(rt,'/mcp/diagnosis',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'diagnosis.status',arguments:{}}},agent);
  assert.equal(JSON.parse(rpc.data.result.content[0].text).id,visitor);
+ assert.ok(store.audit.some(e=>e.operation==='iam.agent.token.create'&&e.targetId===credential.id));
  const list=await cmd(rt,'agent token list');assert.equal(list.data.result.items[0].id,credential.id);
  assert.ok(!JSON.stringify(list.data).includes(credential.token));assert.ok(!JSON.stringify(store.audit).includes(credential.token));assert.ok(!JSON.stringify(store.audit).includes(password));
  const audit=await cmd(rt,'log event list -Self -ActorType agent -Window 12h');assert.ok(audit.data.result.items.some(x=>x.tokenId===credential.id));
@@ -95,7 +96,7 @@ const sql=async(strings,...args)=>{
  // Wrap statements returning rows as JSON with a CTE, PostgreSQL parses real SQL.
  const returns=/\bRETURNING\b|^\s*SELECT\b/i.test(q);
  // Nested WITH + data modifying CTE cannot be wrapped. Use psql CSV instead.
- const r=spawnSync('docker',['exec','-i',container,'psql','-U','postgres','-v','ON_ERROR_STOP=1','--csv','-q','-P','null=__NULL__'],{input:q+';\n',encoding:'utf8'});
+ const r=await new Promise((resolve,reject)=>{const child=spawn('docker',['exec','-i',container,'psql','-U','postgres','-v','ON_ERROR_STOP=1','--csv','-q','-P','null=__NULL__']);let stdout='',stderr='';child.stdout.setEncoding('utf8').on('data',v=>stdout+=v);child.stderr.setEncoding('utf8').on('data',v=>stderr+=v);child.on('error',reject);child.on('close',status=>resolve({status,stdout,stderr}));child.stdin.end(q+';\n');});
  if(r.status!==0)throw Error(r.stderr);
  if(!returns||!r.stdout.trim())return [];
  const rows=[];let row=[],val='',quote=false;
@@ -115,4 +116,31 @@ test('actual PostgreSQL token SQL, owner isolation, slot cap, revocation and aud
  assert.equal((await store.diagnosisRevoke({owner,role:'visitor',kind:'agent',id})).revoked,1);
  assert.equal(await store.diagnosisResolve({hash:args.hash,kind:'agent'}),null);
  const next=await store.diagnosisIssue({...args,id:crypto.randomUUID(),hash:'next-'+id});assert.notEqual(next.id,id);
+});
+
+test('MCP NET operation does not occupy NET provider port; scope and log target',async()=>{
+ const store=memory(Date.now),values=(await store.runtimeGet()).values;values.netConcurrency=1;
+ const rt=createIamRuntime({store,origin,passwordHash:await hash()});
+ const login=await call(rt,'/api/diagnosis/admin',{password});
+ const admin={Cookie:login.cookie.split(';')[0],'X-CC-Diagnosis-Mode':'admin'};
+ const created=await cmd(rt,'agent token create -Scope net.read',admin);
+ const headers={Authorization:'Bearer '+created.data.result.token};
+ assert.equal((await cmd(rt,'net provider list',headers)).status,200);
+ const rpc=await call(rt,'/mcp/diagnosis',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'diagnosis.execute',arguments:{line:'net provider list'}}},headers);
+ assert.equal(rpc.data.result.isError,false,JSON.stringify(rpc.data));
+});
+test('actual PostgreSQL: concurrent quota, lowered capacity, generation rotation and re-login', {skip:!container},async()=>{
+ const store=createNeonIdentityStore({sql}),owner=crypto.randomUUID();
+ await store.visitor({id:owner,hash:'quota-'+owner,days:7,touchMin:10,create:true,traceId:crypto.randomUUID()});
+ const issue=(maxActive,kind='agent',role='visitor',generation=null,replaceHash=null)=>{const id=crypto.randomUUID();return store.diagnosisIssue({id,hash:id,owner,role,kind,name:'quota',scopes:['identity.read'],seconds:600,generation,maxActive,replaceHash});};
+ const results=await Promise.allSettled(Array.from({length:8},()=>issue(3)));
+ const accepted=results.filter(r=>r.status==='fulfilled');assert.equal(accepted.length,3,JSON.stringify(results));
+ for(const r of results.filter(r=>r.status==='rejected'))assert.equal(r.reason.code,'BACKPRESSURE');
+ await store.diagnosisRevoke({owner,role:'visitor',kind:'agent',id:accepted[0].value.id});
+ await assert.rejects(issue(1),e=>e.code==='BACKPRESSURE');
+ const old=await issue(1,'admin','admin','generation-a');
+ const fresh=await issue(1,'admin','admin','generation-b');
+ const renewed=await issue(1,'admin','admin','generation-b',fresh.id);
+ assert.notEqual(old.id,fresh.id);assert.notEqual(fresh.id,renewed.id);
+ assert.equal(await store.diagnosisResolve({hash:fresh.id,kind:'admin'}),null);
 });

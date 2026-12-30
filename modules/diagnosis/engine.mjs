@@ -44,14 +44,14 @@ const fieldEntries=[
 ];
 const fieldById=id=>fieldEntries.find(f=>f.id.toLowerCase()===String(id).toLowerCase());
 const windowHours=value=>{if(value===undefined)return 12;const m=/^(\d{1,3})(h|d)$/.exec(value);if(!m)fail('INVALID_REQUEST','Use an hour or day window.');return Number(m[1])*(m[2]==='d'?24:1);};
-export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{}}){
+export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{},available=()=>true}){
  const readGroup=(f,ctx)=>call(f.group==='iam'?'database.iam.policy':'database.runtime.get',{},ctx);
  const current=(f,p)=>({id:f.id,value:f.group==='iam'?p[f.key]:p.values[f.key],revision:p.revision,defaultValue:f.value,min:f.min,max:f.max,mode:'dynamic',description:f.description});
  const handlers={
   'diagnosis.identity.get':(_a,ctx)=>publicActor(ctx.actor),
   'diagnosis.log.query':(a,ctx)=>{
    if(ctx.actor.role!=='admin'&&a.user&&a.user!==ctx.actor.id)fail('PERMISSION_DENIED','Only your own logs are available.');
-   return call('database.diagnosis.logs',auditFilters({user:a.self||ctx.actor.role!=='admin'?ctx.actor.id:a.user,actorType:a.actortype,tokenId:a.agent,transport:a.transport,event:a.event,hours:windowHours(a.window),limit:a.limit,cursor:a.cursor}),ctx);
+   return call('database.diagnosis.logs',auditFilters({user:a.self||ctx.actor.role!=='admin'?ctx.actor.id:a.user,actorType:a.actortype,tokenId:a.agent,traceId:a.trace,transport:a.transport,event:a.event,at:a.at,hours:windowHours(a.window),limit:a.limit,cursor:a.cursor,consistency:a.consistency}),ctx);
   },
   'diagnosis.health':async(_a,ctx)=>({edge:'active',iamPolicyRevision:(await call('database.iam.policy',{},ctx)).revision,runtimePolicyRevision:(await call('database.runtime.get',{},ctx)).revision,instanceStats:stats()}),
   'diagnosis.parameter.list':async(a,ctx)=>{
@@ -82,32 +82,37 @@ export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{}}){
   const all=ctx.actor.role==='admin'&&ctx.actor.actorType==='admin';
   return apiList(a,view,contract=>all||ids.has(contract.id));
  };
- function commandDefs(actor){return defs.filter(d=>allowed(d,actor));}
- function registry(actor,ctx){
+ function commandDefs(actor){return defs.filter(d=>allowed(d,actor)&&available(d.apiId));}
+ const registries=new Map();
+ function registry(actor){
+  const key=JSON.stringify([actor.role,actor.actorType,[...actor.scopes].sort()]);
+  if(registries.has(key))return registries.get(key);
   const r=createCommandRegistry();
-  for(const d of commandDefs(actor))r.register({...d,run:async(args)=>{
+  for(const d of commandDefs(actor))r.register({...d,run:async(args,ctx)=>{
+    const actor=ctx.actor;
     // Audit start before side effects, and finish without command text/credentials.
     const event={principalId:actor.id,principalType:actor.role,actorType:actor.actorType,tokenId:actor.tokenId,transport:ctx.transport,operation:d.apiId,traceId:ctx.traceId};
     await call('database.diagnosis.audit',{...event,outcome:'started'},ctx);
     try{
       const result=handlers[d.apiId]?await handlers[d.apiId](args,ctx):await call(d.apiId,args,ctx);
       // An audit failure after successful mutation must not cause automatic replay.
-      try{await call('database.diagnosis.audit',{...event,outcome:'ok'},{...ctx,signal:undefined});}catch{try{audit({...event,event:'diagnosis.audit.failure',outcome:'failed'});}catch{}}
+      try{await call('database.diagnosis.audit',{...event,targetId:d.apiId==='iam.agent.token.create'?result?.id:d.apiId==='iam.agent.token.revoke'?args.id:undefined,outcome:'ok'},{...ctx,signal:undefined,deadlineAt:Date.now()+(policy?.().auditCompletionTimeoutMs??2000)});}catch{try{audit({...event,event:'diagnosis.audit.failure',outcome:'failed'});}catch{}}
       return result;
-    }catch(e){try{await call('database.diagnosis.audit',{...event,outcome:'failed'},{...ctx,signal:undefined});}catch{}throw e;}
+    }catch(e){try{await call('database.diagnosis.audit',{...event,outcome:e.code==='OUTCOME_UNKNOWN'?'unknown':'failed'},{...ctx,signal:undefined,deadlineAt:Date.now()+(policy?.().auditCompletionTimeoutMs??2000)});}catch{}throw e;}
   }});
+  if(registries.size>=64)registries.delete(registries.keys().next().value);registries.set(key,r);
   return r;
  }
  function check(ctx){if(!ctx.actor)fail('INVALID_IDENTITY','Diagnosis identity required.');}
  return {
   handlers,
   catalog(_a,ctx){check(ctx);return {commands:commandDefs(ctx.actor).map(({path,description,params,scope,apiId})=>({path,description,params,scope,apiId}))};},
-  complete({line},ctx){check(ctx);if(typeof line!=='string'||line.length>2048)fail('INVALID_REQUEST','Invalid command prefix.');return {items:registry(ctx.actor,ctx).complete(line)};},
+  complete({line},ctx){check(ctx);if(typeof line!=='string'||line.length>2048)fail('INVALID_REQUEST','Invalid command prefix.');return {items:registry(ctx.actor).complete(line)};},
   async execute({line},ctx){check(ctx);
    if(typeof line!=='string'||line.length>8192||/[\r\n]/.test(line))fail('INVALID_REQUEST','One bounded command required.');
-   const words=tokenize(line);if(!words.length)return null;
+   try{const words=tokenize(line);if(!words.length)return null;
    if(words.length===1&&words[0].toLowerCase()==='whoami')line='diagnosis whoami';
-   try{return await registry(ctx.actor,ctx).execute(line,ctx);}catch(e){if(['UNKNOWN_COMMAND','INVALID_PARAMETER','INVALID_SYNTAX','MISSING_PARAMETER','INVALID_VALUE','MISSING_VALUE'].includes(e.code)){try{await call('database.diagnosis.audit',{principalId:ctx.actor.id,principalType:ctx.actor.role,actorType:ctx.actor.actorType,tokenId:ctx.actor.tokenId,transport:ctx.transport,operation:'diagnosis.execute',outcome:'rejected',traceId:ctx.traceId},ctx);}catch{}}throw e;}
+   return await registry(ctx.actor).execute(line,ctx);}catch(e){if(['UNKNOWN_COMMAND','INVALID_PARAMETER','INVALID_SYNTAX','MISSING_PARAMETER','INVALID_VALUE','MISSING_VALUE'].includes(e.code)){try{await call('database.diagnosis.audit',{principalId:ctx.actor.id,principalType:ctx.actor.role,actorType:ctx.actor.actorType,tokenId:ctx.actor.tokenId,transport:ctx.transport,operation:'diagnosis.execute',outcome:'rejected',traceId:ctx.traceId},ctx);}catch{}}throw e;}
   }
  };
 }

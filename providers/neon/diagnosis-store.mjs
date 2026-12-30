@@ -4,18 +4,10 @@ const metadata=r=>{const v=columns(r);if(!v)return null;delete v.generation;dele
 const one=rows=>rows[0]??null;
 export function createDiagnosisStore(sql){
  return {
-  async diagnosisIssue({id,hash,owner,role,kind,name,scopes,seconds,generation,maxActive}){
-   // Each slot is unique under concurrent Worker isolates. Conflicts fail closed;
-   // retry is explicit, never creates more than the configured cap.
-   const rows=await sql`WITH slot AS (
-    SELECT s FROM generate_series(1,${maxActive}::integer) s
-    WHERE NOT EXISTS (SELECT 1 FROM cc_diagnosis_credential c WHERE c.owner_id=${owner}::uuid AND c.owner_role=${role} AND c.kind=${kind} AND c.slot=s AND c.expires_at>now() AND c.revoked_at IS NULL)
-    ORDER BY s LIMIT 1
-   ) INSERT INTO cc_diagnosis_credential(id,token_hash,owner_id,owner_role,kind,slot,name,scopes,generation,expires_at)
-   SELECT ${id}::uuid,${hash},${owner}::uuid,${role},${kind},s,${name},${JSON.stringify(scopes)}::jsonb,${generation??null},now()+${seconds}*interval '1 second' FROM slot
-   ON CONFLICT(owner_id,owner_role,kind,slot) DO UPDATE SET id=EXCLUDED.id,token_hash=EXCLUDED.token_hash,name=EXCLUDED.name,scopes=EXCLUDED.scopes,generation=EXCLUDED.generation,created_at=now(),expires_at=EXCLUDED.expires_at,revoked_at=NULL
-   WHERE cc_diagnosis_credential.expires_at<=now() OR cc_diagnosis_credential.revoked_at IS NOT NULL RETURNING *`;
-   if(!rows.length)fail('BACKPRESSURE','Credential capacity reached or concurrent issuance; retry.');
+  async diagnosisIssue({id,hash,owner,role,kind,name,scopes,seconds,generation,maxActive,replaceHash=null}){
+   let rows;try{rows=await sql`SELECT * FROM cc_issue_diagnosis_credential(${id}::uuid,${hash},${owner}::uuid,${role},${kind},${name},${JSON.stringify(scopes)}::jsonb,${seconds}::integer,${generation??null},${maxActive}::integer,${replaceHash})`;}
+   catch(e){if(e.code==='P0001'&&String(e.message).includes('Credential capacity reached'))fail('BACKPRESSURE','Credential capacity reached.');throw e;}
+   if(!rows.length)fail('BACKPRESSURE','Credential capacity reached.');
    return metadata(rows[0]);
   },
   async diagnosisResolve({hash,kind}){
@@ -32,16 +24,16 @@ export function createDiagnosisStore(sql){
    const rows=await sql`UPDATE cc_diagnosis_credential SET revoked_at=now() WHERE kind=${kind} AND revoked_at IS NULL AND ((${hash}::text IS NOT NULL AND token_hash=${hash}) OR (${owner}::uuid IS NOT NULL AND owner_id=${owner}::uuid AND owner_role=${role} AND (${all}::boolean OR id=${id}::uuid))) RETURNING id`;
    return {revoked:rows.length};
   },
-  async diagnosisAudit({principalId=null,principalType=null,actorType=null,tokenId=null,transport,operation,outcome,traceId}){
-   await sql`INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id,actor_type,token_id,transport,operation) VALUES(${principalId},${principalType},'diagnosis.command',${outcome},${traceId},${actorType},${tokenId},${transport},${operation})`;
+  async diagnosisAudit({principalId=null,principalType=null,actorType=null,tokenId=null,targetId=null,transport,operation,outcome,traceId}){
+   await sql`INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id,actor_type,token_id,target_id,transport,operation) VALUES(${principalId},${principalType},'diagnosis.command',${outcome},${traceId},${actorType},${tokenId},${targetId},${transport},${operation})`;
   },
-  async diagnosisLogs({user=null,actorType=null,tokenId=null,transport=null,event=null,hours=12,limit=20,cursor=null}){
-   const rows=await sql`SELECT seq::text AS seq,ts,principal_id AS "principalId",principal_type AS "principalType",event,outcome,trace_id AS "traceId",actor_type AS "actorType",token_id AS "tokenId",transport,operation FROM cc_iam_audit
-   WHERE ts>=now()-${hours}*interval '1 hour' AND (${user}::uuid IS NULL OR principal_id=${user}::uuid)
-   AND (${actorType}::text IS NULL OR actor_type=${actorType}) AND (${tokenId}::uuid IS NULL OR token_id=${tokenId}::uuid)
-   AND (${transport}::text IS NULL OR transport=${transport}) AND (${event}::text IS NULL OR event=${event})
+  async diagnosisLogs({user=null,actorType=null,tokenId=null,traceId=null,transport=null,event=null,hours=12,limit=20,cursor=null,at=new Date().toISOString()}){
+   const rows=await sql`SELECT seq::text AS seq,ts,principal_id AS "principalId",principal_type AS "principalType",event,outcome,trace_id AS "traceId",actor_type AS "actorType",token_id AS "tokenId",target_id AS "targetId",transport,operation FROM cc_iam_audit
+   WHERE ts>=${at}::timestamptz-${hours}*interval '1 hour' AND ts<=${at}::timestamptz AND (${user}::uuid IS NULL OR principal_id=${user}::uuid)
+   AND (${actorType}::text IS NULL OR actor_type=${actorType}) AND (${tokenId}::uuid IS NULL OR token_id=${tokenId}::uuid OR target_id=${tokenId}::uuid)
+   AND (${traceId}::uuid IS NULL OR trace_id=${traceId}::uuid) AND (${transport}::text IS NULL OR transport=${transport}) AND (${event}::text IS NULL OR event=${event})
    AND (${cursor}::bigint IS NULL OR seq<${cursor}::bigint) ORDER BY seq DESC LIMIT ${limit+1}`;
-   return {items:rows.slice(0,limit),nextCursor:rows.length>limit?rows[limit-1].seq:null};
+   return {asOf:at,items:rows.slice(0,limit),nextCursor:rows.length>limit?rows[limit-1].seq:null};
   }
  };
 }

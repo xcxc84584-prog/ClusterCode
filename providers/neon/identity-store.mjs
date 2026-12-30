@@ -5,14 +5,23 @@ import {cleanupTaskId} from '../../contracts/public/task-apis.mjs';
 import {fail} from '../../contracts/primitives.mjs';
 export function createNeonIdentityStore({url,sql:injectedSql}={}){
   let queryTimeoutMs=defaults.identityQueryTimeoutMs;
-  const sql=injectedSql??(url?((...args)=>neon(url,{fetchOptions:{signal:AbortSignal.timeout(queryTimeoutMs)}})(...args)):null);
-  if(!sql)fail('SERVICE_UNAVAILABLE','DB02 identity store is not configured.');
+  if(!injectedSql&&!url)fail('SERVICE_UNAVAILABLE','DB02 identity store is not configured.');
+  function scopedSql(ctx={}){
+    return async (...args)=>{
+      if(ctx.signal?.aborted)fail('CANCELLED','Identity request cancelled before SQL.');
+      const remaining=ctx.deadlineAt===undefined?queryTimeoutMs:Math.min(queryTimeoutMs,ctx.deadlineAt-Date.now());
+      if(remaining<=0)fail('CANCELLED','Identity request deadline elapsed.');
+      const timeout=AbortSignal.timeout(remaining),signal=ctx.signal?AbortSignal.any([timeout,ctx.signal]):timeout;
+      try{return await (injectedSql??neon(url,{fetchOptions:{signal}}))(...args);}
+      catch(error){if(signal.aborted)fail('OUTCOME_UNKNOWN','SQL outcome is unknown after cancellation; check operation state.');throw error;}
+    };
+  }
+  function implementation(sql){
   const one=rows=>rows[0]??null;
   const taskId=id=>{if(id!==cleanupTaskId)fail('UNKNOWN_TASK','Unknown task.');};
   const taskView=row=>row?{id:row.id,state:row.state,revision:row.revision,checkpoint:row.checkpoint,updatedAt:row.updated_at}:null;
   return {
     ...createDiagnosisStore(sql),
-    setRuntimePolicy(policy){queryTimeoutMs=policy.identityQueryTimeoutMs;},
     async runtimeGet(){const row=one(await sql`SELECT revision,settings AS "values" FROM cc_runtime_policy WHERE singleton`);if(!row)fail('SERVICE_UNAVAILABLE','Runtime policy missing.');return {revision:row.revision,values:{...defaults,...row.values}};},
     async runtimeConfigure({revision,patch}){if(!patch||!Object.keys(patch).length||Object.entries(patch).some(([key,value])=>!runtimePolicyFields.some(f=>f.key===key&&Number.isInteger(value)&&value>=f.min&&value<=f.max)))fail('INVALID_VALUE','Invalid runtime policy patch.');const row=one(await sql`UPDATE cc_runtime_policy SET revision=revision+1,settings=settings||${JSON.stringify(patch)}::jsonb WHERE singleton AND revision=${revision} RETURNING revision,settings AS "values"`);if(!row)fail('REVISION_CONFLICT','Refresh runtime policy.');return {revision:row.revision,values:{...defaults,...row.values}};},
     async policy(){const p=one(await sql`SELECT revision,visitor_days AS "visitorDays",visitor_touch_min AS "visitorTouchMin",session_minutes AS "sessionMinutes",oauth_seconds AS "oauthSeconds",timeout_ms AS "timeoutMs" FROM cc_iam_policy WHERE singleton`);if(!p)fail('SERVICE_UNAVAILABLE','Identity schema is not initialized.');return p;},
@@ -46,4 +55,12 @@ export function createNeonIdentityStore({url,sql:injectedSql}={}){
     async taskStatus({id}){taskId(id);return taskView(one(await sql`SELECT id,state,revision,checkpoint,updated_at FROM cc_runtime_task WHERE id=${id}`));},
     async cleanup({batch=defaults.cleanupBatch}={}){if(!Number.isInteger(batch)||batch<1||batch>10000)fail('INVALID_REQUEST','Invalid cleanup batch.');const oauth=await sql`DELETE FROM cc_iam_oauth WHERE state_hash IN (SELECT state_hash FROM cc_iam_oauth WHERE expires_at<=now() LIMIT ${batch}) RETURNING 1`;const sessions=await sql`DELETE FROM cc_iam_session WHERE token_hash IN (SELECT token_hash FROM cc_iam_session WHERE expires_at<=now() LIMIT ${batch}) RETURNING 1`;const visitors=await sql`DELETE FROM cc_iam_principal WHERE kind='visitor' AND expires_at<=now() AND id IN (SELECT id FROM cc_iam_principal WHERE kind='visitor' AND expires_at<=now() LIMIT ${batch}) RETURNING 1`;const credentials=await sql`DELETE FROM cc_diagnosis_credential WHERE id IN (SELECT id FROM cc_diagnosis_credential WHERE expires_at<=now() ORDER BY expires_at LIMIT ${batch}) AND expires_at<=now() RETURNING 1`;return {oauth:oauth.length,sessions:sessions.length,visitors:visitors.length,credentials:credentials.length,more:[oauth,sessions,visitors,credentials].some(r=>r.length===batch)};}
   };
+  }
+  // Context is per operation (never shared mutable context across requests).
+  // Provider timeouts and the caller deadline are applied to every SQL subrequest.
+  const methods=Object.keys(implementation(scopedSql()));
+  const adapter={setRuntimePolicy(policy){queryTimeoutMs=policy.identityQueryTimeoutMs;}};
+  for(const op of methods)adapter[op]=(args,ctx={})=>implementation(scopedSql(ctx))[op](args,ctx);
+  return adapter;
+
 }

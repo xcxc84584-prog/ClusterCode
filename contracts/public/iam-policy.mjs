@@ -8,7 +8,7 @@ export const iamPolicyFields=Object.freeze([
 ].map(([key,arg,value,min,max,description])=>Object.freeze({key,arg,value,min,max,description})));
 export const runtimePolicyDefaults=Object.freeze({
   iamConcurrency:64,netConcurrency:32,databaseConcurrency:128,networkResponseBytes:262144,
-  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,diagnosisConcurrency:16,diagnosisTimeoutMs:30000
+  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,adminSessionMaxActive:16,mcpConcurrency:32,identityNodeMaxActive:128,identityReplicaHealthMs:60000,identityReplicaMaxLagMs:2000,auditCompletionTimeoutMs:2000,diagnosisConcurrency:16,diagnosisTimeoutMs:30000
 });
 export const runtimePolicyFields=Object.freeze([
   ['iamConcurrency',1,8192,'IAM admission per edge instance'],
@@ -23,6 +23,12 @@ export const runtimePolicyFields=Object.freeze([
   ['agentTokenMaxSeconds',60,86400,'Delegation maximum lifetime'],
   ['agentTokenMaxActive',1,128,'Maximum active delegations per owner'],
   ['adminSessionSeconds',60,86400,'Administrator session lifetime'],
+  ['adminSessionMaxActive',1,128,'Maximum live sessions per password generation'],
+  ['mcpConcurrency',1,8192,'MCP protocol admission independent of NET calls'],
+  ['identityNodeMaxActive',1,8192,'Identity operations admitted per database node and runtime'],
+  ['identityReplicaHealthMs',1000,3600000,'Maximum identity replica observation age'],
+  ['identityReplicaMaxLagMs',0,60000,'Maximum lag for explicitly eventual identity log queries'],
+  ['auditCompletionTimeoutMs',1000,15000,'Bounded audit completion grace after a command'],
   ['diagnosisConcurrency',1,256,'Diagnosis per-instance command admission'],
   ['diagnosisTimeoutMs',1000,60000,'Diagnosis request deadline']
 ].map(([key,min,max,description])=>Object.freeze({key,value:runtimePolicyDefaults[key],min,max,description})));
