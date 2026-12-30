@@ -1,5 +1,5 @@
 import {fail} from '../../contracts/primitives.mjs';
-const columns=(r)=>r?{id:r.id,name:r.name,scopes:r.scopes,owner:r.owner_id,role:r.owner_role,kind:r.kind,createdAt:r.created_at,expiresAt:r.expires_at,revokedAt:r.revoked_at,generation:r.generation}:null;
+const columns=(r)=>r?{id:r.id,name:r.name,scopes:r.scopes,owner:r.owner_id,role:r.member_level!=null?'member':r.owner_role,...(r.member_level!=null?{memberLevel:r.member_level,memberName:r.level_name}:{}),kind:r.kind,createdAt:r.created_at,expiresAt:r.expires_at,revokedAt:r.revoked_at,generation:r.generation}:null;
 const metadata=r=>{const v=columns(r);if(!v)return null;delete v.generation;delete v.owner;delete v.role;delete v.kind;return v;};
 const one=rows=>rows[0]??null;
 export function createDiagnosisStore(sql){
@@ -11,9 +11,9 @@ export function createDiagnosisStore(sql){
    return metadata(rows[0]);
   },
   async diagnosisResolve({hash,kind}){
-   return columns(one(await sql`SELECT c.* FROM cc_diagnosis_credential c LEFT JOIN cc_iam_principal p ON p.id=c.owner_id
+   return columns(one(await sql`SELECT c.*,p.member_level,(SELECT level_name FROM cc_iam_member_level WHERE level_id=p.member_level) AS level_name FROM cc_diagnosis_credential c LEFT JOIN cc_iam_principal p ON p.id=c.owner_id
    WHERE c.token_hash=${hash} AND c.kind=${kind} AND c.revoked_at IS NULL AND c.expires_at>now()
-   AND (c.owner_role='admin' OR (p.kind=c.owner_role AND (p.kind='user' OR p.expires_at>now())))`));
+   AND (c.owner_role='admin' OR (p.kind=c.owner_role AND NOT p.blocked AND (p.kind='user' OR p.expires_at>now())))`));
   },
   async diagnosisList({owner,role,limit,cursor=null}){
    const rows=await sql`SELECT * FROM cc_diagnosis_credential WHERE owner_id=${owner}::uuid AND owner_role=${role} AND kind='agent' AND (${cursor}::uuid IS NULL OR id>${cursor}::uuid) ORDER BY id LIMIT ${limit+1}`;

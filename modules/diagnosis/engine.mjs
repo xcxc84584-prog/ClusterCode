@@ -28,6 +28,7 @@ const examples={
  'diagnosis.task.cleanup':{request:{confirm:true},response:{status:'paused',checkpoint:{batches:1}}}
 };
 const deps={
+ 'diagnosis.iam.level.list':['database.control.memberlevels'],'diagnosis.iam.level.register':['database.control.memberregister'],'diagnosis.iam.identity.get':['database.control.principal'],'diagnosis.iam.identity.set':['database.control.principalset'],
  'diagnosis.log.query':['database.diagnosis.logs'],
  'diagnosis.health':['database.iam.policy','database.runtime.get'],
  'diagnosis.parameter.list':['database.iam.policy','database.runtime.get'],

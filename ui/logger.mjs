@@ -23,6 +23,8 @@ const specs = {
   'binding.removed': ['binding', 'info', {bindingType:oneOf('API Key','MCP','CLI')}],
   'attachment.added': ['attachments', 'info', {count, bytes:count}],
   'attachment.removed': ['attachments', 'info', {count}],
+  'markdown.document.opened':['markdown','info',{}],
+  'markdown.render.failed':['markdown','error',{}],
   'ui.runtime.error': ['runtime', 'error', {source:oneOf('error','unhandledrejection')}]
 };
 export const logEvents = Object.freeze(Object.keys(specs));

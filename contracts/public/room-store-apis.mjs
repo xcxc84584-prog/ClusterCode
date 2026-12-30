@@ -1,6 +1,6 @@
 import {localApi} from './api-contract.mjs';
 const demoMessage={id:'example-id',role:'user',text:'Example',favorite:false};
-const messageShape={id:'string',role:'user|assistant',text:'string?',favorite:'boolean?',files:'readonly attachment records[]?'};
+const messageShape={id:'string',role:'user|assistant',format:'markdown',text:'string?',favorite:'boolean?',files:'readonly attachment records[]?'};
 export const apiContracts=[
   localApi('chat.room.get','read','Read local draft, view and attachment metadata.',{id:'string|null'},{draft:'string',view:'string',attachments:'readonly attachment records[]',scrollTop:'number?'},{id:'room-example'},{draft:'',view:'chat',attachments:[]}),
   localApi('chat.room.remove','delete','Remove one local room from memory.',{id:'string'},'boolean',{id:'room-example'},true),

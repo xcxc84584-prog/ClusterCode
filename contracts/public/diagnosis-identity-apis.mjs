@@ -22,7 +22,7 @@ export const diagnosisCommands=[
  cmd('parameter set','Compare-and-swap an edge parameter.',[str('Id',true),str('Value',true),num('Revision',true),sw('Confirm')],'parameter.write','diagnosis.parameter.set',true),
 ];
 export const diagnosisContract=(id,description,request,response,example,reply,dependencies=[])=>apiContract(id,description,request,response,{request:example,response:reply},{dependencies,errors:['INVALID_REQUEST','INVALID_IDENTITY','PERMISSION_DENIED','INVALID_CREDENTIALS','SERVICE_UNAVAILABLE','BACKPRESSURE','REVISION_CONFLICT','CANCELLED','UNKNOWN_COMMAND','CONFIRM_REQUIRED']});
-const c=diagnosisContract,owner={id:'UUID',role:'user|visitor|admin',actorType:'user|admin|agent',scopes:'string[]',tokenId:'UUID?'};
+const c=diagnosisContract,owner={id:'UUID',role:'member|user|visitor|admin',memberLevel:'integer?',memberName:'string?',actorType:'user|admin|agent',scopes:'string[]',tokenId:'UUID?'};
 const opaque='high entropy opaque credential, never logged';
 const meta={id:'UUID',name:'string',scopes:'string[]',expiresAt:'ISO timestamp',createdAt:'ISO timestamp',revokedAt:'ISO timestamp|null'};
 const tokenRequest={name:'string?',ttl:'duration?',scope:'string[]?'};

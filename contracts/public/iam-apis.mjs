@@ -1,6 +1,6 @@
 import {apiContract} from './api-contract.mjs';
 const contract=(id,description,request,response,example,reply,dependencies=[])=>apiContract(id,description,request,response,{request:example,response:reply},{dependencies,errors:['INVALID_REQUEST','PERMISSION_DENIED','SERVICE_UNAVAILABLE','BACKPRESSURE','INVALID_IDENTITY','UNKNOWN_PROVIDER','PROVIDER_FAILED','CANCELLED']});
-const identity={id:'UUID',type:'visitor|user',name:'string',expiresAt:'ISO datetime'};
+const identity={id:'UUID',type:'blacklist|member|user|visitor',memberLevel:'integer?',memberName:'string?',name:'string',expiresAt:'ISO datetime'};
 const policy={revision:'integer',visitorDays:'integer',visitorTouchMin:'integer',sessionMinutes:'integer',oauthSeconds:'integer',timeoutMs:'integer'};
 const archive={source:'db02-iam',items:'audit records[]',nextCursor:'string|null'};
 const db=(op,description,request,response,example,reply)=>contract('database.iam.'+op,description,request,response,example,reply);

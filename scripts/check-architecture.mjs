@@ -26,6 +26,7 @@ const composition={
 };
 export function allowed(from,to){
   const a=owner(from),b=owner(to);
+  if(from==='ui/markdown.mjs'&&['vendor/marked.mjs','vendor/purify.mjs','vendor/katex.mjs'].includes(to))return true;
   if(!a||!b)return false;
   if(a==='public-contract')return b==='public-contract';
   if(a==='contract')return b==='contract'||b==='public-contract';
@@ -38,20 +39,23 @@ export function allowed(from,to){
 }
 function files(dir){return readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?files(resolve(dir,entry.name)):entry.isFile()&&entry.name.endsWith('.mjs')?[resolve(dir,entry.name)]:[]);}
 export function inspect(){
-  const errors=[];let count=0,edges=0;
+  const errors=[],graph=new Map();let count=0,edges=0;
   for(const dir of ['backend','runtime','fabric','dcam','modules','providers','contracts','infrastructure','ui']){
     for(const path of files(resolve(root,dir))){
-      count++;const from=relative(root,path).split(sep).join('/'),source=readFileSync(path,'utf8');
+      count++;const from=relative(root,path).split(sep).join('/'),source=readFileSync(path,'utf8');graph.set(from,[]);
       // Static import, export-from and literal import(). Dynamic imports in the
       // existing Neon driver are external packages, not path-based locators.
       for(const m of source.matchAll(/(?:\bfrom\s+|\bimport\s+(?=['\"])|\bimport\s*\(\s*)['"]([^'"]+)['"]/g)){
         const spec=m[1];if(!spec.startsWith('.')){if(owner(from)==='public-contract'||owner(from)==='ui')errors.push(from+' imports non-browser dependency '+spec);continue;}
         edges++;const to=relative(root,resolve(dirname(path),spec)).split(sep).join('/');
-        if(!allowed(from,to))errors.push(from+' -> '+to);
+        if(!allowed(from,to))errors.push(from+' -> '+to);else if(owner(to))graph.get(from).push(to);
       }
       if(!owner(from))errors.push('Unowned source '+from);
     }
   }
+  const visited=new Set(),active=new Set();
+  function visit(id){if(active.has(id)){errors.push('Static dependency cycle: '+id);return;}if(visited.has(id))return;visited.add(id);active.add(id);for(const dep of graph.get(id)??[])visit(dep);active.delete(id);}
+  for(const id of graph.keys())visit(id);
   return {count,edges,errors};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

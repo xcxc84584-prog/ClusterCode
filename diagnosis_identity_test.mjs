@@ -129,7 +129,7 @@ const sql=async(strings,...args)=>{
  if(!returns||!r.stdout.trim())return [];
  const rows=[];let row=[],val='',quote=false;
  for(let i=0;i<r.stdout.length;i++){const ch=r.stdout[i];if(ch==='"'){if(quote&&r.stdout[i+1]==='"'){val+='"';i++;}else quote=!quote;}else if(!quote&&(ch===','||ch==='\n')){row.push(val);val='';if(ch==='\n'){rows.push(row);row=[];}}else val+=ch;}
- const keys=rows.shift()??[];return rows.map(r=>Object.fromEntries(keys.map((k,i)=>[k,r[i]==='__NULL__'?null:['scopes','snapshot','result','plan','values'].includes(k)?JSON.parse(r[i]):k==='revision'?Number(r[i]):r[i]])));
+ const keys=rows.shift()??[];return rows.map(r=>Object.fromEntries(keys.map((k,i)=>[k,r[i]==='__NULL__'?null:['scopes','snapshot','result','plan','values'].includes(k)?JSON.parse(r[i]):['revision','member_level'].includes(k)?Number(r[i]):k==='blocked'?r[i]==='t':r[i]])));
 };
 test('actual PostgreSQL token SQL, owner isolation, slot cap, revocation and audit', {skip:!container},async()=>{
  const store=createNeonIdentityStore({sql}),owner=crypto.randomUUID(),id=crypto.randomUUID();
@@ -305,4 +305,22 @@ test('opt-in production identity bootstrap smoke checks guest cookie continuity 
  assert.equal(creates,1);assert.equal(oauth,1);
  const captured=logs.join(' ');assert.ok(!captured.includes(token)&&!captured.includes(id)&&!captured.includes('private-state'));
  assert.ok(captured.includes('Live visitor creation'));
+});
+
+test('actual PostgreSQL: extensible member levels, blacklist CAS and delegation revocation', {skip:!container},async()=>{
+ const store=createNeonIdentityStore({sql}),id=crypto.randomUUID(),hash='membership-'+id,traceId=crypto.randomUUID();
+ const login={id,issuer:'membership-test',subject:id,name:'Test',email:null,hash,minutes:60,provider:'google',traceId};
+ await store.login(login);
+ const levels=await store.controlMemberlevels({});assert.ok(levels.items.some(r=>Number(r.id)===1&&r.name==='plus'));
+ const level=12345;await store.controlMemberregister({id:level,name:'enterprise-test'});
+ const before=await store.controlPrincipal({id});assert.equal(before.type,'user');
+ const member=await store.controlPrincipalset({id,type:'member',level,revision:before.revision});assert.equal(member.type,'member');assert.equal(member.memberLevel,level);
+ assert.equal((await store.session({hash})).level_name,'enterprise-test');
+ const token=crypto.randomUUID();await store.diagnosisIssue({id:token,hash:token,owner:id,role:'user',kind:'agent',name:'test',scopes:['identity.read'],seconds:600,maxActive:2,generation:null});
+ assert.equal((await store.diagnosisResolve({hash:token,kind:'agent'})).role,'member');
+ await assert.rejects(store.controlPrincipalset({id,type:'user',revision:before.revision}),{code:'REVISION_CONFLICT'});
+ const blocked=await store.controlPrincipalset({id,type:'blacklist',revision:member.revision});assert.equal(blocked.type,'blacklist');
+ assert.equal((await store.session({hash})).blocked,true);assert.equal(await store.diagnosisResolve({hash:token,kind:'agent'}),null);
+ const normal=await store.controlPrincipalset({id,type:'user',revision:blocked.revision});assert.equal(normal.type,'user');
+ assert.equal(await store.diagnosisResolve({hash:token,kind:'agent'}),null);
 });

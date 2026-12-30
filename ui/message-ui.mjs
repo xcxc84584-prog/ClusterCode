@@ -24,7 +24,7 @@ export function messageMarkup(m,agent,t,L,selection) {
   const checked=selection?.has(m.id);
   const select=selection?'<button type="button" class="message-select" data-act="pickMessage:'+esc(m.id)+'" aria-pressed="'+checked+'" aria-label="'+esc(t('historyCount').replace('{n}',checked?'1':'0'))+'">'+(checked?'✓':'')+'</button>':'';
   return '<div class="message-entry '+m.role+(selection?' selecting':'')+'">'+select+'<div class="message-content">'+head+'<div role="button" tabindex="0" aria-haspopup="dialog" aria-label="'+esc(t('messageActions'))+
-    '" class="msg '+m.role+'" data-message-id="'+esc(m.id)+'">'+esc(text)+files.map(name=>'<div class="message-file">'+icon('clip')+'<span>'+esc(name)+'</span></div>').join('')+
+    '" class="msg '+m.role+'" data-message-id="'+esc(m.id)+'">'+'<div class="markdown-body markdown-source">'+esc(text)+'</div>'+files.map(name=>'<div class="message-file">'+icon('clip')+'<span>'+esc(name)+'</span></div>').join('')+
     (m.favorite?'<span class="message-favorite" title="'+esc(t('favorite'))+'">'+icon('bookmark')+'</span>':'')+'</div></div></div>';
 }
 // Downloads use only browser-owned data and never upload. Object URLs are
@@ -54,7 +54,7 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
   }
   const press = interactions.trackPress('[data-message-id]', {
     onDown() { releaseUntil = 0; },
-    start: () => !isSelecting(),
+    start: (_node,event) => !isSelecting()&&!event.target.closest('a,button,summary,input'),
     release(state,e) {
       if (state.type !== 'mouse' && performance.now() - state.at < interactions.holdMs) return;
       e.preventDefault();
@@ -71,7 +71,7 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
     if(e.button===2||e.pointerType==='mouse'){press.cancel();open(node.dataset.messageId)}
   });
   document.addEventListener('keydown',e=>{
-    const node=e.target.closest('[data-message-id]');if(!node?.dataset.messageId)return;
+    const node=e.target.closest('[data-message-id]');if(!node?.dataset.messageId||e.target.closest('a,button,summary,input'))return;
     if(['Enter',' ','ContextMenu'].includes(e.key)||(e.shiftKey&&e.key==='F10')){e.preventDefault();if(isSelecting())pick(node.dataset.messageId);else open(node.dataset.messageId)}
   });
   document.addEventListener('click',async e=>{

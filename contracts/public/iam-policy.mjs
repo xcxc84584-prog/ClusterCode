@@ -8,7 +8,7 @@ export const iamPolicyFields=Object.freeze([
 ].map(([key,arg,value,min,max,description])=>Object.freeze({key,arg,value,min,max,description})));
 export const runtimePolicyDefaults=Object.freeze({
   iamConcurrency:64,netConcurrency:32,databaseConcurrency:128,networkResponseBytes:262144,
-  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,adminSessionMaxActive:16,mcpConcurrency:32,identityNodeMaxActive:128,identityReplicaHealthMs:60000,identityReplicaMaxLagMs:2000,auditCompletionTimeoutMs:2000,diagnosisConcurrency:16,diagnosisTimeoutMs:30000,diagnosisAdminConcurrency:4,controlPlanSeconds:300
+  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,adminSessionMaxActive:16,mcpConcurrency:32,identityNodeMaxActive:128,identityReplicaHealthMs:60000,identityReplicaMaxLagMs:2000,auditCompletionTimeoutMs:2000,diagnosisConcurrency:16,diagnosisTimeoutMs:30000,diagnosisAdminConcurrency:4,controlPlanSeconds:300,providerHealthMaxAgeMs:60000,providerProbeTimeoutMs:5000
 });
 export const runtimePolicyFields=Object.freeze([
   ['iamConcurrency',1,8192,'IAM admission per edge instance'],
@@ -33,5 +33,7 @@ export const runtimePolicyFields=Object.freeze([
   ['diagnosisTimeoutMs',1000,60000,'Diagnosis request deadline'],
   ['diagnosisAdminConcurrency',1,64,'Reserved administrator recovery admission'],
   ['controlPlanSeconds',60,1800,'Reset preview validity'],
+  ['providerHealthMaxAgeMs',1000,3600000,'Maximum age of observed provider health'],
+  ['providerProbeTimeoutMs',1000,60000,'Read-only provider probe deadline'],
   ['uiProgressDelayMs',100,750,'UI progress display threshold']
 ].map(([key,min,max,description])=>Object.freeze({key,value:runtimePolicyDefaults[key],min,max,description})));

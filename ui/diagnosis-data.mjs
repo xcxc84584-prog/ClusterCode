@@ -5,6 +5,8 @@ const DEFAULTS=[
   {id:'provider.audit.id',label:'Provider',kind:'category',dataset:'provider-audit',grain:['provider']},
   {id:'provider.audit.count',label:'Observed audit events',kind:'number',dataset:'provider-audit',unit:'events',grain:['provider']},
   {id:'provider.audit.failed',label:'Failed audit events',kind:'number',dataset:'provider-audit',unit:'events',grain:['provider']},
+  {id:'provider.observation.capability',label:'Observed capability (current runtime)',kind:'category',dataset:'provider-observation',grain:['capability']},
+  ...[['count','Operations','operations'],['failed','Failures','operations'],['meanlatencyms','Mean latency','ms'],['p95ms','P95 latency','ms'],['errorrate','Failure rate','%']].map(([key,label,unit])=>({id:'provider.observation.'+key,label,kind:'number',dataset:'provider-observation',unit,grain:['capability']})),
   {id:'time',label:'Time',kind:'time',dataset:'*',grain:['time']},
   {id:'supplier',label:'Supplier',kind:'category',dataset:'request',grain:['supplier']},
   {id:'database.node',label:'Database node',kind:'category',dataset:'database',grain:['node']},

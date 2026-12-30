@@ -44,3 +44,30 @@
 
 .message-selection-bar .history-danger { background:var(--red); border-color:var(--red); color:white; }
 .selection-summary { overflow-wrap:anywhere; }
+
+/* One renderer and theme for documents, user messages and assistant messages. */
+.markdown-body {white-space:normal;overflow-wrap:anywhere;min-width:0;max-width:100%;line-height:1.6}
+.markdown-source:not([data-md-state=ready]) {white-space:pre-wrap}
+.markdown-body :is(h1,h2,h3,h4,h5,h6,p,ul,ol,blockquote,pre,.mdTable) {margin:.45em 0}
+.markdown-body > :first-child {margin-top:0}
+.markdown-body > :last-child {margin-bottom:0}
+.markdown-body h1 {font-size:1.5em}.markdown-body h2 {font-size:1.3em}.markdown-body h3 {font-size:1.15em}
+.markdown-body ul,.markdown-body ol {padding-inline-start:1.6em}
+.markdown-body blockquote {border-inline-start:3px solid var(--line);padding-inline-start:.7em;color:var(--muted)}
+.markdown-body a {color:var(--accent);text-decoration:underline}
+.markdown-body pre,.markdown-body .mdTable,.mdMathDisplay {max-width:100%;overflow:auto;touch-action:pan-x pan-y}
+.markdown-body pre {white-space:pre;overflow-wrap:normal;background:var(--bg);padding:10px;border:1px solid var(--line);border-radius:6px}
+.markdown-body code {font-family:monospace;background:var(--bg);border-radius:3px}
+.markdown-body table {border-collapse:collapse;width:max-content;min-width:100%;font-size:.9em}
+.markdown-body :is(th,td) {border:1px solid var(--line);padding:5px 8px;text-align:start}
+.markdown-body :is(img,svg) {max-width:100%;height:auto}
+.markdown-body .mdMathDisplay {display:block}
+.markdown-body .mdMathFallback {font-family:monospace;white-space:pre-wrap}
+.markdown-dialog {width:min(880px,calc(100% - 24px));max-height:85dvh;display:flex;flex-direction:column;gap:8px}
+#mdDocumentControls:not([hidden]) {display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#mdOutline {min-width:0;max-width:100%;flex:1}
+#mdDocumentBody {overflow:auto;min-height:0;border-top:1px solid var(--line);padding:8px}
+
+.mdToken[data-token=keyword],.mdToken[data-token=type],.mdToken[data-token=meta] {color:var(--accent)}
+.mdToken[data-token=comment] {color:var(--muted);font-style:italic}
+.mdToken[data-token=string],.mdToken[data-token=number] {color:var(--text);font-weight:600}

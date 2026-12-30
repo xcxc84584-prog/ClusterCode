@@ -3,6 +3,7 @@ export function createVirtualList(host, viewport, rowHeight, {measure = false, t
   let rows = [], indices = new Map(), mounted = new Map(), frame = 0;
   let markup, idOf, lastHtml;
   const overscan = 8;
+  const rowObserver=measure&&typeof ResizeObserver!=='undefined'?new ResizeObserver(schedule):null;
   let heights = new Map(), changes = new Float64Array(1), indexedLength = 0, layoutWidth = 0;
   function adjust(index, delta) {
     for (let i = index + 1; i < changes.length; i += i & -i) changes[i] += delta;
@@ -42,7 +43,7 @@ export function createVirtualList(host, viewport, rowHeight, {measure = false, t
       lastHtml = html;
       if (mounted.size) {
         host.style.height = '';
-        mounted.clear();
+        rowObserver?.disconnect();mounted.clear();
       }
       return;
     }
@@ -82,7 +83,7 @@ export function createVirtualList(host, viewport, rowHeight, {measure = false, t
     for (const [id, node] of mounted) {
       if (!needed.has(id)) {
         onUnmount(node);
-        node.remove();
+        rowObserver?.unobserve(node);node.remove();
         mounted.delete(id);
       }
     }
@@ -95,7 +96,7 @@ export function createVirtualList(host, viewport, rowHeight, {measure = false, t
         node.dataset.virtualRow = id;
         const next = [...host.children].find(el => indices.get(el.dataset.virtualRow) > index);
         host.insertBefore(node, next ?? null);
-        mounted.set(id, node);
+        mounted.set(id, node);rowObserver?.observe(node);
       }
       node.style.top = topOf(index) + 'px';
       if (!measure) node.style.height = rowHeight + 'px';
@@ -175,7 +176,7 @@ export function createVirtualList(host, viewport, rowHeight, {measure = false, t
     },
     dispose() {
       if (frame) cancelAnimationFrame(frame);
-      observer?.disconnect();
+      observer?.disconnect();rowObserver?.disconnect();
       viewport.removeEventListener?.('scroll', schedule);
     }
   };

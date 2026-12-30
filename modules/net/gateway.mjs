@@ -11,8 +11,8 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
     if(result.visitorToken)res.headers.append('Set-Cookie',set(names.visitor,result.visitorToken,result.visitorMaxAge));
     if(result.clearUser)res.headers.append('Set-Cookie',set(names.user,'',0));return res;}
   async function redirect(location,cookie){const res=new Response(null,{status:303,headers:{Location:location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});for(const c of cookie)res.headers.append('Set-Cookie',c);return res;}
-  return async req=>{
-    const url=new URL(req.url),ctx={traceId:crypto.randomUUID(),signal:req.signal},jar=cookies(req);
+  return async (req,{traceId=crypto.randomUUID()}={})=>{
+    const url=new URL(req.url),ctx={traceId,signal:req.signal},jar=cookies(req);
     if(url.origin!==base.origin)return response(403,{code:'INVALID_ORIGIN'});
     if(req.method==='POST'&&(req.headers.get('origin')!==origin||req.headers.get('sec-fetch-site')==='cross-site'))return response(403,{code:'INVALID_ORIGIN'});
     try{

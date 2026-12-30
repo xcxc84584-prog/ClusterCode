@@ -4,7 +4,7 @@ export const uiTelemetryEvents=Object.freeze([
   'ui.init','ui.view.changed','ui.sidebar.toggled','ui.sheet.resized','ui.theme.changed','ui.language.changed',
   'agent.removed','agent.renamed','agent.mode.changed','agent.status.changed',
   'chat.download.started','chat.download.finished','chat.created','chat.local_message.added','chat.history.deleted',
-  'binding.created','binding.removed','attachment.added','attachment.removed','ui.runtime.error'
+  'binding.created','binding.removed','attachment.added','attachment.removed','ui.runtime.error','markdown.document.opened','markdown.render.failed'
 ]);
 
 const allowed=new Set(uiTelemetryEvents);

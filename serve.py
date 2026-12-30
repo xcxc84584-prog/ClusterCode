@@ -3,16 +3,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 import argparse
+from vendor_assets import ASSETS as VENDOR
 
 ROOT = Path(__file__).resolve().parent
 ROUTE = "/ClusterCode/"
-TYPES = {".html": "text/html", ".css": "text/css", ".mjs": "text/javascript", ".svg": "image/svg+xml"}
+TYPES = {".html": "text/html", ".css": "text/css", ".mjs": "text/javascript", ".svg": "image/svg+xml", ".js": "text/javascript", ".woff2": "font/woff2", ".txt": "text/plain"}
 ASSETS = {"": ROOT / "index.html", "index.html": ROOT / "index.html"}
 ASSETS.update({"diagnosis/": ROOT / "diagnosis" / "index.html", "diagnosis/index.html": ROOT / "diagnosis" / "index.html"})
 ASSETS.update({"ui/" + p.name: p for p in (ROOT / "ui").iterdir()
                if (p.suffix in (".css", ".mjs") or p.name == "favicon.svg") and not p.is_symlink()})
 
 ASSETS.update({"contracts/public/" + p.name: p for p in (ROOT / "contracts/public").glob("*.mjs") if p.is_file() and not p.is_symlink()})
+
+ASSETS.update(VENDOR)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -33,7 +36,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         data = asset.read_bytes()
         self.send_response(200)
-        self.send_header("Content-Type", TYPES[asset.suffix] + "; charset=utf-8")
+        self.send_header("Content-Type", TYPES.get(asset.suffix, "text/plain") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()

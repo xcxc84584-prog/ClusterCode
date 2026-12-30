@@ -27,6 +27,13 @@ export function createDiagnosisClient({fetcher=globalThis.fetch}={}){
   agent:async(value,{signal}={})=>switchMode('agent',value,signal),
   logout:async({signal}={})=>{const version=++generation;await request('logout',{},signal,{mode:'user'});if(version!==generation)throw Object.assign(Error('Identity changed'),{code:'CANCELLED'});token=null;mode='user';catalog=createCommandRegistry();await browser.ensure();if(version!==generation)throw Object.assign(Error('Identity changed'),{code:'CANCELLED'});return switchMode('user',null,signal);},
   async query({dataset,x,y,range},{signal}={}){
+   if(dataset==='provider-observation'&&x==='provider.observation.capability'){
+    const metric={count:'count',failed:'failed',meanlatencyms:'meanLatencyMs',p95ms:'p95Ms',errorrate:'errorRate'}[y.split('.').at(-1)];
+    const minutes={'5m':5,'15m':15,'1h':60,'24h':1440,'7d':10080,'30d':43200}[range];
+    if(!metric||!minutes)throw Error('Invalid observation metric');
+    const result=await this.executeLine('supplier observations query -Minutes '+minutes,{signal});
+    return {points:result.items.map(r=>({x:r.capability,y:r[metric]}))};
+   }
    if(dataset!=='provider-audit'||x!=='provider.audit.id'||!['provider.audit.count','provider.audit.failed'].includes(y))throw Object.assign(Error('Data capability unavailable'),{code:'CAPABILITY_UNAVAILABLE'});
    const minutes={'5m':5,'15m':15,'1h':60,'24h':1440,'7d':10080,'30d':43200}[range];if(!minutes)throw Error('Invalid range');
    const result=await this.executeLine('supplier metrics query -Minutes '+minutes,{signal});

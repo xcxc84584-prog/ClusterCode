@@ -1,7 +1,32 @@
+import {validLevelId,validLevelName,identityType} from '../../contracts/public/identity-types.mjs';
+import {uuid} from '../../contracts/public/diagnosis-policy.mjs';
 import {fail} from '../../contracts/primitives.mjs';
 const one=rows=>rows[0]??null;
 export function createControlStore(sql){
  return {
+  async controlMemberlevels({after=0,limit=100}={}){
+   if(!Number.isInteger(after)||after<0||after>2147483647||!Number.isInteger(limit)||limit<1||limit>100)fail('INVALID_REQUEST','Invalid level page.');
+   const rows=await sql`SELECT level_id AS id,level_name AS name FROM cc_iam_member_level WHERE level_id>${after} ORDER BY level_id LIMIT ${limit+1}`;
+   return {items:rows.slice(0,limit),nextCursor:rows.length>limit?rows[limit-1].id:null};
+  },
+  async controlMemberregister({id,name},ctx={}){
+   if(!validLevelId(id)||!validLevelName(name))fail('INVALID_VALUE','Invalid member level.');
+   const row=one(await sql`WITH added AS (INSERT INTO cc_iam_member_level(level_id,level_name) VALUES(${id},${name}) ON CONFLICT DO NOTHING RETURNING level_id AS id,level_name AS name),
+    logged AS (INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id,operation) SELECT ${ctx.actor?.id??null}::uuid,'admin','iam.level.register','ok',${ctx.traceId??crypto.randomUUID()}::uuid,'database.control.memberregister' FROM added) SELECT * FROM added`);
+   if(!row)fail('REVISION_CONFLICT','Level ID or name already registered.');return row;
+  },
+  async controlPrincipal({id}){
+   if(!uuid(id))fail('INVALID_REQUEST','Invalid principal.');
+   const r=one(await sql`SELECT id,kind,blocked,member_level,identity_revision AS revision,(SELECT level_name FROM cc_iam_member_level WHERE level_id=member_level) AS level_name FROM cc_iam_principal WHERE id=${id}::uuid`);
+   if(!r)fail('INVALID_IDENTITY','Principal not found.');return {id:r.id,kind:r.kind,type:identityType(r),revision:r.revision,memberLevel:r.member_level,memberName:r.level_name};
+  },
+  async controlPrincipalset({id,type,level,revision},ctx={}){
+   if(!uuid(id)||!['blacklist','member','user','visitor'].includes(type)||!Number.isInteger(revision)||revision<0||(type==='member'?!validLevelId(level):level!==undefined))fail('INVALID_REQUEST','Invalid identity update.');
+   const r=one(await sql`WITH changed AS (UPDATE cc_iam_principal SET blocked=${type==='blacklist'},member_level=CASE WHEN ${type}='blacklist' THEN member_level ELSE ${level??null}::integer END,identity_revision=identity_revision+1 WHERE id=${id}::uuid AND identity_revision=${revision} AND (${type}='blacklist' OR (${type} IN ('user','member') AND kind='user') OR (${type}='visitor' AND kind='visitor')) AND (${level??null}::integer IS NULL OR EXISTS(SELECT 1 FROM cc_iam_member_level WHERE level_id=${level??null}::integer)) RETURNING id,kind,blocked,member_level,identity_revision AS revision),
+    revoked AS (UPDATE cc_diagnosis_credential SET revoked_at=now() WHERE kind='agent' AND revoked_at IS NULL AND owner_id IN (SELECT id FROM changed WHERE blocked)),
+    logged AS (INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id,actor_type,target_id,operation) SELECT ${ctx.actor?.id??null}::uuid,'admin','iam.identity.changed','ok',${ctx.traceId??crypto.randomUUID()}::uuid,'admin',id,'database.control.principalset' FROM changed) SELECT *, (SELECT level_name FROM cc_iam_member_level WHERE level_id=member_level) AS level_name FROM changed`);
+   if(!r)fail('REVISION_CONFLICT','Refresh principal revision, level and login kind.');return {id:r.id,kind:r.kind,type:identityType(r),revision:r.revision,memberLevel:r.member_level,memberName:r.level_name};
+  },
   async controlGet(){const r=one(await sql`SELECT cc_control_snapshot() AS snapshot`);if(!r?.snapshot)fail('SERVICE_UNAVAILABLE','Control authority unavailable.');return r.snapshot;},
   async controlConfigure({revision,identities,disabled},ctx={}){
    const row=one(await sql`WITH changed AS (UPDATE cc_control_state SET revision=revision+1,identities=COALESCE(${identities===undefined?null:JSON.stringify(identities)}::jsonb,identities),disabled=COALESCE(${disabled===undefined?null:JSON.stringify(disabled)}::jsonb,disabled) WHERE singleton AND revision=${revision} RETURNING revision),

@@ -4,7 +4,7 @@ const protect = array => new Proxy(array,{
   setPrototypeOf(){return false;},preventExtensions(){return false;}
 });
 const fileRecord=file=>Object.freeze({...file});
-const messageRecord=message=>Object.freeze({...message,files:message.files?Object.freeze(message.files.map(fileRecord)):undefined});
+const messageRecord=message=>Object.freeze({...message,format:'markdown',files:message.files?Object.freeze(message.files.map(fileRecord)):undefined});
 
 export function createRoomStore() {
   const rooms = new Map();
