@@ -384,6 +384,8 @@ def verify(browser, width, height, dpr):
     assert chip.is_visible() and not send.is_disabled()
     assert chip.locator('svg').is_visible()
     assert chip.get_attribute('aria-label').startswith('移除附件: ')
+    assert chip.get_attribute('class').endswith('draft-remove')
+    assert chip.evaluate("e=>{const card=e.closest('.attachment-row'),f=card.querySelector('.attachment-hit');return e.getBoundingClientRect().width>=44&&e.getBoundingClientRect().height>=44&&parseFloat(getComputedStyle(card).borderTopWidth)>=1&&parseFloat(getComputedStyle(e).borderTopWidth)>=1&&parseFloat(getComputedStyle(f).borderTopWidth)===0&&f.getBoundingClientRect().right<=e.getBoundingClientRect().left}")
     chip_box = chip.bounding_box()
     card_box = page.locator('.composer').bounding_box()
     assert chip_box['x'] >= card_box['x'] and chip_box['x'] + chip_box['width'] <= card_box['x'] + card_box['width']

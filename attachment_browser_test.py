@@ -24,7 +24,7 @@ try:
                 {"name":"report.pdf","mimeType":"application/pdf","buffer":b"pdf fixture"}])
             page.locator("#chips .attachment-group").click()
             expect(page.locator(".attachment-list .attachment-row")).to_have_count(3)
-            assert page.locator(".attachment-footer button").evaluate_all("els=>els.every(e=>e.offsetWidth===44&&e.offsetHeight===44)")
+            assert page.locator(".attachment-footer button").evaluate_all("els=>els.length===4&&els.every(e=>e.offsetHeight>=44&&Math.abs(e.offsetWidth-els[0].offsetWidth)<=1&&e.offsetTop===els[0].offsetTop&&e.querySelector('.attachment-action-label')?.textContent.trim())")
             assert page.locator('.attachment-footer [data-act="close"] svg path').get_attribute("d")!=page.locator('.attachment-footer [data-act="collectionMode:remove"] svg path').get_attribute("d")
             page.locator('[data-act="collectionMode:remove"]').click()
             page.locator("[data-collection-pick]").nth(2).check()
@@ -46,7 +46,7 @@ try:
             title=header.locator("strong").bounding_box();all_button=header.locator('[data-act="collectionAll"]').bounding_box()
             assert title["width"]>0 and title["x"]+title["width"]<=all_button["x"]
             assert header.locator('[data-act="collectionAll"]').evaluate("el=>parseFloat(getComputedStyle(el).borderTopWidth)")>=1
-            assert page.locator(".attachment-footer button").evaluate_all("els=>els.every(e=>e.textContent.trim()===''&&e.getAttribute('aria-label')&&e.querySelector('svg')&&e.getBoundingClientRect().height>=44)")
+            assert page.locator(".attachment-footer button").evaluate_all("els=>els.every(e=>e.textContent.trim()!==''&&e.getAttribute('aria-label')&&e.querySelector('svg')&&e.getBoundingClientRect().height>=44&&e.offsetTop===els[0].offsetTop)")
             page.locator('[data-act="collectionAll"]').click()
             with page.expect_download() as result: page.locator('[data-act="collectionConfirm"]').click()
             with zipfile.ZipFile(result.value.path()) as z:
@@ -148,6 +148,19 @@ try:
             assert len(paths)==3 and len(set(paths))==3
             page.locator('.compact-actions [data-act="close"]').click()
             expect(row.locator(".attachment-image")).to_be_visible()
+            row.locator(".msg").focus()
+            page.keyboard.press("Enter")
+            page.locator('[data-message-action="edit"]').click()
+            edit=page.locator("#messageEditText")
+            expect(edit).to_have_value("text and image")
+            assert edit.bounding_box()["height"]>=560
+            assert page.locator("#settingsDialog").evaluate("e=>e.getBoundingClientRect().height>=innerHeight-40")
+            page.set_viewport_size({"width":width,"height":420})
+            page.wait_for_function("()=>{const e=document.querySelector('#messageEditForm'),a=e.querySelector('textarea').getBoundingClientRect(),b=e.querySelector('.compact-actions').getBoundingClientRect();return a.height>=180&&a.bottom<=b.top&&b.bottom<=innerHeight}")
+            edit.fill("edited during keyboard resize")
+            page.locator("#messageEditForm button[type=submit]").click()
+            expect(row.locator(".msg")).to_have_text("edited during keyboard resize")
+            page.set_viewport_size({"width":width,"height":800})
             if width<900:
                 row.locator(".attachment-image").tap()
                 expect(page.locator("#imageContent")).to_be_visible()
