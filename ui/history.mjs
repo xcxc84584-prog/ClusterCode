@@ -125,7 +125,7 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
         '<button id="historyAll" data-act="historyAll" class="history-control"></button></div>' +
         '<div class="history-actions">' + UI.choice(t('historyCancelSelection'), 'historyCancel') +
         '<button class="choice history-danger" id="historyCommit" data-act="historyConfirm">' + esc(t('historyDelete')) + '</button></div></div>' :
-        ref ? '' : '<p class="history-hint">' + esc(t('historyHint')) + '</p>'));
+        ref ? '' : '<p class="history-hint">' + esc(t('historyHint')) + '</p>'),false,'modal-stage-history-list');
     virtual?.dispose();
     virtual = createVirtualList($('#historyRows'), $('#results'), 50);
     $('#filter').value = query;
@@ -157,7 +157,7 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
     UI.modal(UI.title(t('historyManage'), '', 'historyBack') +
       UI.item('rename', t('renameAgent'), 'historyRename') +
       UI.item('trash', t('historyDelete'), 'historyBegin') +
-      UI.choice(t('cancel'), 'historyBack'));
+      UI.choice(t('cancel'), 'historyBack'),false,'modal-stage-history-manage');
   }
   function begin() {
     if (!target) return;
@@ -170,7 +170,7 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
     UI.modal(UI.title(t('historyConfirm'), '', 'historyBack') +
       '<p class="history-confirm-text">' + esc(text('historyDeleteText')) + '</p><div class="history-actions">' +
       UI.choice(t('cancel'), 'historyBack') + '<button class="choice history-danger" data-act="historyDelete">' +
-      esc(t('historyConfirm')) + '</button></div>');
+      esc(t('historyConfirm')) + '</button></div>',false,'modal-stage-history-confirm');
     $('[data-act=historyBack]')?.focus({preventScroll:true});
   }
   const actions = {

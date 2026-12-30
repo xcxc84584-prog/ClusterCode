@@ -62,15 +62,25 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .dot.running { animation:status-breathe 3.4s ease-in-out infinite; }
 @keyframes status-breathe { 0%,100% {box-shadow:0 0 4px #55cf9240} 50% {box-shadow:0 0 9px #55cf9280} }
 
-/* Keep the dialog mounted during exit so opacity and scale can finish. */
-.overlay { display:block; opacity:0; visibility:hidden; pointer-events:none;
-  transition:opacity 170ms ease, visibility 0s 210ms; }
+/* Match the rapid sidebar slide: menus enter from the right edge, centered
+   panels from the bottom edge. The shared overlay clips off-screen movement. */
+.overlay { display:block; opacity:0; visibility:hidden; pointer-events:none; overflow:hidden; overflow:clip;
+  transition:opacity var(--motion-fast) ease, visibility 0s var(--sidebar-slide); }
 .overlay.show { opacity:1; visibility:visible; pointer-events:auto; transition-delay:0s; }
-.dialog { opacity:0; transform:translate(-50%,-48%) scale(.975);
-  transition:opacity 170ms ease, transform 210ms var(--motion-ease); }
-.overlay.show .dialog { opacity:1; transform:translate(-50%,-50%) scale(1); }
-.dialog.menu { transform:translateY(-5px) scale(.98); transform-origin:top right; }
-.overlay.show .dialog.menu { transform:translateY(0) scale(1); }
+.dialog {
+  --dialog-rest:translate(-50%,-50%);
+  --dialog-edge:translate(-50%,calc(var(--visible-height,100dvh) / 2 + 8px));
+  transform:var(--dialog-rest);
+}
+.dialog.menu { --dialog-rest:translateX(0); --dialog-edge:translateX(calc(100% + max(10px,env(safe-area-inset-right)))); }
+.dialog.auth-screen { --dialog-rest:translateX(0); --dialog-edge:translateX(100%); }
+.overlay.show .dialog.modal-enter { animation:modal-edge-in var(--sidebar-slide) var(--motion-ease) both; }
+.overlay:not(.show) .dialog { animation:modal-edge-out var(--sidebar-slide) var(--motion-ease) both; }
+@keyframes modal-edge-in { from{transform:var(--dialog-edge)} to{transform:var(--dialog-rest)} }
+@keyframes modal-edge-out { from{transform:var(--dialog-rest)} to{transform:var(--dialog-edge)} }
+@media(prefers-reduced-motion:reduce){
+  .overlay.show .dialog.modal-enter,.overlay:not(.show) .dialog{animation:none}
+}
 .item input:before { transform:translateX(0); transition:transform var(--motion-normal) var(--motion-ease); }
 .item input:checked:before { margin-left:0; transform:translateX(18px); background:var(--bg); }
 

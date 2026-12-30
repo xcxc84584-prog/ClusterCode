@@ -9,6 +9,33 @@ from playwright.sync_api import expect, sync_playwright
 from serve import Handler, ROUTE
 
 
+def settle_dialog(page):
+    page.locator("#settingsDialog").evaluate("el=>Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{})))")
+
+
+def assert_edge_slide(dialog,direction,width,height,reduced=False):
+    # Sample the actual CSS animation, not only its name or the settled layout.
+    motion=dialog.evaluate("""el=>{
+      const a=el.getAnimations().find(a=>a.animationName==='modal-edge-in');
+      const box=()=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};
+      if(!a)return {end:box()};
+      a.pause();a.currentTime=0;const start=box();
+      const duration=a.effect.getTiming().duration;
+      a.currentTime=duration/3;const middle=box();
+      a.finish();const end=box();
+      return {start,middle,end,duration};
+    }""")
+    if reduced:
+        assert 'start' not in motion,motion
+    else:
+        assert motion['duration']==180,motion
+        axis=0 if direction=='right' else 1
+        assert motion['start'][axis]>=(width if axis==0 else height)-1,motion
+        assert motion['start'][axis]>motion['middle'][axis]>motion['end'][axis],motion
+    x,y,w,h=motion['end']
+    assert x>=-1 and y>=-1 and x+w<=width+1 and y+h<=height+1,motion
+
+
 def load_fixture(page):
     fixture = Path(__file__).with_name("tests") / "fixture.mjs"
     page.route("**/ui/fixture.mjs", lambda route: route.fulfill(
@@ -508,6 +535,7 @@ def verify(browser, width, height, dpr):
     assert name.inner_text() == "Renamed History test room"
     page.locator('[data-act="past"]').click()
     assert row.inner_text().startswith("Renamed History test room")
+    settle_dialog(page)
     if width < 900:
         box = row.bounding_box()
         touch = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
@@ -702,12 +730,14 @@ def verify_agent_cards(browser, width, height, dpr):
     assert page.locator('.pending [data-agent^="room"]').count()==1
     page.locator('[data-act="past"]').click()
     row=page.locator('#results [data-history-room]').filter(has_text='work lifecycle')
+    settle_dialog(page)
     original_history=row.bounding_box()
     row.click(button='right')
     page.locator('[data-act="historyRename"]').click()
     history_input=page.locator('#historyRenameInput')
     assert history_input.input_value()=='work lifecycle : New Agent'
     history_form=page.locator('#historyRenameForm')
+    settle_dialog(page)
     form_box=history_form.bounding_box()
     input_box=history_input.bounding_box()
     assert abs(form_box['height']-original_history['height'])<=1
@@ -755,6 +785,7 @@ def verify_auth_brand(browser):
         expect(screen).to_be_visible()
         expect(screen.locator(".portal-facet")).to_have_count(6)
         expect(screen.locator('[data-act="authGoogle"]')).to_be_disabled()
+        settle_dialog(page)
         box=screen.bounding_box()
         assert box["x"]>=-1 and box["width"]>=width-1,box
         page.locator(".auth-close").click()
@@ -832,11 +863,12 @@ def verify_settings_loader_layout(browser):
         expect(detail).to_have_attribute("title", long_name if i%2 else detail.inner_text())
         expect(account.locator("svg path")).to_have_attribute("d",paths["exit" if i%2 else "login"])
         rows=menu.locator(".item")
-        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","diagnosisOpen","account"]
-        expect(menu.locator('[data-act="diagnosisOpen"]')).to_be_visible()
+        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","account"]
+        expect(menu.locator('[data-act="diagnosisOpen"]')).to_have_count(0)
         assert menu.evaluate("el=>el.offsetWidth")<=252
         pop=menu.evaluate("el=>getComputedStyle(el).animationName")
-        assert pop==("none" if i==3 else "settings-pop"),pop
+        assert pop==("none" if i==3 else "modal-edge-in"),pop
+        assert_edge_slide(menu,"right",width,height,i==3)
         # Read all boxes in the same animation frame: independent Playwright calls
         # can sample different points of the restored scale/slide transition.
         row, icon_box, label_box, name_box, menu_box=account.evaluate("""el=>
@@ -852,13 +884,14 @@ def verify_settings_loader_layout(browser):
         # the actual browser animates each child stage rather than relying on
         # the overlay's already-completed entrance.
         animation_name=lambda:menu.evaluate("el=>getComputedStyle(el).animationName")
-        panel_pop="none" if i==3 else "settings-panel-pop"
+        panel_pop="none" if i==3 else "modal-edge-in"
         menu.locator('[data-act="language"]').click()
         assert animation_name()==panel_pop
+        assert_edge_slide(menu,"bottom",width,height,i==3)
         expect(menu.locator('[data-act="lang:0"]')).to_be_visible()
         menu.locator('[data-act="close"]').click()
         assert page.locator("#overlay").evaluate("el=>el.inert")
-        assert animation_name()==("none" if i==3 else "settings-panel-dismiss")
+        assert animation_name()==("none" if i==3 else "modal-edge-out")
         page.locator("#settings").click()
         menu.locator('[data-act="palette"]').click()
         assert animation_name()==panel_pop
@@ -886,9 +919,10 @@ def verify_settings_loader_layout(browser):
         menu.locator('[data-act="close"]').click()
         page.locator("#settings").click()
         account.click()
-        assert animation_name()==("none" if i==3 else "settings-auth-fade")
+        assert animation_name()==("none" if i==3 else "modal-edge-in")
         screen=page.locator(".auth-screen")
         expect(screen).to_be_visible()
+        assert_edge_slide(screen,"right",width,height,i==3)
         expect(screen.locator('[data-act="authLogout"]' if i%2 else '[data-act="authGoogle"]')).to_be_enabled()
         login_animation=screen.locator(".portal-facet>path").first.evaluate("el=>getComputedStyle(el).animationName")
         screen.locator(".auth-close").click()
