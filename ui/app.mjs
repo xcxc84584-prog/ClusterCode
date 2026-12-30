@@ -778,7 +778,7 @@ export function mountApp({
       UI.close();
       navigate('chat', id);
     },
-    language: () => UI.modal(UI.title(t('language')) + '<div class="grid duo">' + ['繁體中文', 'English', 'Français', '日本語', 'Español', 'हिन्दी'].map((v, i) => UI.choice(v, 'lang:' + i, locales[i] === lang)).join('') + '</div>'),
+    language: () => UI.modal(UI.title(t('language')) + '<div class="grid duo">' + ['繁體中文', 'English', 'Français', '日本語', 'Español', 'हिन्दी'].map((v, i) => UI.choice(v, 'lang:' + i, locales[i] === lang)).join('') + '</div>', false, 'settings-panel settings-stage-language'),
     lang: i => setLocale(locales[i]),
     palette: () => appearance(),
     styles: () => appearance(true),

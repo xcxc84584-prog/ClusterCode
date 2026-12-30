@@ -777,7 +777,45 @@ def verify_settings_loader_layout(browser):
         assert label_box["x"]+label_box["width"]<=name_box["x"]+1
         assert name_box["x"]+name_box["width"]<=row["x"]+row["width"]
         assert detail.evaluate("(el)=>getComputedStyle(el).textOverflow")=="ellipsis"
+        # Replacing the settings menu keeps the same overlay mounted. Verify
+        # the actual browser animates each child stage rather than relying on
+        # the overlay's already-completed entrance.
+        animation_name=lambda:menu.evaluate("el=>getComputedStyle(el).animationName")
+        panel_pop="none" if i==3 else "settings-panel-pop"
+        menu.locator('[data-act="language"]').click()
+        assert animation_name()==panel_pop
+        expect(menu.locator('[data-act="lang:0"]')).to_be_visible()
+        menu.locator('[data-act="close"]').click()
+        assert page.locator("#overlay").evaluate("el=>el.inert")
+        assert animation_name()==("none" if i==3 else "settings-panel-dismiss")
+        page.locator("#settings").click()
+        menu.locator('[data-act="palette"]').click()
+        assert animation_name()==panel_pop
+        menu.locator('[data-act="styles"]').click()
+        assert animation_name()=="none", "Tab switch must not replay the entire dialog"
+        pill=menu.locator(".switch")
+        assert pill.evaluate("el=>getComputedStyle(el,'::before').animationName")==("none" if i==3 else "settings-tab-shift")
+        assert pill.evaluate("el=>el.style.getPropertyValue('--settings-segment-start')")=="0"
+        expect(pill.locator('[data-act="styles"]')).to_have_attribute("aria-pressed","true")
+        menu.locator('[data-act="style:1"]').click()
+        assert animation_name()=="none"
+        expect(menu.locator('[data-act="style:1"]')).to_have_attribute("aria-pressed","true")
+        menu.locator('[data-act="tune"]').click()
+        assert animation_name()==panel_pop
+        expect(menu.locator("#demo")).to_be_visible()
+        menu.locator('[data-act="resetStyle"]').click()
+        assert animation_name()=="none", "Reset updates the same stage"
+        menu.locator('[data-act="styles"]').click()
+        assert animation_name()==panel_pop
+        menu.locator(".switch [data-act=palette]").click()
+        assert pill.evaluate("el=>el.style.getPropertyValue('--settings-segment-start')")=="1"
+        menu.locator('[data-act="custom"]').click()
+        assert animation_name()==panel_pop
+        expect(menu.locator("#sv")).to_be_visible()
+        menu.locator('[data-act="close"]').click()
+        page.locator("#settings").click()
         account.click()
+        assert animation_name()==("none" if i==3 else "settings-auth-fade")
         screen=page.locator(".auth-screen")
         expect(screen).to_be_visible()
         expect(screen.locator('[data-act="authLogout"]' if i%2 else '[data-act="authGoogle"]')).to_be_enabled()

@@ -31,6 +31,9 @@ export function createAppearance({
     field.update($('#sky'), pref.star, currentPalette.sky);
   }
   function appearance(style = false, custom = false) {
+    const previousTab = !custom && $('#overlay').classList.contains('show') &&
+      $('#settingsDialog').classList.contains('settings-stage-appearance') ?
+      $('#settingsDialog .switch button.active')?.dataset?.act : null;
     const tabs = '<div class="switch grow">' + [8, 9].map((i, n) => '<button class="' + (n === Number(style) ? 'active' : '') + '" aria-pressed="' + (n === Number(style)) + '" data-act="' + (n ? 'styles' : 'palette') + '">' + L(i) + '</button>').join('') + '</div>';
     const starPreview = palette({ ...pref, star:true }).values;
     const cards = (style ? [pref.color, starPreview.bg] : colors).map((c, i) => {
@@ -39,7 +42,15 @@ export function createAppearance({
       const ink = palette({ ...pref, star:false, color:c }).values.text;
       return '<button aria-pressed="' + selected + '" data-act="' + (style ? 'style' : 'color') + ':' + i + '"><span class="preview' + (starCard ? ' star-preview' : '') + '" style="background:' + c + ';color:' + ink + '"><b>' + (selected ? '✓' : starCard ? '✦' : '') + '</b><i></i></span>' + L((style ? 10 : 26) + i) + '</button>';
     }).join('');
-    UI.modal(UI.title(tabs) + (custom ? '<div id="sv"><i></i></div><input id="hue" type="range" min="0" max="360"><div class="row rgb">' + ['R', 'G', 'B'].map(v => v + '<input aria-label="' + v + '" type="number" min="0" max="255">').join('') + '</div>' + UI.choice(L(18), 'palette') + UI.choice(t('save'), 'saveColor') : '<div class="grid">' + cards + '</div>' + (style ? UI.choice(L(12), 'tune') : UI.choice(L(8), 'custom'))));
+    UI.modal(UI.title(tabs) + (custom ? '<div id="sv"><i></i></div><input id="hue" type="range" min="0" max="360"><div class="row rgb">' + ['R', 'G', 'B'].map(v => v + '<input aria-label="' + v + '" type="number" min="0" max="255">').join('') + '</div>' + UI.choice(L(18), 'palette') + UI.choice(t('save'), 'saveColor') : '<div class="grid">' + cards + '</div>' + (style ? UI.choice(L(12), 'tune') : UI.choice(L(8), 'custom'))),
+      false, 'settings-panel ' + (custom ? 'settings-stage-custom' : 'settings-stage-appearance'));
+    // The cards are rebuilt when switching tabs, so carry the previous pill
+    // position into the new switch instead of relying on a lost CSS transition.
+    if (previousTab && previousTab !== (style ? 'styles' : 'palette')) {
+      const switcher = $('#settingsDialog .switch');
+      switcher.style.setProperty('--settings-segment-start', previousTab === 'styles' ? '1' : '0');
+      switcher.classList.add('settings-tab-slide');
+    }
     if (custom) picker();
     if (style) {
       let b = $('[data-act="style:1"]'),
@@ -108,7 +119,7 @@ export function createAppearance({
   let params;
   function tune(reset = false) {
     params = [...(reset ? defaults : pref.params)];
-    UI.modal(UI.title(L(11) + ' · ' + L(12), UI.btn('reset', t('reset'), 'resetStyle')) + '<div id="demo"></div><div class="grid duo">' + params.map((x, i) => '<label style="' + (!i ? 'grid-column:1/-1' : '') + '">' + L(13 + i) + ' <output></output><input type="range" min="' + (i === 3 ? 1 : 0) + '" max="' + [360, 100, 100, 12, 100][i] + '" value="' + x + '"></label>').join('') + '</div><div class="row">' + UI.choice(t('cancel'), 'styles') + UI.choice(t('save'), 'saveStyle') + '</div>');
+    UI.modal(UI.title(L(11) + ' · ' + L(12), UI.btn('reset', t('reset'), 'resetStyle')) + '<div id="demo"></div><div class="grid duo">' + params.map((x, i) => '<label style="' + (!i ? 'grid-column:1/-1' : '') + '">' + L(13 + i) + ' <output></output><input type="range" min="' + (i === 3 ? 1 : 0) + '" max="' + [360, 100, 100, 12, 100][i] + '" value="' + x + '"></label>').join('') + '</div><div class="row">' + UI.choice(t('cancel'), 'styles') + UI.choice(t('save'), 'saveStyle') + '</div>', false, 'settings-panel settings-stage-tune');
     const sliders = [...document.querySelectorAll('#settingsDialog input')];
     function preview() {
       const pv = palette({ ...pref, params, star: true }).values;
