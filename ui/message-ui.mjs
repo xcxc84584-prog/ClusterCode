@@ -1,5 +1,6 @@
 import { $, esc, icon, UI } from './components.mjs';
 import { agentNameButton } from './agent-name.mjs';
+import {attachmentGroup,attachmentRow} from './attachment.mjs';
 import { buildNativeFilesZip } from './native-zip.mjs';
 
 export function balancedRows(items, max=5) {
@@ -17,14 +18,15 @@ export function messageText(message,t,L) {
 }
 const attachmentNames=m=>m.files?.map(f=>f.name)||[];
 const exportText=(m,t,L)=>[messageText(m,t,L),...attachmentNames(m).map(name=>'＋ '+name)].filter(Boolean).join('\n');
-export function messageMarkup(m,agent,t,L,selection) {
-  const text=messageText(m,t,L), files=attachmentNames(m);
+export function messageMarkup(m,agent,t,L,selection,locale='zh-TW') {
+  const text=messageText(m,t,L), files=m.files||[];
+  const attachments=files.length>1?attachmentGroup(files,t,locale,'attachmentCollection:'+m.id):files.length?attachmentRow(files[0],t,locale,'openAttachment:'+files[0].id):'';
   const head=m.role==='assistant'?'<div class="ai-message-head" title="'+esc(agent.name)+'">'+icon(agent.parent?'subagent':'agent')+
     agentNameButton(agent,t)+'<span>'+esc(t('agentId')+' '+agent.id)+'</span></div>':'';
   const checked=selection?.has(m.id);
   const select=selection?'<button type="button" class="message-select" data-act="pickMessage:'+esc(m.id)+'" aria-pressed="'+checked+'" aria-label="'+esc(t('historyCount').replace('{n}',checked?'1':'0'))+'">'+(checked?'✓':'')+'</button>':'';
   return '<div class="message-entry '+m.role+(selection?' selecting':'')+'">'+select+'<div class="message-content">'+head+'<div role="button" tabindex="0" aria-haspopup="dialog" aria-label="'+esc(t('messageActions'))+
-    '" class="msg '+m.role+'" data-message-id="'+esc(m.id)+'">'+'<div class="markdown-body markdown-source">'+esc(text)+'</div>'+files.map(name=>'<div class="message-file">'+icon('clip')+'<span>'+esc(name)+'</span></div>').join('')+
+    '" class="msg '+m.role+'" data-message-id="'+esc(m.id)+'">'+'<div class="markdown-body markdown-source">'+esc(text)+'</div>'+attachments+
     (m.favorite?'<span class="message-favorite" title="'+esc(t('favorite'))+'">'+icon('bookmark')+'</span>':'')+'</div></div></div>';
 }
 // Downloads use only browser-owned data and never upload. Object URLs are
@@ -66,7 +68,7 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
     if(releaseUntil>performance.now()&&(e.detail!==0||e.pointerType==='touch')){releaseUntil=0;e.preventDefault();e.stopImmediatePropagation()}
   },true);
   document.addEventListener('contextmenu',e=>{
-    const node=e.target.closest('[data-message-id]');if(!node||e.target.closest('.mdCopy'))return;e.preventDefault();
+    const node=e.target.closest('[data-message-id]');if(!node||e.target.closest('.mdCopy,.attachment-hit,.attachment-group'))return;e.preventDefault();
     if(press.type()==='touch'||e.pointerType==='touch')return;
     if(e.button===2||e.pointerType==='mouse'){press.cancel();open(node.dataset.messageId)}
   });

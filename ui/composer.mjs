@@ -1,4 +1,5 @@
 import { $, UI, icon, esc } from './components.mjs';
+import {attachmentGroup,attachmentRow} from './attachment.mjs';
 
 // Layout and control presentation only. All chat data and actions remain in app state.
 export function composerMarkup({ t, L }) {
@@ -34,12 +35,12 @@ function setMarkup(node, html) {
   lastMarkup.set(node, html);
   return true;
 }
-export function updateComposer({ attachments, busy, toolsOpen, enterSend, workMode=false, toolMenu='main', chatView='chat', t, L }) {
+export function updateComposer({ attachments, busy, toolsOpen, enterSend, workMode=false, toolMenu='main', chatView='chat', t, L, locale='zh-TW' }) {
   const draft = $('#draft');
   const stop = busy && !draft.value.trim() && !attachments.length;
   const chips = $('#chips');
   $('.composer').hidden = chatView!=='chat';
-  setMarkup(chips, attachments.map((f, i) => {const x=typeof f==='string'?f:f.name;return '<button data-act="drop:' + i + '" title="' + esc(x) + '" aria-label="' + esc(t('removeAttachment') + ': ' + x) + '"><span class="chip-name">' + esc(x) + '</span>' + icon('close') + '</button>'}).join(''));
+  setMarkup(chips, attachments.length>1?attachmentGroup(attachments,t,locale,'attachmentDraft'):attachments.map((f,i)=>'<div class="attachment-row">'+attachmentRow(typeof f==='string'?{name:f}:f,t,locale,'openAttachment:'+f.id)+UI.btn('close',t('removeAttachment')+': '+(typeof f==='string'?f:f.name),'drop:'+i)+'</div>').join(''));
   chips.hidden = !attachments.length;
   $('.composer').classList.toggle('busy', busy);
   $('.composer').classList.toggle('open', toolsOpen);

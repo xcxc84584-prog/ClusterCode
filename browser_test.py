@@ -377,7 +377,7 @@ def verify(browser, width, height, dpr):
         "name": "a_very_long_attachment_name_" * 5 + ".txt",
         "mimeType": "text/plain", "buffer": b"sample"
     })
-    chip = page.locator('.composer #chips button')
+    chip = page.locator('.composer #chips [data-act^="drop:"]')
     assert chip.is_visible() and not send.is_disabled()
     assert chip.locator('svg').is_visible()
     assert chip.get_attribute('aria-label').startswith('移除附件: ')
@@ -495,13 +495,13 @@ def verify(browser, width, height, dpr):
     plus.click();page.locator('[data-act="chatMenu"]').click();page.locator('[data-act="chatView:documents"]').click()
     assert page.locator('.chat-library button').count()==2
     search.fill('LOCAL')
-    assert page.locator('.chat-library button').inner_text()=='local.txt'
+    assert page.locator('.chat-library button .attachment-meta strong').inner_text()=='local.txt'
     page.locator('[data-act="chatView:images"]').click()
     assert search.input_value()==''
     search.fill('photo')
     page.locator('[data-act="chatView:documents"]').click()
     assert search.input_value()=='LOCAL'
-    assert page.locator('.chat-library button').inner_text()=='local.txt'
+    assert page.locator('.chat-library button .attachment-meta strong').inner_text()=='local.txt'
     assert search.bounding_box()['x']>=0 and search.bounding_box()['x']+search.bounding_box()['width']<=width
     with page.expect_download() as download:
         page.locator('.chat-library button').click()

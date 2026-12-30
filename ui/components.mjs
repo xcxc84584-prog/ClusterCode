@@ -49,16 +49,21 @@ Object.entries({
   rename: 'M4 5h16M12 5v14m-4 0h8M4 5v3m16-3v3',
   edit: 'M4 16 16 4l4 4L8 20H4z M14 6l4 4',
   copy: 'M8 8h12v12H8z M4 16V4h12',
+  stack: 'M7 3h12v13M5 6h12v13M3 9h12v12H3z M6 13h6M6 17h4',
+  chevron: 'm9 6 6 6-6 6',
   back: 'M20 12H4m6-6-6 6 6 6'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');
-let modalOrigin = null, modalStage = null, modalCloseLabel = 'Close';
+let modalOrigin = null, modalStage = null, modalCloseLabel = 'Close', modalDispose = null;
+function disposeModal(){const dispose=modalDispose;modalDispose=null;dispose?.();}
 const UI = {
+  onModalDispose: dispose => {modalDispose=dispose;},
   localize: t => {modalCloseLabel=t('close');},
   btn: (i, label, action, cls = 'iconbtn') => '<button class="' + cls + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(i) + '</button>',
   choice: (v, k, on = false) => '<button class="choice" data-act="' + k + '" aria-pressed="' + on + '">' + esc(v) + '</button>',
   title: (v, more = '', closeAction = 'close') => '<div class="row"><strong class="grow">' + v + '</strong>' + more + UI.btn('close', modalCloseLabel, closeAction) + '</div>',
   modal(html, menu = false, variant = '') {
     const overlay = $('#overlay'), dialog = $('#settingsDialog'), active = document.activeElement;
+    disposeModal();
     const replacing = overlay.classList.contains('show');
     if (!replacing) modalOrigin = active;
     const identity = replacing && dialog.contains?.(active) ? active?.dataset?.act : null;
@@ -89,6 +94,7 @@ const UI = {
   close() {
     const overlay = $('#overlay');
     if (!overlay.classList.contains('show')) return;
+    disposeModal();
     overlay.classList.remove('show');
     overlay.inert = true;
     overlay.setAttribute('aria-hidden', 'true');
