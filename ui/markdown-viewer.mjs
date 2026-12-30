@@ -1,43 +1,84 @@
 import {UI,$,esc,icon} from './components.mjs';
-import {isMarkdown,indexMarkdown} from './markdown-index.mjs';
+import {isMarkdown} from './markdown-index.mjs';
 import {loadMarkdown,renderMarkdown} from './markdown.mjs';
 import {mountMarkdownCopy} from './markdown-copy.mjs';
 import {downloadLocal} from './message-ui.mjs';
+import {attachmentSize} from './attachment.mjs';
+
 export const canPreviewMarkdown=file=>isMarkdown({kind:'file',name:file.name,mime:file.file?.type});
-export async function openMarkdownFile(file,{t,logger,toast,back}){
-  UI.modal(UI.title(esc(file.name),(back?'<button id="mdBack" title="'+esc(t('toolBack'))+'" aria-label="'+esc(t('toolBack'))+'">'+icon('back')+'</button>':'')+'<button id="mdDownload" title="'+esc(t('downloadMessage'))+'" aria-label="'+esc(t('downloadMessage'))+'">'+icon('download')+'</button>')+
-    '<p role="status" id="mdStatus">'+esc(t('markdownLoading'))+'</p><div id="mdDocumentControls" hidden></div><article id="mdDocumentBody" class="markdown-body"></article><textarea id="mdSource" readonly hidden aria-label="'+esc(t('markdownSource'))+'"></textarea>',false,'modal-stage-markdown markdown-dialog');
-  const status=$('#mdStatus'),body=$('#mdDocumentBody'),controls=$('#mdDocumentControls');
+const button=(id,glyph,label,extra='')=>'<button type="button" id="'+id+'" aria-label="'+esc(label)+'" title="'+esc(label)+'" '+extra+'>'+icon(glyph)+'</button>';
+export async function openMarkdownFile(file,{t,logger,toast,back,save,locale='zh-TW',edit=false}){
+  UI.modal('<header class="md-view-header"><div class="md-view-left">'+button('mdOutline','toc',t('markdownOutline'),'aria-expanded="false" disabled')+(back?button('mdBack','back',t('toolBack')):'')+'</div>'+
+    '<div class="md-view-meta" title="'+esc(file.name)+'"><strong>'+esc(file.name)+'</strong><small id="mdSize">'+attachmentSize(file.file.size,locale)+'</small></div><div class="md-view-right">'+button('mdDownload','download',t('downloadMessage'))+button('mdClose','close',t('close'))+'</div></header>'+
+    '<div class="md-view-main"><article id="mdDocumentBody" class="markdown-body"></article><textarea id="mdSource" readonly hidden aria-label="'+esc(t('markdownSource'))+'" spellcheck="false"></textarea><nav id="mdOutlinePanel" hidden aria-label="'+esc(t('markdownOutline'))+'"></nav><p role="status" id="mdStatus">'+esc(t('markdownLoading'))+'</p></div>'+
+    '<footer id="mdDocumentControls">'+button('mdSave','save',t('save'),'disabled')+button('mdMode','source',t('markdownSource'),'disabled aria-pressed="false"')+
+    '<div class="md-search"><input id="mdSearch" type="search" maxlength="128" placeholder="'+esc(t('findInDocument'))+'" aria-label="'+esc(t('findInDocument'))+'" disabled><small id="mdCount" aria-live="polite"></small></div>'+
+    button('mdPrev','up',t('markdownPrevious'),'disabled')+button('mdFind','down',t('markdownNext'),'disabled')+'</footer>',false,'modal-stage-markdown markdown-dialog');
+  const status=$('#mdStatus'),body=$('#mdDocumentBody'),sourceEl=$('#mdSource'),outline=$('#mdOutline'),panel=$('#mdOutlinePanel'),mode=$('#mdMode'),saveBtn=$('#mdSave'),search=$('#mdSearch'),count=$('#mdCount'),prev=$('#mdPrev'),next=$('#mdFind');
+  const live=()=>body.isConnected&&!body.closest('[inert]');
   if(back)$('#mdBack').onclick=back;
+  $('#mdClose').onclick=()=>UI.close();
   $('#mdDownload').onclick=()=>downloadLocal(file.file,file.name);
   try{
     if(file.file.size>2097152)throw new RangeError('MARKDOWN_TOO_LARGE');
-    const [lib,source]=await Promise.all([loadMarkdown(),file.file.text()]);
-    if(!body.isConnected||body.closest('[inert]'))return;
-    const data=indexMarkdown(source);let page=0,raw=false,scale=1;const rawBody=$('#mdSource');rawBody.value=source;
-    function show(index){
-      page=Math.max(0,Math.min(index,data.blocks.length-1));
-      body.innerHTML=renderMarkdown(data.blocks[page]?.source??'',lib);
-      mountMarkdownCopy(body,{t,toast});
-      status.textContent=(page+1)+' / '+Math.max(1,data.blocks.length);
-      prev.disabled=page===0;next.disabled=page>=data.blocks.length-1;
-      body.scrollTop=0;
+    const [lib,initial]=await Promise.all([loadMarkdown(),file.file.text()]);
+    if(!live())return;
+    let source=initial,raw=false,matches=[],at=-1,dirty=false;
+    sourceEl.value=source;sourceEl.readOnly=!save;
+    function toggleOutline(show){panel.hidden=!show;outline.setAttribute('aria-expanded',String(show))}
+    function render(){
+      body.innerHTML=renderMarkdown(sourceEl.value,lib);mountMarkdownCopy(body,{t,toast});panel.replaceChildren();
+      const stack=[{level:0,children:panel}];
+      for(const h of body.querySelectorAll('h1,h2,h3,h4,h5,h6')){
+        const level=Number(h.tagName[1]);while(stack.length>1&&stack.at(-1).level>=level)stack.pop();
+        const section=document.createElement('div'),row=document.createElement('div'),branch=document.createElement('button'),jump=document.createElement('button'),children=document.createElement('div');
+        section.className='md-outline-section';row.className='md-outline-row';children.className='md-outline-children';
+        branch.type=jump.type='button';branch.className='md-outline-branch';branch.innerHTML=icon('down');branch.setAttribute('aria-expanded','true');branch.setAttribute('aria-label',t('markdownOutline'));
+        branch.onclick=()=>{children.hidden=!children.hidden;branch.setAttribute('aria-expanded',String(!children.hidden));};
+        jump.className='md-outline-jump';jump.textContent=h.textContent;jump.onclick=()=>{h.scrollIntoView({block:'start'});if(matchMedia('(max-width:760px)').matches)toggleOutline(false)};
+        row.append(branch,jump);section.append(row,children);stack.at(-1).children.append(section);stack.push({level,children});
+      }
+      outline.disabled=!panel.childElementCount||raw;
     }
-    controls.innerHTML='<button id="mdZoomOut" aria-label="'+esc(t('zoomOut'))+'">−</button><button id="mdZoomFit" aria-label="'+esc(t('zoomReset'))+'">100%</button><button id="mdZoomIn" aria-label="'+esc(t('zoomIn'))+'">+</button><button class="choice" id="mdMode" aria-pressed="false">'+esc(t('markdownSource'))+'</button><input id="mdSearch" type="search" maxlength="128" placeholder="'+esc(t('findInDocument'))+'" aria-label="'+esc(t('findInDocument'))+'"><button class="choice" id="mdFind">'+esc(t('markdownNext'))+'</button>'+'<button class="choice" id="mdPrev">'+esc(t('markdownPrevious'))+'</button><button class="choice" id="mdNext">'+esc(t('markdownNext'))+'</button>'+
-      (data.headings.length?'<select id="mdOutline" aria-label="'+esc(t('markdownOutline'))+'"><option value="">'+esc(t('markdownOutline'))+'</option>'+data.headings.map(h=>'<option value="'+h.block+'">'+esc(' '.repeat(h.level-1)+h.title)+'</option>').join('')+'</select>':'');
-    const prev=$('#mdPrev'),next=$('#mdNext'),outline=$('#mdOutline');
-    function zoom(value){scale=Math.max(.75,Math.min(2.5,value));body.style.fontSize=(scale*100)+'%';rawBody.style.fontSize=(13*scale)+'px';$('#mdZoomFit').textContent=Math.round(scale*100)+'%'}
-    $('#mdZoomOut').onclick=()=>zoom(scale/1.2);$('#mdZoomIn').onclick=()=>zoom(scale*1.2);$('#mdZoomFit').onclick=()=>zoom(1);
-    $('#mdMode').onclick=()=>{raw=!raw;rawBody.hidden=!raw;body.hidden=raw;$('#mdMode').textContent=t(raw?'markdownPreview':'markdownSource');$('#mdMode').setAttribute('aria-pressed',String(raw));prev.disabled=raw||page===0;next.disabled=raw||page===data.blocks.length-1;if(outline)outline.disabled=raw};
-    function find(){
-      const q=$('#mdSearch').value.trim().toLocaleLowerCase();if(!q)return;
-      if(raw){const i=source.toLocaleLowerCase().indexOf(q,rawBody.selectionEnd),match=i<0?source.toLocaleLowerCase().indexOf(q):i;if(match>=0){rawBody.focus();rawBody.setSelectionRange(match,match+q.length)}else toast?.(t('noSearchResults'));return;}
-      for(let n=1;n<=data.blocks.length;n++){const i=(page+n)%data.blocks.length;if(data.blocks[i].source.toLocaleLowerCase().includes(q)){show(i);return}}
-      toast?.(t('noSearchResults'));
+    function clearMatches(){
+      for(const mark of body.querySelectorAll('mark.md-match'))mark.replaceWith(document.createTextNode(mark.textContent));
+      body.normalize();matches=[];at=-1;count.textContent='';
     }
-    $('#mdFind').onclick=find;$('#mdSearch').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();find()}};
-    prev.onclick=()=>show(page-1);next.onclick=()=>show(page+1);
-    if(outline)outline.onchange=()=>{if(outline.value!=='')show(Number(outline.value));};
-    controls.hidden=false;show(0);logger?.emit('markdown.document.opened',{}, {outcome:'ok'});
-  }catch{if(body.isConnected){status.textContent=t('markdownUnavailable');logger?.emit('markdown.document.opened',{}, {outcome:'failed'});}}
+    function collect(){
+      clearMatches();const q=search.value.trim();if(!q)return;
+      const needle=q.toLocaleLowerCase();
+      if(raw){const hay=sourceEl.value.toLocaleLowerCase();for(let i=hay.indexOf(needle);i>=0&&matches.length<10000;i=hay.indexOf(needle,i+needle.length))matches.push(i);}
+      else{
+        const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement.closest('.mdCopyBar,.katex,.mdMathDisplay,svg')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+        const nodes=[];while(walker.nextNode())nodes.push(walker.currentNode);
+        for(const node of nodes){const value=node.data,hay=value.toLocaleLowerCase(),fragment=document.createDocumentFragment();let start=0,i=hay.indexOf(needle);
+          if(i<0)continue;
+          while(i>=0&&matches.length<10000){fragment.append(value.slice(start,i));const mark=document.createElement('mark');mark.className='md-match';mark.textContent=value.slice(i,i+q.length);fragment.append(mark);matches.push(mark);start=i+q.length;i=hay.indexOf(needle,start);}
+          fragment.append(value.slice(start));node.replaceWith(fragment);if(matches.length>=10000)break;
+        }
+      }
+    }
+    function step(direction){
+      if(!matches.length){if(search.value.trim())toast?.(t('noSearchResults'));return;}
+      if(at>=0&&!raw)matches[at].removeAttribute('data-current');
+      at=at<0?(direction>0?0:matches.length-1):(at+direction+matches.length)%matches.length;
+      if(raw){sourceEl.focus();sourceEl.setSelectionRange(matches[at],matches[at]+search.value.trim().length);}
+      else{matches[at].setAttribute('data-current','');matches[at].scrollIntoView({block:'center',inline:'nearest'});}
+      count.textContent=(at+1)+'/'+matches.length;
+    }
+    function switchMode(){
+      clearMatches();raw=!raw;sourceEl.hidden=!raw;body.hidden=raw;mode.setAttribute('aria-pressed',String(raw));mode.title=t(raw?'markdownPreview':'markdownSource');mode.setAttribute('aria-label',mode.title);
+      toggleOutline(false);if(!raw)render();else outline.disabled=true;collect();
+    }
+    outline.onclick=()=>toggleOutline(panel.hidden);
+    mode.onclick=()=>{try{switchMode()}catch{raw=true;sourceEl.hidden=false;body.hidden=true;toast?.(t('markdownUnavailable'))}};
+    sourceEl.oninput=()=>{dirty=sourceEl.value!==source;saveBtn.disabled=!dirty||!save;if(search.value)collect()};
+    saveBtn.onclick=()=>{if(!save||!dirty)return;const updated=new File([sourceEl.value],file.name,{type:'text/markdown',lastModified:Date.now()});if(updated.size>2097152){toast?.(t('attachmentLimit'));return;}if(!save(updated))return;file={...file,file:updated};source=sourceEl.value;dirty=false;saveBtn.disabled=true;$('#mdSize').textContent=attachmentSize(updated.size,locale);};
+    search.oninput=()=>{collect();if(matches.length&&!raw)step(1);else count.textContent=matches.length?'0/'+matches.length:search.value?'0/0':''};
+    search.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();step(e.shiftKey?-1:1)}};
+    prev.onclick=()=>step(-1);next.onclick=()=>step(1);
+    render();mode.disabled=search.disabled=prev.disabled=next.disabled=false;status.textContent='';
+    if(edit&&save)switchMode();
+    logger?.emit('markdown.document.opened',{}, {outcome:'ok'});
+  }catch{if(live()){status.textContent=t('markdownUnavailable');logger?.emit('markdown.document.opened',{}, {outcome:'failed'});}}
 }

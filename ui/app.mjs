@@ -437,7 +437,7 @@ export function mountApp({
     if (downloading) logger.emit('chat.download.started', {count:items.length});
     try{
       if(downloading)await downloadMessages(items,t,L,{signal:selectionAbort.signal,onProgress:progress.update});
-      else if(snapshot.view==='favorites')rooms.updateMessages(snapshot.room,items.map(m=>m.id),{favorite:false});
+      else if(snapshot.view==='favorites'){rooms.updateMessages(snapshot.room,items.map(m=>m.id),{favorite:false});for(const m of items)if(m.files?.some(f=>f.favorite))rooms.replaceAttachments(snapshot.room,m.id,m.files.map(f=>({...f,favorite:false})));}
       else {
         const ids=new Set(items.map(m=>m.id)),room=snapshot.room;
         rooms.removeMessages(room, ids);
@@ -457,7 +457,7 @@ export function mountApp({
       if(selection)refreshSelection();
     }
   }
-  createMessageUI({t,L,interactions,getMessage,updateMessage:(id,changes)=>rooms.updateMessages(agentId,[id],changes),changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast});
+  createMessageUI({t,L,interactions,getMessage,updateMessage:(id,changes)=>rooms.updateMessages(agentId,[id],changes),changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast,openFile:id=>openFileOperations(id),openCollection:id=>openAttachmentCollection(id)});
   const previews = new Map();
   let previewObserver, previewBytes = 0;
   function releasePreviews() {
@@ -498,7 +498,7 @@ export function mountApp({
         observer.unobserve(img);
         const file = rooms.file(room, img.dataset.preview);
         if(!file)continue;
-        const attach=blob=>{if(room!==agentId||!img.isConnected||!['images','documents'].includes(viewOf(agentId)))return;const url=previewURL(file,blob);if(url)img.src=url;};
+        const attach=blob=>{if(room!==agentId||!img.isConnected||rooms.file(room,file.id)?.file!==file.file)return;const url=previewURL(file,blob);if(url)img.src=url;};
         if(imageMime(file))void validateImage(file).then(data=>attach(data.blob),()=>{});
         else if(file.file.type==='image/svg+xml'&&file.file.size<=2097152)attach(file.file);
       }
@@ -512,12 +512,12 @@ export function mountApp({
   }
   function favoriteMessages(a) {
     const query = normalizeQuery(queryOf(a?.id ?? null, 'favorites'));
-    return records(a).filter(m => m.favorite &&
+    return records(a).filter(m => (m.favorite||m.files?.some(f=>f.favorite)) &&
       normalizeQuery([messageText(m), ...(m.files ?? []).map(f=>f.name)].join(' ')).includes(query));
   }
   function fileMarkup(file) {
     const preview = (imageMime(file)||file.file?.type==='image/svg+xml') ? '<img data-preview="'+esc(file.id)+'" alt="">' : '';
-    return '<button type="button" data-act="'+(canPreviewMarkdown(file)?'previewMarkdown:':attachmentKind(file)==='image'?'openAttachment:':'downloadFile:')+esc(file.id)+'" title="'+esc(file.name)+
+    return '<button type="button" data-act="'+(canPreviewMarkdown(file)?'previewMarkdown:':attachmentKind(file)==='image'?'openAttachment:':'downloadFile:')+esc(file.id)+'" data-file-operation="'+esc(file.id)+'" title="'+esc(file.name)+
       '" aria-label="'+esc(t(attachmentKind(file)==='download'?'downloadMessage':'viewAttachment')+': '+file.name)+'">'+preview+
       attachmentContent(file,lang)+'</button>';
   }
@@ -532,7 +532,7 @@ export function mountApp({
   }
   function renderGallery() {
     const host = $('#gallery');
-    const columns = viewOf(agentId) === 'images' ? Math.max(1, Math.floor((host.clientWidth + 8) / 108)) : 1;
+    const columns = viewOf(agentId) === 'images' ? Math.max(1, Math.floor((host.clientWidth + 6) / 112)) : 1;
     galleryColumns = columns;
     const rows = [];
     for (let i = 0; i < galleryFiles.length; i += columns) rows.push(galleryFiles.slice(i, i + columns));
@@ -552,7 +552,7 @@ export function mountApp({
         }});
       if (typeof ResizeObserver !== 'undefined') {
         libraryResize = new ResizeObserver(() => {
-          const columns = view === 'images' ? Math.max(1, Math.floor((gallery.clientWidth + 8) / 108)) : 1;
+          const columns = view === 'images' ? Math.max(1, Math.floor((gallery.clientWidth + 6) / 112)) : 1;
           if (columns !== galleryColumns) renderGallery();
         });
         libraryResize.observe(gallery);
@@ -576,7 +576,7 @@ export function mountApp({
         '<div class="messages"><div class="chatinner"><p class="small execution-status" id="chatStatus"></p>' +
         '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
         composerMarkup({t,L})+'<div id="messageControls"></div></div>';
-      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onMount:node=>void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})});
+      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onUnmount:node=>{if(previewObserver)for(const img of node.querySelectorAll('[data-preview]'))previewObserver.unobserve(img)},onMount:node=>{observePreviews(node);void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})}});
       chatLanguage = lang;
     }
     const changedRoom = newShell || chatRoom !== id;
@@ -627,10 +627,11 @@ export function mountApp({
     };
     $('#files').onchange = e => {
       const picked=Array.from(e.target.files);e.target.value='';
-      if(pickerRoom!==undefined&&pickerRoom!==agentId){pickerRoom=undefined;return}
-      pickerRoom=undefined;addLocalAttachments(picked);
+      if(pickerRoom!==undefined&&pickerRoom!==agentId){pickerRoom=pickerMessage=undefined;return}
+      const target=pickerMessage;pickerRoom=pickerMessage=undefined;
+      if(target!==undefined&&target!==null){if(addToCollection(target,picked))openAttachmentCollection(target);}else addLocalAttachments(picked);
     };
-    $('#files').oncancel=()=>{pickerRoom=undefined};
+    $('#files').oncancel=()=>{pickerRoom=pickerMessage=undefined};
     input.onpaste=e=>{const files=Array.from(e.clipboardData?.files||[]);if(files.length){e.preventDefault();addLocalAttachments(files);const text=e.clipboardData.getData('text/plain');if(text){input.setRangeText(text,input.selectionStart,input.selectionEnd,'end');input.oninput()}}};
     const dock=$('.composer-dock');
     dock.ondragover=e=>{if(Array.from(e.dataTransfer?.types||[]).includes('Files'))e.preventDefault()};
@@ -641,7 +642,7 @@ export function mountApp({
       sky();
     }
   }
-  let pickerRoom;
+  let pickerRoom,pickerMessage;
   const draftFiles=()=>rooms.state(agentId).attachments;
   function addLocalAttachments(files){
     if(work!=='chat'||viewOf(agentId)!=='chat'||selection||authEnabled&&auth.getIdentity()?.type==='blacklist')return false;
@@ -654,27 +655,101 @@ export function mountApp({
     if($('#overlay').classList.contains('show')&&$('#settingsDialog').classList.contains('attachment-draft'))openAttachmentCollection(null);
     return true;
   }
-  function openAttachmentCollection(messageId=null){
-    if(work!=='chat'||selection)return false;
-    const room=agentId, draft=messageId===null;
-    const files=draft?draftFiles():rooms.message(room,messageId)?.files;
-    if(!files?.length)return false;
-    const extra=(draft?UI.btn('clip',t('attach'),'file'):'')+UI.btn('download',t('downloadCollection'),'attachmentZip');
-    UI.modal(UI.title(esc(t('attachmentCollection')),extra)+'<p class="small">'+esc(t('attachmentCount').replace('{n}',files.length)+' · '+attachmentSize(totalBytes(files),lang))+'</p><div class="attachment-list">'+
-      files.map((f,i)=>'<div class="attachment-row">'+attachmentRow(f,t,lang,'collectionFile:'+f.id)+(draft?UI.btn('trash',t('removeAttachment'),'collectionRemove:'+i):'')+UI.btn('download',t('downloadMessage'),'attachmentDownload:'+f.id)+'</div>').join('')+'</div>',false,'modal-stage-attachments'+(draft?' attachment-draft':''));
-    collectionContext={room,messageId,files:[...files]};UI.onModalDispose(()=>{collectionContext=null});logger.emit('attachment.collection.opened',{count:files.length},{outcome:'ok'});return true;
+  const filesFor=(messageId,room=agentId)=>messageId===null?rooms.state(room).attachments:rooms.message(room,messageId)?.files;
+  const editable=()=>work==='chat'&&!selection&&!(authEnabled&&auth.getIdentity()?.type==='blacklist');
+  function replaceFiles(messageId,files,room=agentId){
+    if(room!==agentId||!editable()||files.length>attachmentLimits.count||totalBytes(files)>attachmentLimits.bytes){toast(t('attachmentLimit'));return false;}
+    const current=[...(filesFor(messageId,room)||[])],next=new Map(files.map(f=>[f.id,f]));
+    if(!rooms.replaceAttachments(room,messageId,files))return false;
+    for(const f of current){const replacement=next.get(f.id);if(!replacement||replacement.file!==f.file){const cached=previews.get(f.id);if(cached){URL.revokeObjectURL(cached.url);previews.delete(f.id);previewBytes-=cached.size;}}}
+    messageChanged();composer();return true;
+  }
+  function addToCollection(messageId,files){
+    const existing=filesFor(messageId);if(!existing||!files.length||files.some(f=>!(f instanceof Blob)||typeof f.name!=='string'))return false;
+    const next=[...existing,...files.map(file=>({id:String(++fileSequence),name:file.name,file}))];
+    if(!replaceFiles(messageId,next))return false;
+    logger.emit('attachment.added',{count:files.length,bytes:files.reduce((n,f)=>n+f.size,0)});return true;
   }
   let collectionContext=null;
-  function findAttachment(id){return draftFiles().find(f=>f.id===id)||rooms.file(agentId,id)}
-  function openAttachment(id,fromCollection=false){
+  function openAttachmentCollection(messageId=null,mode=null,selected=new Set()){
     if(work!=='chat'||selection)return false;
-    const file=findAttachment(id);if(!file?.file)return false;
-    const context=fromCollection&&collectionContext?.room===agentId?collectionContext:null;
-    const room=agentId,back=context?()=>{if(agentId===room)openAttachmentCollection(context.messageId)}:null;
+    const room=agentId,files=filesFor(messageId);if(!files?.length)return false;
+    const picked=files.filter(f=>selected.has(f.id)),canEdit=editable();
+    const text=(key,act,disabled=false)=>'<button type="button" class="choice" data-act="'+act+'" '+(disabled?'disabled':'')+'>'+esc(t(key))+'</button>';
+    const confirm=mode?'<button type="button" class="choice" data-act="collectionConfirm" '+(!picked.length?'disabled':'')+'>'+esc(t(mode==='remove'?'removeSelected':'downloadSelected').replace('{n}',picked.length))+'</button>':'';
+    UI.modal('<div class="row attachment-header"><strong class="grow">'+esc(t('attachmentCollection'))+'</strong>'+(mode?text(picked.length===files.length?'historyDeselectAll':'historySelectAll','collectionAll'):UI.btn('close',t('close'),'close'))+'</div>'+
+      '<p class="small">'+esc(t('attachmentCount').replace('{n}',files.length)+' · '+attachmentSize(totalBytes(files),lang))+'</p>'+
+      (mode?'<p class="small" aria-live="polite">'+esc(t('selectionFiles').replace('{n}',picked.length)+' · '+attachmentSize(totalBytes(picked),lang))+'</p>':'')+
+      '<div class="attachment-list">'+files.map(f=>'<div class="attachment-row">'+(mode?
+       '<label class="attachment-select-row">'+attachmentContent(f,lang)+'<input type="checkbox" data-collection-pick="'+esc(f.id)+'" '+(selected.has(f.id)?'checked':'')+' aria-label="'+esc(f.name)+'"></label>':
+       attachmentRow(f,t,lang,'collectionFile:'+f.id))+'</div>').join('')+'</div>'+
+      '<div class="attachment-footer">'+text('addFiles','collectionAdd',!canEdit||!!mode)+(mode==='download'?confirm:text('downloadMessage','collectionMode:download',!!mode))+
+      (mode==='remove'?confirm:text('removeAttachment','collectionMode:remove',!canEdit||!!mode))+text(mode?'cancel':'close',mode?'collectionCancel':'close')+'</div>',
+      false,'modal-stage-attachments'+(messageId===null?' attachment-draft':''));
+    collectionContext={room,messageId,files:[...files],mode,selected:new Set(selected)};
+    UI.onModalDispose(()=>{collectionContext=null});
+    for(const input of document.querySelectorAll('[data-collection-pick]'))input.onchange=()=>{
+      const c=collectionContext;if(!c||c.room!==agentId)return;const next=new Set(c.selected);input.checked?next.add(input.dataset.collectionPick):next.delete(input.dataset.collectionPick);
+      openAttachmentCollection(c.messageId,c.mode,next);
+      [...document.querySelectorAll('[data-collection-pick]')].find(el=>el.dataset.collectionPick===input.dataset.collectionPick)?.focus();
+    };
+    if(!mode)logger.emit('attachment.collection.opened',{count:files.length},{outcome:'ok'});return true;
+  }
+  function findAttachment(id){return draftFiles().find(f=>f.id===id)||rooms.file(agentId,id)}
+  function fileTarget(id){
+    const room=agentId,messageId=rooms.attachmentOwner(room,id),file=findAttachment(id);
+    if(messageId===undefined||!file)return null;
+    return {room,messageId,file};
+  }
+  function changeFile(target,replacement){
+    if(target.room!==agentId||!editable()||findAttachment(target.file.id)!==target.file){toast(t('fileChanged'));return false;}
+    const files=filesFor(target.messageId,target.room);if(!files)return false;
+    const ok=replaceFiles(target.messageId,files.flatMap(f=>f.id===target.file.id?(replacement?[replacement]:[]):[f]),target.room);
+    if(ok&&replacement)logger.emit('attachment.updated',{count:1},{outcome:'ok'});return ok;
+  }
+  function openFileOperations(id){
+    if(work!=='chat'||selection)return;
+    const target=fileTarget(id);if(!target)return;
+    const {file,messageId}=target,kind=attachmentKind(file),context=collectionContext?.room===agentId?collectionContext:null;
+    const back=context?()=>openAttachmentCollection(context.messageId):()=>UI.close();
+    const item=(glyph,key,action,disabled=false,pressed=null)=>'<button type="button" data-file-action="'+action+'" '+(disabled?'disabled':'')+(pressed===null?'':' aria-pressed="'+pressed+'"')+'>'+icon(glyph)+'<span>'+esc(t(key))+'</span></button>';
+    const canEdit=editable(),items=[];
+    if(kind!=='download')items.push(item(kind==='image'?'image':'document','viewAttachment','view'));
+    if(kind==='markdown')items.push(item('edit','editFile','edit',!canEdit));
+    items.push(item('trash','historyDelete','delete',!canEdit),item('download','downloadMessage','download'));
+    if(messageId!==null)items.push(item('bookmark','favorite','favorite',!canEdit,!!file.favorite));
+    if(kind==='markdown'||file.file.type==='text/plain'||imageMime(file)==='image/png')items.push(item('copy','copyFile','copy'));
+    items.push(item('rename','renameFile','rename',!canEdit));
+    UI.modal('<div class="message-ops">'+UI.title(esc(t('fileActions')+' · '+file.name))+'<div class="file-op-grid">'+items.join('')+'</div></div>',false,'modal-stage-file-actions');
+    if(context)$('#settingsDialog .row button').onclick=e=>{e.stopPropagation();back();};
+    for(const btn of document.querySelectorAll('[data-file-action]'))btn.onclick=async()=>{
+      if(target.room!==agentId||findAttachment(id)!==file){toast(t('fileChanged'));return;}
+      switch(btn.dataset.fileAction){
+        case 'view':case 'edit':openAttachment(id,false,btn.dataset.fileAction==='edit',context);break;
+        case 'download':downloadLocal(file.file,file.name);break;
+        case 'favorite':if(changeFile(target,{...file,favorite:!file.favorite}))back();break;
+        case 'delete':
+          UI.modal(UI.title(esc(file.name))+'<p>'+esc(t('removeAttachment'))+'?</p><div class="history-actions">'+UI.choice(t('cancel'),'close')+'<button type="button" id="fileRemoveConfirm" class="choice">'+esc(t('historyConfirm'))+'</button></div>',false,'modal-stage-file-delete');
+          $('#fileRemoveConfirm').onclick=()=>{if(changeFile(target,null)){logger.emit('attachment.removed',{count:1});if(context&&!openAttachmentCollection(context.messageId))UI.close();else if(!context)UI.close();}};break;
+        case 'rename':
+          UI.modal(UI.title(esc(t('renameFile')))+'<form id="fileRenameForm" class="agent-rename-form"><input id="fileRename" maxlength="240" required aria-label="'+esc(t('renameFile'))+'"><div class="history-actions">'+UI.choice(t('cancel'),'close')+'<button type="submit" class="choice">'+esc(t('save'))+'</button></div></form>',false,'modal-stage-file-rename');
+          $('#fileRename').value=file.name;$('#fileRenameForm').onsubmit=e=>{e.preventDefault();const name=$('#fileRename').value.trim();if(!name||/[\\/\u0000-\u001f]/.test(name))return;if(changeFile(target,{...file,name,file:new File([file.file],name,{type:file.file.type,lastModified:file.file.lastModified})}))back();};break;
+        case 'copy':try{if(imageMime(file)==='image/png'){const data=await validateImage(file);await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else await navigator.clipboard.writeText(await file.file.text());toast(t('copiedMessage'));}catch{toast(t('copyFailed'))}break;
+      }
+    };
+  }
+  function openAttachment(id,fromCollection=false,edit=false,priorContext=null){
+    if(work!=='chat'||selection)return false;
+    const target=fileTarget(id);if(!target?.file?.file)return false;
+    const {file,room,messageId}=target;
+    const context=priorContext||(fromCollection&&collectionContext?.room===agentId?collectionContext:null);
+    const back=context?()=>{if(agentId===room&&!openAttachmentCollection(context.messageId))UI.close()}:null;
     const kind=attachmentKind(file);
-    if(kind==='markdown')void openMarkdownFile(file,{t,logger,toast,back});
-    else if(kind==='image'){
-      const source=context?.files||(draftFiles().some(f=>f.id===id)?draftFiles():rooms.files(agentId));
+    if(kind==='markdown'){
+      const save=editable()?updated=>{const ok=changeFile(target,{...target.file,file:updated});if(ok){target.file=findAttachment(id);toast(t('fileSaved'));}return ok;}:null;
+      void openMarkdownFile(file,{t,logger,toast,back,locale:lang,save,edit});
+    }else if(kind==='image'){
+      const source=context?.files||(messageId===null?draftFiles():viewOf(agentId)==='images'?rooms.files(agentId):filesFor(messageId));
       const images=source.filter(f=>attachmentKind(f)==='image');
       openImageViewer(images,images.findIndex(f=>f.id===id),{t,locale:lang,back,logger});
     }else downloadLocal(file.file,file.name);
@@ -812,15 +887,22 @@ export function mountApp({
     attachmentDraft:()=>openAttachmentCollection(null),
     attachmentCollection:id=>openAttachmentCollection(id),
     collectionFile:id=>openAttachment(id,true),
-    attachmentDownload:id=>{const file=findAttachment(id);if(file)downloadLocal(file.file,file.name)},
-    attachmentZip:()=>{const c=collectionContext;if(c?.room===agentId)void downloadMessages([{id:'attachments',files:c.files}],t,L).catch(()=>toast(t('batchFailed')))},
-    collectionRemove:i=>{if(collectionContext?.room!==agentId||collectionContext.messageId!==null)return;if(rooms.removeAttachment(agentId,+i))logger.emit('attachment.removed',{count:1});composer();if(!openAttachmentCollection(null))UI.close()},
+    attachmentDownload:id=>{const f=findAttachment(id);if(f)downloadLocal(f.file,f.name)},
+    collectionAdd:()=>{const c=collectionContext;if(!c||c.room!==agentId||!editable())return;pickerRoom=agentId;pickerMessage=c.messageId;$('#files').click()},
+    collectionMode:mode=>{const c=collectionContext;if(c?.room===agentId&&['remove','download'].includes(mode))openAttachmentCollection(c.messageId,mode)},
+    collectionAll:()=>{const c=collectionContext;if(c?.room===agentId&&c.mode)openAttachmentCollection(c.messageId,c.mode,c.selected.size===c.files.length?new Set():new Set(c.files.map(f=>f.id)))},
+    collectionCancel:()=>{const c=collectionContext;if(c?.room===agentId)openAttachmentCollection(c.messageId)},
+    collectionConfirm:()=>{const c=collectionContext;if(!c||c.room!==agentId||!c.selected.size)return;
+      const files=filesFor(c.messageId);if(!files||c.files.some(f=>!files.includes(f))){toast(t('fileChanged'));return;}
+      if(c.mode==='download'){void downloadMessages([{id:'attachments',files:files.filter(f=>c.selected.has(f.id))}],t,L).catch(()=>toast(t('batchFailed')));openAttachmentCollection(c.messageId);}
+      if(c.mode==='remove'&&replaceFiles(c.messageId,files.filter(f=>!c.selected.has(f.id)))){logger.emit('attachment.removed',{count:c.selected.size});if(!openAttachmentCollection(c.messageId))UI.close();}
+    },
     downloadFile: id => {
       if (!['images','documents'].includes(viewOf(agentId))) return;
       const file = rooms.file(agentId, id);
       if (file) downloadLocal(file.file, file.name);
     },
-    file: () => {pickerRoom=agentId;$('#files').click()},
+    file: () => {pickerRoom=agentId;pickerMessage=undefined;$('#files').click()},
     enter: () => {
       enterSend = !enterSend;
       store.set('enter4', enterSend);

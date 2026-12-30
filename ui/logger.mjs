@@ -22,6 +22,7 @@ const specs = {
   'binding.created': ['binding', 'info', {bindingType:oneOf('API Key','MCP','CLI')}],
   'binding.removed': ['binding', 'info', {bindingType:oneOf('API Key','MCP','CLI')}],
   'attachment.added': ['attachments', 'info', {count, bytes:count}],
+  'attachment.updated': ['attachments', 'info', {count}],
   'attachment.removed': ['attachments', 'info', {count}],
   'attachment.collection.opened':['attachments','info',{count}],
   'image.document.opened':['attachments','info',{}],

@@ -27,8 +27,8 @@ export function attachmentContent(f,locale){
 }
 export function attachmentGroup(files,t,locale,action){
  const summary=t('attachmentCount').replace('{n}',String(files.length))+' · '+attachmentSize(totalBytes(files),locale);
- return '<button type="button" class="attachment-group" data-act="'+esc(action)+'" aria-haspopup="dialog" title="'+esc(summary)+'">'+icon('stack')+'<span class="attachment-meta"><strong>'+esc(t('attachmentCollection'))+'</strong><small>'+esc(summary)+'</small></span>'+icon('chevron')+'</button>';
+ return '<button type="button" class="attachment-group" data-act="'+esc(action)+'" aria-haspopup="dialog" title="'+esc(summary)+'">'+icon('stack')+'<span class="attachment-meta"><strong>'+esc(t('attachmentLabel'))+'</strong><small>'+esc(summary)+'</small></span>'+icon('chevron')+'</button>';
 }
-export function attachmentRow(f,t,locale,action){
- return '<button type="button" class="attachment-hit" data-act="'+esc(action)+'" title="'+esc(f.name)+'">'+attachmentContent(f,locale)+'</button>';
+export function attachmentRow(f,t,locale,action,preview=false){
+ return '<button type="button" class="attachment-hit'+(preview?' attachment-image':'')+'" data-act="'+esc(action)+'" data-file-operation="'+esc(f.id)+'" title="'+esc(f.name)+'">'+(preview?'<img data-preview="'+esc(f.id)+'" alt="">':'')+attachmentContent(f,locale)+'</button>';
 }

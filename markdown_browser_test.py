@@ -115,6 +115,7 @@ try:
             page.locator('[data-act="chatMenu"]').click()
             page.locator('[data-act="chatView:documents"]').click()
             page.locator('[data-act^="previewMarkdown:"]').click()
+            page.locator('[data-file-action="view"]').click()
             expect(page.locator("#mdDocumentBody h1")).to_have_text("File heading")
             expect(page.locator("#mdDocumentBody strong").first).to_have_text("File body")
             expect(page.locator("#mdDocumentBody .mdCopy")).to_have_count(4)

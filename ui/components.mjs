@@ -51,6 +51,11 @@ Object.entries({
   copy: 'M8 8h12v12H8z M4 16V4h12',
   stack: 'M7 3h12v13M5 6h12v13M3 9h12v12H3z M6 13h6M6 17h4',
   chevron: 'm9 6 6 6-6 6',
+  toc: 'M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10',
+  source: 'm8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16',
+  save: 'M4 3h13l3 3v15H4zM8 3v7h8V3M8 21v-7h8v7',
+  up: 'm6 15 6-6 6 6',
+  down: 'm6 9 6 6 6-6',
   back: 'M20 12H4m6-6-6 6 6 6'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');
 let modalOrigin = null, modalStage = null, modalCloseLabel = 'Close', modalDispose = null;
