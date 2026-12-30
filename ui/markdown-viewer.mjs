@@ -13,9 +13,9 @@ export async function openMarkdownFile(file,{t,logger,toast,back,save,locale='zh
     '<div class="md-view-meta" title="'+esc(file.name)+'"><strong>'+esc(file.name)+'</strong><small id="mdSize">'+attachmentSize(file.file.size,locale)+'</small></div><div class="md-view-right">'+button('mdDownload','download',t('downloadMessage'))+button('mdClose','close',t('close'))+'</div></header>'+
     '<div class="md-view-main"><article id="mdDocumentBody" class="markdown-body"></article><textarea id="mdSource" readonly hidden aria-label="'+esc(t('markdownSource'))+'" spellcheck="false"></textarea><nav id="mdOutlinePanel" hidden tabindex="-1" aria-label="'+esc(t('markdownOutline'))+'"></nav><p role="status" id="mdStatus">'+esc(t('markdownLoading'))+'</p></div>'+
     '<footer id="mdDocumentControls">'+button('mdSave','save',t('save'),'disabled')+button('mdMode','source',t('markdownSource'),'disabled aria-pressed="false"')+
-    '<div class="md-search"><input id="mdSearch" type="search" maxlength="128" placeholder="'+esc(t('findInDocument'))+'" aria-label="'+esc(t('findInDocument'))+'" autocomplete="off" disabled><small id="mdCount" aria-live="polite"></small></div>'+
+    '<div class="md-search"><input id="mdSearch" type="text" inputmode="search" enterkeyhint="search" spellcheck="false" maxlength="128" placeholder="'+esc(t('findInDocument'))+'" aria-label="'+esc(t('findInDocument'))+'" autocomplete="off" disabled><small id="mdCount" aria-live="polite"></small>'+button('mdClear','clear',t('clearSearch'),'hidden')+'</div>'+
     button('mdPrev','up',t('previousMatch'),'disabled')+button('mdFind','down',t('nextMatch'),'disabled')+'</footer>',false,'modal-stage-markdown markdown-dialog');
-  const dialog=$('#settingsDialog'),status=$('#mdStatus'),body=$('#mdDocumentBody'),sourceEl=$('#mdSource'),outline=$('#mdOutline'),panel=$('#mdOutlinePanel'),mode=$('#mdMode'),saveBtn=$('#mdSave'),search=$('#mdSearch'),count=$('#mdCount'),prev=$('#mdPrev'),next=$('#mdFind');
+  const dialog=$('#settingsDialog'),status=$('#mdStatus'),body=$('#mdDocumentBody'),sourceEl=$('#mdSource'),outline=$('#mdOutline'),panel=$('#mdOutlinePanel'),mode=$('#mdMode'),saveBtn=$('#mdSave'),search=$('#mdSearch'),count=$('#mdCount'),clear=$('#mdClear'),prev=$('#mdPrev'),next=$('#mdFind');
   let disposed=false,timer;
   const live=()=>!disposed&&body.isConnected&&!body.closest('[inert]');
   $('#mdClose').onclick=()=>back?back():UI.close();
@@ -63,7 +63,7 @@ export async function openMarkdownFile(file,{t,logger,toast,back,save,locale='zh
       if(!roots.length){const empty=document.createElement('p');empty.className='md-outline-empty';empty.textContent=t('outlineEmpty');panel.append(empty)}
       panel.scrollTop=priorScroll;
     }
-    function readout(){prev.disabled=next.disabled=!matches.length;count.textContent=search.value.trim()?(matches.length?(at<0?'':(at+1)+'/')+matches.length+(truncated?'+':''):'0/0'):'';count.title=count.textContent;}
+    function readout(){prev.disabled=next.disabled=!matches.length;count.textContent=search.value.trim()?(matches.length?(at<0?'':(at+1)+'/')+matches.length+(truncated?'+':''):'0/0'):'';count.title=count.textContent;count.hidden=!count.textContent;clear.hidden=!search.value;}
     function scan(){
       clearTimeout(timer);if(!live())return;searchDirty=false;clearDocumentMatches(body);at=-1;
       ({matches,truncated}=scanDocumentMatches(body,sourceEl.value,search.value,raw));readout();
@@ -81,12 +81,13 @@ export async function openMarkdownFile(file,{t,logger,toast,back,save,locale='zh
       raw=nextMode;sourceEl.hidden=!raw;body.hidden=raw;mode.setAttribute('aria-pressed',String(raw));mode.title=t(raw?'markdownPreview':'markdownSource');mode.setAttribute('aria-label',mode.title);
       if(!raw)render();scan();(raw?sourceEl:body).scrollTop=scroll[raw?'source':'preview'];
     }
-    function schedule(){searchDirty=true;clearTimeout(timer);timer=setTimeout(scan,100)}
+    function schedule(){clear.hidden=!search.value;searchDirty=true;clearTimeout(timer);timer=setTimeout(scan,100)}
     outline.onclick=()=>{if(panel.hidden&&raw)render();toggleOutline(panel.hidden,true)};
     mode.onclick=()=>{try{switchMode()}catch{raw=true;sourceEl.hidden=false;body.hidden=true;toast?.(t('markdownUnavailable'))}};
     sourceEl.oninput=()=>{dirty=sourceEl.value!==source;saveBtn.disabled=!dirty||!save;if(search.value)schedule()};
     saveBtn.onclick=()=>{if(!save||!dirty)return;const updated=new File([sourceEl.value],file.name,{type:'text/markdown',lastModified:Date.now()});if(updated.size>2097152){toast?.(t('attachmentLimit'));return;}if(!save(updated))return;file={...file,file:updated};source=sourceEl.value;dirty=false;saveBtn.disabled=true;$('#mdSize').textContent=attachmentSize(updated.size,locale);};
     search.oninput=schedule;
+    clear.onclick=()=>{search.value='';scan();search.focus({preventScroll:true})};
     search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();step(e.shiftKey?-1:1)}};
     prev.onclick=()=>step(-1);next.onclick=()=>step(1);
     render();mode.disabled=search.disabled=outline.disabled=false;status.textContent='';readout();

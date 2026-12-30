@@ -13,6 +13,9 @@ export function balancedRows(items, max=5) {
     const row=items.slice(at,at+size);at+=size;return row;
   });
 }
+export function operationGrid(items) {
+  return '<div class="file-op-grid">'+balancedRows(items).map(row=>'<div class="file-op-row">'+row.join('')+'</div>').join('')+'</div>';
+}
 export function messageText(message,t,L) {
   return message.text ?? '';
 }
@@ -45,7 +48,7 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
   function edit(m){
     const id=m.id;
     UI.modal(UI.title(esc(t('editMessage')))+'<form id="messageEditForm" class="agent-rename-form"><textarea id="messageEditText" rows="5" aria-label="'+esc(t('editMessage'))+
-      '"></textarea><div class="history-actions"><button type="button" class="choice" data-act="close">'+esc(t('cancel'))+'</button><button class="choice" type="submit">'+esc(t('save'))+'</button></div></form>',false,'modal-stage-message-edit');
+      '"></textarea><div class="history-actions compact-actions">'+UI.btn('back',t('cancel'),'close','attachment-control')+'<button class="attachment-control" type="submit" aria-label="'+esc(t('save'))+'" title="'+esc(t('save'))+'">'+icon('check')+'</button></div></form>',false,'modal-stage-message-edit');
     const input=$('#messageEditText');input.value=messageText(m,t,L);input.focus({preventScroll:true});
     $('#messageEditForm').onsubmit=e=>{e.preventDefault();const latest=getMessage(id);if(!latest||(!input.value.trim()&&!latest.files?.length))return;if(updateMessage(id,{text:input.value})){UI.close();changed()}};
   }
@@ -54,7 +57,7 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
     target={id,record:m};
     const options=[item('edit',t('editMessage'),'edit',!m.text&&!m.files?.length),item('trash',t('historyDelete'),'delete'),item('download',t('downloadMessage'),'download'),
       item('bookmark',t('favorite'),'favorite',false,!!m.favorite),item('copy',t('copyMessage'),'copy')];
-    UI.modal('<div class="message-ops">'+UI.title(esc(t('messageActions')))+'<div class="file-op-grid">'+options.join('')+'</div></div>',false,'modal-stage-message-actions');
+    UI.modal('<div class="message-ops">'+UI.title(esc(t('messageActions')))+operationGrid(options)+'</div>',false,'modal-stage-message-actions');
   }
   const operationNode='[data-message-id], [data-file-operation], .message-attachments .attachment-group';
   const dispatch=node=>{const action=node.dataset.act||'';if(node.dataset.fileOperation)openFile(node.dataset.fileOperation);else if(action.startsWith('attachmentCollection:'))openCollection(action.split(':')[1]);else open(node.dataset.messageId)};

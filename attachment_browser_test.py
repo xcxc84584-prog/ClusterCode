@@ -24,6 +24,8 @@ try:
                 {"name":"report.pdf","mimeType":"application/pdf","buffer":b"pdf fixture"}])
             page.locator("#chips .attachment-group").click()
             expect(page.locator(".attachment-list .attachment-row")).to_have_count(3)
+            assert page.locator(".attachment-footer button").evaluate_all("els=>els.every(e=>e.offsetWidth===44&&e.offsetHeight===44)")
+            assert page.locator('.attachment-footer [data-act="close"] svg path').get_attribute("d")!=page.locator('.attachment-footer [data-act="collectionMode:remove"] svg path').get_attribute("d")
             page.locator('[data-act="collectionMode:remove"]').click()
             page.locator("[data-collection-pick]").nth(2).check()
             page.locator('[data-act="collectionConfirm"]').click()
@@ -84,6 +86,15 @@ try:
             assert page.locator("#mdSearch").bounding_box()["width"]>=80
             page.locator("#mdSearch").click();page.locator("#mdSearch").fill("hello world")
             expect(page.locator("#mdCount")).to_have_text("2")
+            assert page.locator("#mdSearch").evaluate("e=>getComputedStyle(e).outlineStyle")== "none"
+            assert page.locator(".md-search").evaluate("""e=>{const [a,b,c]=[e.querySelector('input'),e.querySelector('small'),e.querySelector('button')].map(x=>x.getBoundingClientRect());return a.width>35&&a.right<=b.left&&b.right<=c.left&&c.right<=e.getBoundingClientRect().right}""")
+            page.locator("#mdClear").click()
+            expect(page.locator("#mdSearch")).to_have_value("")
+            expect(page.locator("#mdCount")).to_be_hidden()
+            expect(page.locator("#mdClear")).to_be_hidden()
+            expect(page.locator(".md-match")).to_have_count(0)
+            page.locator("#mdSearch").fill("hello world")
+            expect(page.locator("#mdCount")).to_have_text("2")
             expect(page.locator("#mdOutlinePanel")).to_be_hidden()
             page.locator("#mdFind").click();expect(page.locator("#mdCount")).to_have_text("1/2")
             assert page.locator(".md-match[data-current]").count()==2 # spans inline bold boundary
@@ -103,7 +114,11 @@ try:
             page.locator("#mdMode").click();expect(page.locator("#mdDocumentBody h1")).to_have_text("Updated")
             page.locator("#mdClose").click();expect(page.locator(".attachment-list .attachment-row")).to_have_count(4)
             page.locator(".attachment-hit",has_text="notes.md").click()
-            page.locator('[data-file-action="rename"]').click();page.locator("#fileRename").fill("renamed.md")
+            page.locator('[data-file-action="rename"]').click()
+            assert page.locator("#fileRename").evaluate("el=>el.getBoundingClientRect().height")>=40
+            assert page.locator(".compact-actions button").evaluate_all("els=>els.every(e=>e.offsetWidth===44&&e.offsetHeight===44)")
+            assert page.locator(".compact-actions button").first.get_attribute("type")=="button"
+            page.locator("#fileRename").fill("renamed.md")
             page.locator("#fileRenameForm").press("Enter")
             expect(page.locator(".attachment-hit",has_text="renamed.md")).to_have_count(1)
             page.locator('[data-act="collectionMode:remove"]').click()
@@ -125,8 +140,14 @@ try:
             assert row.locator(".msg .attachment-image").count()==0
             row.locator(".attachment-image").click()
             expect(page.locator('[data-file-action="view"]')).to_be_visible()
-            assert page.locator(".file-op-grid button").evaluate_all("els=>els.every(e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'&&e.getBoundingClientRect().height<=60)")
-            page.keyboard.press("Escape")
+            assert page.locator(".file-op-grid button").evaluate_all("els=>els.every(e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'&&e.offsetHeight>=44&&e.offsetHeight<=60&&e.offsetWidth<=64&&e.offsetWidth>=44)")
+            assert page.locator(".file-op-row").evaluate_all("els=>els.every(e=>e.children.length<=5)&&Math.abs(els[0].children.length-els.at(-1).children.length)<=1")
+            page.locator('[data-file-action="delete"]').click()
+            assert page.locator(".compact-actions button").evaluate_all("els=>els.every(e=>e.offsetWidth===44&&e.offsetHeight===44)")
+            paths=page.locator("#settingsDialog .row button svg path,.compact-actions button svg path").evaluate_all("els=>els.map(e=>e.getAttribute('d'))")
+            assert len(paths)==3 and len(set(paths))==3
+            page.locator('.compact-actions [data-act="close"]').click()
+            expect(row.locator(".attachment-image")).to_be_visible()
             if width<900:
                 row.locator(".attachment-image").tap()
                 expect(page.locator("#imageContent")).to_be_visible()

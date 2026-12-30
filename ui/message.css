@@ -144,12 +144,12 @@
 .attachment-list .attachment-hit,.attachment-select-row{border:1px solid color-mix(in srgb,var(--text) 40%,transparent);background:transparent;min-height:58px;border-radius:11px;padding:8px;width:100%}
 .attachment-select-row{display:flex;align-items:center;gap:8px;cursor:pointer}
 .attachment-select-row input{width:22px;height:22px;flex:none;accent-color:var(--accent)}
-.attachment-footer{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-.attachment-control{width:100%;height:44px}
+.attachment-footer,.history-actions.compact-actions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+.attachment-control,.history-actions.compact-actions .attachment-control{width:44px;height:44px;flex:0 0 44px}
 .history-actions .attachment-control{width:auto;min-width:44px}
 .attachment-control .icon svg{width:23px;height:23px}
-.file-op-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,72px),1fr));gap:2px;padding-top:6px}
-.file-op-grid button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;min-height:52px;padding:4px 3px;border-radius:8px;background:transparent;font-size:11px;text-align:center;white-space:nowrap}
+.file-op-grid{display:grid;gap:4px;padding-top:6px}.file-op-row{display:flex;justify-content:center;gap:4px;min-width:0}
+.file-op-grid button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;flex:0 0 min(64px,calc((100% - 16px)/5));min-width:0;min-height:48px;padding:4px 2px;border-radius:8px;background:transparent;font-size:11px;text-align:center;white-space:nowrap}
 .file-op-grid button>span:not(.icon){max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-op-grid button .icon{color:currentColor}
 .file-op-grid button:disabled{opacity:.4}
@@ -185,10 +185,18 @@
 .md-outline-branch{width:30px;height:44px;padding:0;display:grid;place-items:center}
 .md-outline-branch[aria-expanded=false] .icon{transform:rotate(-90deg)}
 .markdown-dialog #mdDocumentControls{border-top:1px solid var(--line);padding-bottom:max(6px,env(safe-area-inset-bottom))}
-.md-search{display:flex;align-items:center;flex:1;min-width:0;height:var(--md-control);border:1px solid color-mix(in srgb,var(--text) 38%,transparent);border-radius:10px;background:var(--bg);overflow:hidden}
-.markdown-dialog #mdSearch{flex:1;padding:5px 7px;min-width:0;width:0;height:100%;border:0;border-radius:0;font-size:16px;background:transparent}
-#mdCount{color:var(--muted);margin-right:4px;white-space:nowrap;font-size:10px}
-.md-match{background:var(--accent);color:var(--bg)}.md-match[data-current]{outline:2px solid var(--text)}
+.md-search{display:flex;align-items:center;flex:1;gap:3px;min-width:0;height:var(--md-control);padding-inline:6px 3px;border:1px solid color-mix(in srgb,var(--text) 38%,transparent);border-radius:10px;background:var(--bg)}
+.md-search:focus-within{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.markdown-dialog #mdSearch{flex:1 1 0;padding:4px 0;min-width:0;width:0;height:100%;border:0;border-radius:0;font-size:16px;background:transparent;appearance:none;color:var(--text);outline:none;box-shadow:none}
+#mdCount{flex:none;color:var(--muted);white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums;text-align:center;max-width:44%;overflow:hidden;text-overflow:ellipsis}
+#mdClear{display:grid;place-items:center;flex:0 0 26px;height:32px;border-radius:5px;color:var(--text);padding:0}
+#mdClear:focus-visible{outline-offset:-2px}
+#mdClear .icon,#mdClear svg{width:17px;height:17px;color:currentColor}
+#fileRename{min-height:40px;font-size:16px;padding:7px 9px;min-width:0}
+.dialog:is(.modal-stage-file-delete,.modal-stage-file-rename,.modal-stage-message-edit,.modal-stage-message-confirm)>.row strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dialog:is(.modal-stage-file-delete,.modal-stage-file-rename,.modal-stage-message-edit,.modal-stage-message-confirm) .row .iconbtn,.message-ops>.row .iconbtn{width:36px;height:36px}
+.dialog:is(.modal-stage-file-delete,.modal-stage-file-rename,.modal-stage-message-edit,.modal-stage-message-confirm) .row .iconbtn svg,.message-ops>.row .iconbtn svg{width:22px;height:22px;color:var(--text)}
+.md-match{background:color-mix(in srgb,var(--accent) 30%,var(--bg));color:var(--text);border-radius:2px}.md-match[data-current]{background:var(--accent);color:var(--bg)}
 @media(min-width:761px){#mdOutlinePanel{position:relative;order:-1;box-shadow:none;width:clamp(240px,30%,330px)}}
 @media(max-width:360px){.markdown-dialog{--md-control:40px}.md-view-left{min-width:0}.markdown-dialog .md-view-header,.markdown-dialog #mdDocumentControls{gap:4px;padding-inline:4px}}
 
