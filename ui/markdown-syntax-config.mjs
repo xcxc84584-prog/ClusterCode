@@ -66,4 +66,3 @@ export const syntax = Object.freeze({
     assembly: 'asm s cos'
   })
 });
-

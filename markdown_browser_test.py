@@ -34,6 +34,15 @@ try:
             draft.fill("**test bold**")
             page.locator('[data-act="submit"]').click()
             expect(page.locator(".msg.user .markdown-body strong")).to_have_text("test bold")
+            page.locator("#files").set_input_files({"name":"notes.md","mimeType":"text/markdown","buffer":b"# File heading\n\n**File body**"})
+            page.locator('[data-act="submit"]').click()
+            # Open the document library via the existing tools menu.
+            page.locator('[data-act="tools"]').click()
+            page.locator('[data-act="chatMenu"]').click()
+            page.locator('[data-act="chatView:documents"]').click()
+            page.locator('[data-act^="previewMarkdown:"]').click()
+            expect(page.locator("#mdDocumentBody h1")).to_have_text("File heading")
+            expect(page.locator("#mdDocumentBody strong")).to_have_text("File body")
             page.close()
         browser.close()
 finally:

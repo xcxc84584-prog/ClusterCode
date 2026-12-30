@@ -38,7 +38,7 @@ supplier provider probe -Capability google.oauth
 supplier provider probe -Capability database.identity
 supplier observations query -Minutes 60
 supplier metrics query -Minutes 60
-chart create -Id 1
+chart window create -Id 1
 chart axis set -Id 1 -X provider.observation.capability -Y provider.observation.p95ms
 parameter get -Id runtime.edge.providerProbeTimeoutMs
 ```
