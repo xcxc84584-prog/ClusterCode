@@ -112,6 +112,63 @@ def verify_source(browser,origin):
     page.close()
 
 
+def verify_password_prompt(browser, origin):
+    # Exercise the same top-layer dialog on narrow mobile, keyboard-height and desktop views.
+    locales = [
+        ('zh-TW',320,'管理員登入','管理員密碼','登入','取消','正在驗證身分…'),
+        ('en',1280,'Administrator sign-in','Administrator password','Sign in','Cancel','Verifying identity…'),
+        ('fr',390,'Connexion administrateur','Mot de passe administrateur','Se connecter','Annuler','Vérification de l’identité…'),
+        ('ja',390,'管理者ログイン','管理者パスワード','ログイン','キャンセル','本人確認中…'),
+        ('es',320,'Acceso de administrador','Contraseña de administrador','Iniciar sesión','Cancelar','Verificando identidad…'),
+        ('hi',320,'प्रशासक लॉगिन','प्रशासक पासवर्ड','लॉगिन','रद्द करें','पहचान सत्यापित हो रही है…')
+    ]
+    for index,(language,width,title,label,login,cancel,verifying) in enumerate(locales):
+        page=browser.new_page(viewport={'width':width,'height':820},reduced_motion='reduce')
+        page.add_init_script(f"localStorage.setItem('cluster-code.ui.lang', JSON.stringify('{language}'))")
+        page.route("**/ui/diagnosis-main.mjs",lambda route:route.fulfill(content_type="text/javascript",body="""
+          import {mountDiagnosis} from './diagnosis-ui.mjs';
+          window.loginCalls=0;
+          mountDiagnosis({source:{login:async(password)=>{
+            window.loginCalls++;await new Promise(r=>setTimeout(r,1200));
+            if(password!=='fixture-only-password')throw Object.assign(Error('Invalid administrator credentials.'),{code:'INVALID_CREDENTIALS'});
+            return {mode:'admin',identity:{role:'admin'}};
+          },execute:async()=>({status:'unexpected-follow-up'})}});
+        """))
+        page.goto(origin+ROUTE+"diagnosis/")
+        editor=page.locator('#diagInput');output=page.locator('#diagOutput');progress=page.locator('#diagProgress')
+        editor.fill('admin\nsystem api list');editor.press('Enter')
+        dialog=page.get_by_role('dialog',name=title);field=dialog.get_by_label(label)
+        expect(dialog).to_be_visible();expect(field).to_be_focused();expect(field).to_have_attribute('type','password')
+        assert dialog.evaluate("el=>getComputedStyle(el).animationName")=="none"
+        if index==0:
+            page.set_viewport_size({'width':width,'height':330})
+            page.wait_for_timeout(650) # Cross the progress threshold: waiting for input must not show it.
+        expect(progress).to_be_hidden()
+        boxes=[dialog.bounding_box(),field.bounding_box(),dialog.locator('label').bounding_box(),dialog.get_by_role('button',name=cancel).bounding_box(),dialog.get_by_role('button',name=login).bounding_box()]
+        panel,entry,labelbox,cancelbox,loginbox=boxes
+        assert panel['x']>=0 and panel['x']+panel['width']<=width
+        assert panel['y']>=0 and panel['y']+panel['height']<=page.viewport_size['height']
+        assert labelbox['y']+labelbox['height']<=entry['y']
+        assert entry['y']+entry['height']<=cancelbox['y'] and cancelbox['x']+cancelbox['width']<=loginbox['x']
+        field.fill('must-not-be-retained');dialog.get_by_role('button',name=cancel).click()
+        expect(dialog).to_have_count(0);expect(page.locator('#diagPromptLine')).not_to_have_attribute('aria-busy','true');expect(editor).to_be_focused()
+        assert page.evaluate('window.loginCalls')==0
+        expect(output).not_to_contain_text('unexpected-follow-up');expect(output).not_to_contain_text('must-not-be-retained')
+        if index in (0,1):
+            # Keyboard escape cancels; keyboard Enter submits the masked field exactly once.
+            editor.fill('/admin');editor.press('Enter');expect(dialog).to_be_visible();field.press('Escape')
+            expect(dialog).to_have_count(0);expect(page.locator('#diagPromptLine')).not_to_have_attribute('aria-busy','true')
+            editor.fill('/admin');editor.press('Enter');expect(dialog).to_be_visible();field.fill('bogus-fixture-password');field.press('Enter')
+            expect(dialog).to_have_count(0);expect(progress).to_contain_text(verifying);expect(progress).to_be_visible()
+            expect(page.locator('#diagPromptLine')).not_to_have_attribute('aria-busy','true');expect(output).to_contain_text('INVALID_CREDENTIALS')
+            expect(output).not_to_contain_text('bogus-fixture-password');assert page.evaluate('window.loginCalls')==1
+            editor.press('ArrowUp');expect(editor).not_to_contain_text('bogus-fixture-password')
+            editor.fill('/admin');editor.press('Enter');expect(dialog).to_be_visible();field.fill('fixture-only-password');field.press('Enter')
+            expect(progress).to_be_visible();expect(page.locator('#diagPromptLine')).not_to_have_attribute('aria-busy','true')
+            expect(output).to_contain_text('"mode": "admin"');expect(output).not_to_contain_text('fixture-only-password');assert page.evaluate('window.loginCalls')==2
+        page.close()
+
+
 def verify_admin(browser):
     # Real local management runtime, not an injected mock source.
     with tempfile.TemporaryDirectory() as state:
@@ -173,7 +230,9 @@ def verify_admin(browser):
             batch(page,["/logout","system api list -Id system.api.available"])
             expect(output).to_contain_text('"status": "signed-out"')
             assert output.inner_text().count("ADMIN_LOGIN_REQUIRED")==2
-            batch(page,['/admin "test-password-value"',"system api list -Id system.api.available"])
+            editor.fill('/admin\nsystem api list -Id system.api.available');editor.press('Enter')
+            field=page.locator('#diagPasswordField');expect(field).to_be_visible();field.fill('test-password-value');field.press('Enter')
+            expect(page.locator('#diagPromptLine')).not_to_have_attribute('aria-busy','true')
             assert output.inner_text().count('"status": "authenticated"')==2
             assert not errors,errors
             context.close()
@@ -196,6 +255,7 @@ if __name__=="__main__":
             for width in (1280,390,320):
                 verify(browser,origin,width)
             verify_source(browser,origin)
+            verify_password_prompt(browser,origin)
             verify_admin(browser)
             browser.close()
     finally:

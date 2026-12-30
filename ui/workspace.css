@@ -1,5 +1,5 @@
 /* Cluster-style continuous toolbar seam and independent resize divider. */
-:root{--top:58px;--seam:16px;--side:288px;--line:#383a40}
+:root{--top:58px;--seam:16px;--side:288px;--line:#383a40;--sidebar-slide:180ms}
 
 body{display:flex;flex-direction:column;min-height:0}
 
@@ -53,15 +53,17 @@ body.toolbar-collapsed .seamDown{display:block}
 
 .shell{position:relative;flex:1;height:auto;min-height:0;overflow:hidden}
 
-.sidebar{width:var(--side);flex:0 0 var(--side);height:100%;border:0;transition:margin-left .22s ease,opacity .18s ease}
+/* Move the actual panel edge, not just its opacity. Keep the panel in layout
+   on desktop so the workspace grows/shrinks with the same transition. */
+.sidebar{width:var(--side);flex:0 0 var(--side);height:100%;border:0;visibility:visible;transition:margin-left var(--sidebar-slide) var(--motion-ease),visibility 0s}
 
-.sidebar.hidden{display:flex;margin-left:calc(-1 * var(--side));opacity:0;pointer-events:none}
+.sidebar.hidden{display:flex;margin-left:calc(-1 * var(--side));pointer-events:none}
 
-body:not(.sidebar-open) .sidebar{visibility:hidden;transition:margin-left .22s ease,opacity .18s ease,visibility 0s .22s}
+body:not(.sidebar-open) .sidebar{visibility:hidden;transition-delay:0s,var(--sidebar-slide)}
 
 .resize{display:block;position:absolute;left:calc(var(--side) - 5px);right:auto;top:0;bottom:0;width:10px;z-index:4;cursor:col-resize;touch-action:none;visibility:hidden;pointer-events:none}
 
-body.sidebar-open .resize{visibility:visible;pointer-events:auto}
+body.sidebar-open .resize{visibility:visible;pointer-events:auto;transition:visibility 0s var(--sidebar-slide)}
 
 .resize:after{content:"";position:absolute;top:0;bottom:0;left:4px;width:1px;background:var(--line);transition:background .12s}
 
@@ -82,9 +84,9 @@ body.side-dragging .resize:after{transition:none}
 
   .brand,.logo{display:none}
 
-  .sidebar{position:absolute;top:0;bottom:0;left:0;width:var(--side);max-width:none;z-index:4;box-shadow:12px 0 30px #0005}
+  .sidebar{position:absolute;top:0;bottom:0;left:0;width:var(--side);max-width:none;z-index:4;box-shadow:12px 0 30px #0005;margin-left:0;transform:translateX(0);transition:transform var(--sidebar-slide) var(--motion-ease),visibility 0s}
 
-  .sidebar.hidden{margin-left:calc(-1 * var(--side))}
+  .sidebar.hidden{margin-left:0;transform:translateX(-100%)}
 
   .mobileback.show{display:block;position:absolute;inset:0 0 0 var(--side);z-index:3;background:#0004;backdrop-filter:blur(2px)}
 
@@ -107,7 +109,7 @@ body.side-dragging .resize:after{transition:none}
 .sidetabs{gap:2px;padding:7px 5px}
 }
 
-@media(prefers-reduced-motion:reduce){.toolbarClip,.toolbar,.sidebar,.resize:after{transition:none!important}
+@media(prefers-reduced-motion:reduce){.toolbarClip,.toolbar,.sidebar,.resize,.resize:after{transition:none!important}
 }
 
 :root{--top:60px;--seam:0px;--radius:15px;--button:44px;--curve:36px;--bg:#141414;--text:#fafafa}

@@ -19,6 +19,56 @@ def load_fixture(page):
     page.goto(f"http://127.0.0.1:{server.server_port}{ROUTE}")
 
 
+def verify_sidebar_motion(browser):
+    for width,height,reduced in ((390,844,False),(768,1024,False),(1280,720,False),(320,568,True)):
+        context=browser.new_context(viewport={"width":width,"height":height},reduced_motion="reduce" if reduced else "no-preference")
+        page=context.new_page()
+        load_fixture(page)
+        sidebar=page.locator("#sidebar")
+        toggle=page.locator("#sideToggle")
+        expect(toggle).to_be_visible()
+        if width>=900:
+            toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded","false")
+        # Wait for the previous close to settle by observing the actual CSS transition.
+        sidebar.evaluate("el=>Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{})))")
+        before=sidebar.evaluate("el=>({right:el.getBoundingClientRect().right,inert:el.inert})")
+        assert before["right"]<=1 and before["inert"]
+        result=page.evaluate("""async ({reduced})=>{
+          const el=document.querySelector('#sidebar'),workspace=document.querySelector('#workspace');
+          const x=()=>el.getBoundingClientRect().left, w=el.getBoundingClientRect().width;
+          const toggle=document.querySelector('#sideToggle'), initial=x();
+          toggle.click();getComputedStyle(el).visibility;
+          await new Promise(requestAnimationFrame);
+          const animation=el.getAnimations().find(a=>a.transitionProperty===(innerWidth<900?'transform':'margin-left'));
+          if (animation) {animation.pause();animation.currentTime=55;}
+          const middle=x(), opacity=getComputedStyle(el).opacity, workMiddle=workspace.getBoundingClientRect().left;
+          if (animation) {animation.play();await animation.finished;}
+          const end=x(), workEnd=workspace.getBoundingClientRect().left;
+          toggle.click();getComputedStyle(el).visibility;
+          await new Promise(requestAnimationFrame);
+          const closing=el.getAnimations().find(a=>a.transitionProperty===(innerWidth<900?'transform':'margin-left'));
+          if (closing) {closing.pause();closing.currentTime=55;}
+          const closeMiddle=x(), inert=el.inert;
+          if(closing){closing.play();await closing.finished;}
+          return {initial,middle,end,opacity,workMiddle,workEnd,closeMiddle,inert,w,
+                  opened:!!animation,closed:!!closing,final:el.getBoundingClientRect().right};
+        }""",{"reduced":reduced})
+        assert result["initial"]<=-result["w"]+1 and abs(result["end"])<1 and result["final"]<=1,result
+        assert result["inert"] and result["opacity"]=="1",result
+        if reduced:
+            assert not result["opened"] and not result["closed"],result
+        else:
+            assert result["opened"] and result["closed"],result
+            assert -result["w"]+1<result["middle"]<-1 and -result["w"]+1<result["closeMiddle"]<-1,result
+            if width>=900:
+                assert 0<result["workMiddle"]<result["workEnd"] and abs(result["workEnd"]-result["w"])<1,result
+            else:
+                assert abs(result["workMiddle"])<1 and abs(result["workEnd"])<1,result
+        context.close()
+    print("Sidebar slides from/to edge, supports desktop reflow, mobile overlay and reduced motion")
+
+
 def verify_sidebar_load(browser, width, height):
     context = browser.new_context(viewport={"width":width,"height":height}, reduced_motion="reduce")
     page = context.new_page()
@@ -858,6 +908,7 @@ if __name__ == "__main__":
             browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
             verify_auth_brand(browser)
             verify_settings_loader_layout(browser)
+            verify_sidebar_motion(browser)
             verify_production(browser)
             verify_responsive(browser)
             for viewport in [(1280, 720), (390, 844), (844, 390), (320, 568)]:

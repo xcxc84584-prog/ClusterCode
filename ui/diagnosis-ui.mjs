@@ -1,6 +1,6 @@
 import {createPublicConfig} from './global-config.mjs';
 import {createInlineProgress} from './progress.mjs';
-import { createDiagnosis,isCredentialCommand } from './diagnosis-core.mjs';
+import { createDiagnosis,isCredentialCommand,isAdminLogin } from './diagnosis-core.mjs';
 import { plotMarkup } from './diagnosis-plot.mjs';
 import { palette, normalizeAppearance } from './starlight.mjs';
 
@@ -17,10 +17,19 @@ const strings={
  hi:['चलाएँ','रोकें','help diagnosis लिखें। Enter से चलाएँ, Shift+Enter से नई पंक्ति।','डेटा स्रोत कनेक्ट नहीं है','X और Y अक्ष सेट करें','लोड हो रहा है…','कोई अवलोकन नहीं','डेटा क्वेरी विफल','अक्ष असंगत','चार्ट','बैच रुका','कमांड']
 };
 const statusIndex={offline:3,unconfigured:4,loading:5,empty:6,error:7,incompatible:8};
+const passwordStrings={
+ 'zh-TW':['管理員登入','管理員密碼','登入','取消','密碼不會保存於命令歷史。','正在驗證身分…'],
+ en:['Administrator sign-in','Administrator password','Sign in','Cancel','The password is not saved in command history.','Verifying identity…'],
+ fr:['Connexion administrateur','Mot de passe administrateur','Se connecter','Annuler','Le mot de passe n’est pas enregistré dans l’historique.','Vérification de l’identité…'],
+ ja:['管理者ログイン','管理者パスワード','ログイン','キャンセル','パスワードはコマンド履歴に保存されません。','本人確認中…'],
+ es:['Acceso de administrador','Contraseña de administrador','Iniciar sesión','Cancelar','La contraseña no se guarda en el historial.','Verificando identidad…'],
+ hi:['प्रशासक लॉगिन','प्रशासक पासवर्ड','लॉगिन','रद्द करें','पासवर्ड कमांड इतिहास में सहेजा नहीं जाता।','पहचान सत्यापित हो रही है…']
+};
 
 export function mountDiagnosis({source=null,dataDefinitions,root=document.querySelector('#diagnosis')}={}){
   const $=id=>root.querySelector('#'+id),charts=$('diagCharts'),divider=$('diagDivider'),terminal=$('diagTerminal'),output=$('diagOutput'),input=$('diagInput'),prompt=$('diagPromptLine');
   const lang=get('lang','zh-TW'),t=strings[lang]||strings['zh-TW'];
+  const passwordText=passwordStrings[lang]||passwordStrings['zh-TW'];
   document.documentElement.lang=strings[lang]?lang:'zh-TW';
   const pref=normalizeAppearance(get('appearance4',{}),[35,22,50,5,40],'#141414');
   const appearance=palette(pref);
@@ -73,10 +82,23 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   const config=createPublicConfig({enabled:!!source?.remote});config.start();
   const progress=createInlineProgress($('diagProgress'),{delayMs:()=>config.snapshot().uiProgressDelayMs});
   const core=createDiagnosis({source,dataDefinitions,onChartChange:updateChart});
-  function readPassword(){return new Promise(resolve=>{
-    const dialog=document.createElement('dialog'),form=document.createElement('form'),label=document.createElement('label'),field=document.createElement('input'),button=document.createElement('button');
-    label.textContent='Administrator password';field.type='password';field.autocomplete='current-password';field.required=true;button.type='submit';button.textContent=t[0];label.append(field);form.append(label,button);dialog.append(form);document.body.append(dialog);
-    const finish=value=>{field.value='';dialog.close();dialog.remove();resolve(value);};form.addEventListener('submit',e=>{e.preventDefault();finish(field.value);});dialog.addEventListener('cancel',e=>{e.preventDefault();finish('');});dialog.showModal();field.focus();
+  function readPassword(signal){return new Promise(resolve=>{
+    if(signal?.aborted){resolve(null);return;}
+    const dialog=document.createElement('dialog'),form=document.createElement('form'),heading=document.createElement('h2'),label=document.createElement('label'),field=document.createElement('input'),hint=document.createElement('p'),actions=document.createElement('div'),cancel=document.createElement('button'),submit=document.createElement('button');
+    dialog.className='diag-password-dialog';dialog.setAttribute('aria-labelledby','diagPasswordTitle');dialog.setAttribute('aria-describedby','diagPasswordHint');
+    heading.id='diagPasswordTitle';heading.textContent=passwordText[0];label.htmlFor='diagPasswordField';label.textContent=passwordText[1];
+    field.id='diagPasswordField';field.type='password';field.autocomplete='current-password';field.autocapitalize='none';field.spellcheck=false;field.enterKeyHint='go';field.required=true;
+    hint.id='diagPasswordHint';hint.textContent=passwordText[4];actions.className='diag-password-actions';
+    cancel.type='button';cancel.textContent=passwordText[3];submit.type='submit';submit.textContent=passwordText[2];submit.className='primary';
+    actions.append(cancel,submit);form.append(heading,label,field,hint,actions);dialog.append(form);document.body.append(dialog);
+    // Keep the modal inside the visible area when a mobile keyboard resizes it.
+    const viewport=window.visualViewport,position=()=>{if(!viewport)return;dialog.style.setProperty('--diag-view-center',viewport.offsetTop+viewport.height/2+'px');dialog.style.setProperty('--diag-view-height',viewport.height+'px');};
+    let closed=false;
+    const finish=value=>{if(closed)return;closed=true;field.value='';signal?.removeEventListener('abort',abort);viewport?.removeEventListener('resize',position);viewport?.removeEventListener('scroll',position);if(dialog.open)dialog.close();dialog.remove();resolve(value);};
+    const abort=()=>finish(null);
+    form.addEventListener('submit',e=>{e.preventDefault();finish(field.value);});
+    cancel.addEventListener('click',abort);dialog.addEventListener('cancel',e=>{e.preventDefault();abort();});dialog.addEventListener('close',abort);
+    signal?.addEventListener('abort',abort,{once:true});viewport?.addEventListener('resize',position);viewport?.addEventListener('scroll',position);position();dialog.showModal();field.focus({preventScroll:true});
   });}
   async function executeBatch(){
     if(batch||disposed)return;
@@ -90,16 +112,24 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     historyIndex=history.length;draft='';
     writeInput('');prompt.setAttribute('aria-busy','true');
     const controller=batch=new AbortController();
-    const job=progress.start(t[5],lines.length);let done=0;
+    let done=0,job=progress.start(t[5],lines.length),verifying=false;
+    const startProgress=label=>{job.finish();job=progress.start(label,lines.length);job.update(done);};
+    async function promptPassword(){
+      // Waiting for the person to enter a password is not network progress.
+      job.finish();const password=await readPassword(controller.signal);
+      if(password===null){controller.abort();return '';}
+      verifying=true;startProgress(passwordText[5]);return password;
+    }
     try{
       for(const line of lines){
         if(controller.signal.aborted)break;
         append('CC:\\> '+(isCredentialCommand(line)?(/^\s*\/?admin/i.test(line)?'/admin [redacted]':'agent [redacted]'):line),'diag-command');
         try{
-          const result=await core.execute(line,{signal:controller.signal,readPassword});
+          if(isAdminLogin(line)&&!/^\s*\/?admin\s*$/i.test(line)&&!/^\s*\/?admin\s+-\?\s*$/i.test(line)){verifying=true;startProgress(passwordText[5]);}
+          const result=await core.execute(line,{signal:controller.signal,readPassword:promptPassword});
           if(controller.signal.aborted)break;
           if(result?.mode&&result?.identity){clear();core.resetChart();history=[];historyIndex=0;draft='';root.querySelector('.diag-prompt').textContent='['+result.mode.toUpperCase()+':'+result.identity.role.toUpperCase()+'] >';append(result);}else if(result?.clear)clear();else if(result!=null)append(result);
-        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}finally{job.update(++done);}
+        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:'Command failed.'),'diag-error');}finally{job.update(++done);if(verifying){verifying=false;if(done<lines.length&&!controller.signal.aborted)startProgress(t[5]);}}
       }
       if(controller.signal.aborted)append(t[10]);
     }finally{job.finish();batch=null;prompt.removeAttribute('aria-busy');if(!disposed)focusInput();}

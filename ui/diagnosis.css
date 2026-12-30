@@ -27,3 +27,25 @@ body.diagnosis{margin:0;height:100dvh;display:flex;flex-direction:column;overflo
 @media(max-width:650px){#diagCharts,#diagCharts.custom{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:minmax(138px,1fr)}#diagCharts .diag-card{grid-area:auto!important;grid-column:span 1!important}#diagCharts .diag-card:only-child{grid-column:1/-1!important}}
 @media(max-width:380px){#diagCharts,#diagCharts.custom{grid-template-columns:minmax(0,1fr)}.diag-head{padding-inline:10px}#diagTerminal{padding:10px}}
 .diag-svg{width:100%;height:100%;min-height:0}
+/* Native modal stays in the top layer, while its visual viewport anchor follows the mobile keyboard. */
+.diag-password-dialog{position:fixed;inset:var(--diag-view-center,50dvh) 0 auto;margin:0 auto;transform:translateY(-50%);width:min(344px,calc(100vw - max(14px,env(safe-area-inset-left)) - max(14px,env(safe-area-inset-right))));max-height:calc(var(--diag-view-height,100dvh) - 28px);padding:18px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px #0005;overflow:auto;overscroll-behavior:contain;outline:none;scrollbar-width:thin}
+.diag-password-dialog::backdrop{background:#0006}
+.diag-password-dialog[open]{animation:diag-password-pop 160ms cubic-bezier(.2,.8,.2,1) both}
+@keyframes diag-password-pop{from{opacity:0;transform:translateY(-48%) scale(.98)}to{opacity:1;transform:translateY(-50%) scale(1)}}
+.diag-password-dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.diag-password-dialog h2{margin:0 0 7px;font-size:16px;line-height:1.35;font-weight:650;overflow-wrap:anywhere}
+.diag-password-dialog label{margin:0;font-size:12px;color:var(--muted);line-height:1.4;overflow-wrap:anywhere}
+.diag-password-dialog input{display:block;width:100%;min-width:0;height:42px;padding:8px 11px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:7px;font-size:16px;line-height:1.4}
+.diag-password-dialog input:focus{border-color:var(--accent);outline:1px solid var(--accent);outline-offset:1px}
+.diag-password-dialog p{margin:0;font-size:11px;color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+.diag-password-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.diag-password-actions button{min-height:40px;padding:8px 5px;border:1px solid var(--line);border-radius:7px;line-height:1.35;overflow-wrap:anywhere;background:var(--raised)}
+.diag-password-actions button:hover{border-color:var(--accent)}
+.diag-password-actions .primary{background:rgba(var(--accent-rgb),.13);border-color:var(--accent);color:var(--accent);font-weight:650}
+#diagProgress{padding:5px 0;gap:8px}
+#diagProgress progress{appearance:none;-webkit-appearance:none;display:block;flex:none;height:4px;border:0;border-radius:10px;background:var(--raised);overflow:hidden}
+#diagProgress progress::-webkit-progress-bar{background:var(--raised);border-radius:10px}
+#diagProgress progress::-webkit-progress-value{background:var(--accent);border-radius:10px}
+#diagProgress progress::-moz-progress-bar{background:var(--accent);border-radius:10px}
+#diagProgress span{overflow-wrap:anywhere;min-width:0}
+@media(prefers-reduced-motion:reduce){.diag-password-dialog[open]{animation:none}}
