@@ -167,3 +167,50 @@ test('browser identity rejects malformed success and recovers if POST response w
  const malformed=createAuthClient({enabled:true,locks:null,fetcher:async()=>Response.json({})});
  await malformed.ensure();assert.deepEqual(malformed.snapshot(),{identity:null,error:true});
 });
+
+test('identity failure clears authority, preserves blacklist fence, and recovers by GET without replay',async()=>{
+ const {createAuthClient}=await import('./ui/auth-client.mjs');
+ const trace='12345678-1234-1234-1234-123456789abc',calls=[],changes=[];
+ let response=()=>Response.json({identity:{id:'a',type:'member',memberLevel:1}});
+ const client=createAuthClient({enabled:true,locks:null,onChange:(a,b)=>changes.push([a.type,b.type,a.id,b.id]),fetcher:async(path,options)=>{calls.push([path,options.method]);return response();}});
+ await client.ensure();assert.equal(client.state().phase,'verified');
+ response=()=>Response.json({code:'SERVICE_UNAVAILABLE'},{status:503,headers:{'X-CC-Trace-ID':trace}});
+ await client.ensure({refreshOnly:true});assert.deepEqual(client.snapshot(),{identity:null,error:true});
+ assert.equal(client.state().code,'SERVICE_UNAVAILABLE');assert.equal(client.state().trace,trace);
+ assert.equal(calls.filter(([,m])=>m==='POST').length,0);
+ response=()=>Response.json({identity:{id:'a',type:'blacklist'}});
+ await client.ensure({refreshOnly:true});assert.equal(client.state().blocked,true);
+ assert.deepEqual(changes,[['member','blacklist','a','a']]);
+ response=()=>Response.json({code:'BACKPRESSURE'},{status:429});
+ const before=calls.length;await client.ensure();assert.equal(calls.length,before+1);
+ assert.equal(client.state().blocked,true);assert.equal(client.snapshot().identity,null);
+ response=()=>Response.json({identity:null});
+ await client.ensure({refreshOnly:true});assert.equal(client.state().phase,'verified');assert.equal(client.snapshot().identity,null);
+ assert.equal(client.state().blocked,true);
+ response=()=>Response.json({identity:{id:'b',type:'user'}});
+ await client.ensure({refreshOnly:true});assert.equal(client.state().blocked,false);
+ assert.deepEqual(changes.at(-1),['blacklist','user','a','b']);
+});
+
+test('one transient read retry recovers initial bootstrap; ambiguous POST is never replayed automatically',async()=>{
+ const {createAuthClient}=await import('./ui/auth-client.mjs');
+ let reads=0,writes=0,session=null;
+ const client=createAuthClient({enabled:true,locks:null,fetcher:async(path)=>{
+   if(path.endsWith('/session')){reads++;if(reads===1)return Response.json({code:'SERVICE_UNAVAILABLE'},{status:503});return Response.json({identity:session});}
+   writes++;throw Error('lost response');
+ }});
+ await client.ensure();assert.equal(writes,1);assert.equal(reads,3);assert.equal(client.snapshot().error,true);
+ session={id:'a',type:'visitor'};await client.ensure({refreshOnly:true});assert.equal(client.snapshot().identity.id,'a');assert.equal(writes,1);
+});
+
+test('registered identity lookup and cookie-free read do not depend on guest policy',async()=>{
+ const store=fixture(Date.now);let policies=0;store.policy=async()=>{policies++;throw Error('guest policy offline');};
+ const rt=createIamRuntime({store,origin});
+ const token='a'.repeat(43),hash=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))).toString('base64url');
+ store.sessions.set(hash,{id:'registered',kind:'user',expires_at:new Date(Date.now()+60000).toISOString()});
+ const result=await request(rt,'/api/auth/session',{jar:'__Host-cc_user='+token});
+ assert.equal(result.status,200);assert.equal((await result.json()).identity.id,'registered');
+ assert.equal((await request(rt,'/api/auth/session')).status,200);assert.equal(policies,0);
+ const denied=await request(rt,'/api/auth/visitor',{method:'POST',foreign:true});
+ assert.equal(denied.status,403);assert.match(denied.headers.get('x-cc-trace-id'),/^[0-9a-f-]{36}$/i);
+});

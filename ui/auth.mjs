@@ -1,5 +1,5 @@
 import {createAuthClient} from './auth-client.mjs';
-import {esc,icon,UI} from './components.mjs';
+import {$,esc,icon,UI} from './components.mjs';
 import {portalMarkup} from './portal.mjs';
 import {translations,localePackIssues} from './locale.mjs';
 const preview={
@@ -14,30 +14,49 @@ const texts={
  hi:['लॉग इन','लॉग आउट','अतिथि','Google से लॉग इन','अतिथि के रूप में जारी रखें','पहचान सेवा अनुपलब्ध','लॉग इन विफल']
 };
 const blockedLabels={'zh-TW':'黑名單：服務已停用',en:'Blacklisted: service blocked',fr:'Accès bloqué',ja:'利用停止',es:'Acceso bloqueado',hi:'सेवा अवरुद्ध'};
-export const authLocalizationIssues=()=>[...localePackIssues(preview),...localePackIssues(texts,7),...localePackIssues(blockedLabels)];
-export function createAuthUI({enabled=false,locale=()=> 'zh-TW',fetcher=globalThis.fetch,navigate=url=>location.assign(url),loader={start:()=>({finish(){}})},onChange}={}){
-  const client=createAuthClient({enabled,fetcher,onChange});
+const states={
+ 'zh-TW':['正在驗證身份…','重新驗證','身份尚未驗證'],
+ en:['Verifying identity…','Retry verification','Identity not verified'],
+ fr:['Vérification de l’identité…','Réessayer','Identité non vérifiée'],
+ ja:['認証を確認中…','再確認','認証未確認'],
+ es:['Verificando identidad…','Reintentar verificación','Identidad sin verificar'],
+ hi:['पहचान की जाँच…','फिर जाँचें','पहचान सत्यापित नहीं']
+};
+export const authLocalizationIssues=()=>[...localePackIssues(preview),...localePackIssues(texts,7),...localePackIssues(blockedLabels),...localePackIssues(states,3)];
+export function createAuthUI({enabled=false,locale=()=> 'zh-TW',fetcher=globalThis.fetch,navigate=url=>location.assign(url),loader={start:()=>({finish(){}})},onChange,onState=()=>{}}={}){
+  const client=createAuthClient({enabled,fetcher,onChange,onState:()=>{syncVisible();onState();}});
   let callbackFailed=globalThis.location?.search&&new URLSearchParams(location.search).get('auth')==='failed';
   const t=()=>texts[locale()]??texts.en;
   const ensure=client.ensure;
+  const st=()=>states[locale()]??states.en;
+  const statusText=()=>{const {phase}=client.state();return !enabled?(preview[locale()]??preview.en):phase==='checking'?st()[0]:phase==='unavailable'?t()[5]:phase!=='verified'?st()[2]:'';};
+  function diagnostic(){const {code,trace}=client.state();return [code,trace?'Trace '+trace:null].filter(Boolean).join(' · ');}
+  function syncVisible(){
+    if(!$('#overlay')?.classList.contains('show'))return;
+    const dialog=$('#settingsDialog');
+    if(dialog?.classList.contains('settings-menu')){
+      const account=dialog.querySelector('.account-section');if(account){const focused=account.contains(document.activeElement);account.outerHTML=markup();if(focused)dialog.querySelector('[data-act=account]')?.focus({preventScroll:true});}
+    }else if(dialog?.classList.contains('auth-screen')&&!busy)show();
+  }
+  function open(){show();}
+
   function markup(){
     const {identity,error}=client.snapshot(),w=t(),user=identity&&identity.type!=='visitor';
     const name=identity?.type==='blacklist'?(blockedLabels[locale()]??blockedLabels.en):user?([identity.name||identity.id,identity.memberName].filter(Boolean).join(' · ')):identity?.id?w[2]+' · '+identity.id:'';
-    const status=!enabled?(preview[locale()]??preview.en):error?w[5]:'',summary=[name,status].filter(Boolean).join(' · ');
-    const detail=summary?'<span class="account-identity ellipsis" title="'+esc(summary)+'">'+esc(status||name)+'</span>':'';
+    const status=statusText(),summary=[name,status,diagnostic()].filter(Boolean).join(' · ');
+    const detail=summary?'<span class="account-identity ellipsis" aria-live="polite" title="'+esc(summary)+'">'+esc(status||name)+'</span>':'';
     return '<div class="account-section">'+UI.item(user?'exit':'login',user?w[1]:w[0],'account',detail)+'</div>';
   }
   function show(){
     const {identity,error}=client.snapshot();const w=t(),user=identity&&identity.type!=='visitor';
-    const button=(label,action,type)=>'<button data-act="'+action+'"'+(!enabled?' disabled':'')+'>'+icon(type)+'<span>'+esc(label)+'</span></button>';
-    UI.modal(UI.btn('close',translations(locale()).t('close'),'close','iconbtn auth-close')+'<div class="auth-entry-page"><div class="auth-brand"><div data-portal-host>'+portalMarkup('boot')+'</div><h1>Cluster Code</h1></div><div class="auth-entry"><div class="auth-actions">'+(user?button(w[1],'authLogout','exit'):button(w[3],'authGoogle','login')+button(w[4],'authVisitor','visitor'))+'</div><p role="status">'+esc(!enabled?(preview[locale()]??preview.en):error?w[5]:callbackFailed?w[6]:identity?.type==='blacklist'?(blockedLabels[locale()]??blockedLabels.en):user?[identity.name||identity.id,identity.memberName].filter(Boolean).join(' · '):'')+'</p></div><footer>Cluster Code</footer></div>',false,'auth-screen');
+    const button=(label,action,type)=>'<button data-act="'+action+'"'+(!enabled||busy?' disabled':'')+'>'+icon(type)+'<span>'+esc(label)+'</span></button>';
+    UI.modal(UI.btn('close',translations(locale()).t('close'),'close','iconbtn auth-close')+'<div class="auth-entry-page"><div class="auth-brand"><div data-portal-host>'+portalMarkup('boot')+'</div><h1>Cluster Code</h1></div><div class="auth-entry"><div class="auth-actions">'+(user?button(w[1],'authLogout','exit'):button(w[3],'authGoogle','login')+button(w[4],'authVisitor','visitor'))+(error?button(st()[1],'authRetry','reset'):'')+'</div><p role="status">'+esc(statusText()|| (callbackFailed?w[6]:identity?.type==='blacklist'?(blockedLabels[locale()]??blockedLabels.en):user?[identity.name||identity.id,identity.memberName].filter(Boolean).join(' · '):''))+ (diagnostic()?'<br><span>'+esc(diagnostic())+'</span>':'')+'</p></div><footer>Cluster Code</footer></div>',false,'auth-screen');
   }
   let busy=false;
   async function action(op){if(!enabled||busy)return;callbackFailed=false;busy=true;const job=loader.start(op==='authLogout'?t()[1]:t()[0]);try{
     if(op==='authGoogle'){const result=await client.request('google/start');navigate(result.location);return;}
     if(op==='authLogout'){await client.logout();}
-    if(op==='authVisitor'){await ensure();if(!client.snapshot().error){UI.close();return;}}
-    show();
-  }catch{client.markError();show();}finally{busy=false;job.finish();}}
-  return {ensure,markup,show,action,callbackFailed:()=>callbackFailed,getIdentity:()=>client.snapshot().identity};
+    if(op==='authVisitor'||op==='authRetry'){await ensure();if(op==='authVisitor'&&client.snapshot().identity){UI.close();return;}}
+  }catch(e){client.markError(e);}finally{busy=false;job.finish();syncVisible();}}
+  return {ensure,markup,show:open,action,state:client.state,isBlocked:()=>client.state().blocked,callbackFailed:()=>callbackFailed,getIdentity:()=>client.snapshot().identity};
 }

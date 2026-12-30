@@ -645,7 +645,7 @@ export function mountApp({
   let pickerRoom,pickerMessage;
   const draftFiles=()=>rooms.state(agentId).attachments;
   function addLocalAttachments(files){
-    if(work!=='chat'||viewOf(agentId)!=='chat'||selection||authEnabled&&auth.getIdentity()?.type==='blacklist')return false;
+    if(work!=='chat'||viewOf(agentId)!=='chat'||selection||authEnabled&&auth.isBlocked())return false;
     if(!Array.isArray(files)||files.some(f=>!(f instanceof Blob)||typeof f.name!=='string'))return false;
     const existing=draftFiles(), bytes=files.reduce((n,f)=>n+f.size,0);
     if(existing.length+files.length>attachmentLimits.count||totalBytes(existing)+bytes>attachmentLimits.bytes){toast(t('attachmentLimit'));return false}
@@ -656,7 +656,7 @@ export function mountApp({
     return true;
   }
   const filesFor=(messageId,room=agentId)=>messageId===null?rooms.state(room).attachments:rooms.message(room,messageId)?.files;
-  const editable=()=>work==='chat'&&!selection&&!(authEnabled&&auth.getIdentity()?.type==='blacklist');
+  const editable=()=>work==='chat'&&!selection&&!(authEnabled&&auth.isBlocked());
   function replaceFiles(messageId,files,room=agentId){
     if(room!==agentId||!editable()||files.length>attachmentLimits.count||totalBytes(files)>attachmentLimits.bytes){toast(t('attachmentLimit'));return false;}
     const current=[...(filesFor(messageId,room)||[])],next=new Map(files.map(f=>[f.id,f]));
@@ -806,7 +806,7 @@ export function mountApp({
     return a;
   }
   function post() {
-    if(authEnabled&&auth.getIdentity()?.type==='blacklist'){auth.show();return;}
+    if(authEnabled&&auth.isBlocked()){auth.show();return;}
     if (viewOf(agentId) !== 'chat') return;
     const text = $('#draft').value.trim(), files = rooms.state(agentId).attachments || [];
     if (!text && !files.length) {
@@ -829,7 +829,7 @@ export function mountApp({
     if (a.workMode) opened = true;
     renderSide();
     chat({follow:true});
-    execution?.submit?.(id, message);
+    if(!authEnabled||auth.getIdentity())execution?.submit?.(id, message);
     composer();
     $('#draft')?.focus();
   }
@@ -841,13 +841,18 @@ export function mountApp({
   const loader=createLoader();
   const globalConfig=createPublicConfig({enabled:authEnabled});globalConfig.start();
   const inlineProgress=createInlineProgress(globalThis.document?.getElementById?.('workspaceProgress'),{delayMs:()=>globalConfig.snapshot().uiProgressDelayMs});
-  const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,onChange:()=>globalThis.location?.reload?.()});
+  const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,onChange:(old,next)=>{
+    // Account boundary still requires isolation. Membership/display updates
+    // for the same principal must not wipe local draft/attachments.
+    if(old.id!==next.id)globalThis.location?.reload?.();
+    else if(old.type!==next.type)composer();
+  },onState:()=>attachTelemetry()});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + auth.markup(), true,'settings-menu');
   }
   const actions = {
-    account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),
+    account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),
     close: UI.close,
     agentCard: cardUI.action,
     agentDelete:id=>{if(!agents.get(id))return;UI.close();removeAgent(id);restoreCurrent();},
@@ -953,6 +958,7 @@ export function mountApp({
     const setting=$('#settings');setting.classList.remove('gear-rotating');
     void setting.offsetWidth;setting.classList.add('gear-rotating');
     menu();
+    if(authEnabled)refreshIdentity();
   };
   $('#overlay').onclick = e => {
     if (e.target === $('#overlay')) UI.close();
@@ -969,9 +975,33 @@ export function mountApp({
   document.querySelector('#sideToggle .icon').outerHTML = icon('▥');
   const boot=loader.start(t('loading'), authEnabled?2:1);
   try{apply();render();boot.update(1);}catch(error){boot.finish();throw error;}
-  let sinkErrors=-1;
-  const attachTelemetry=()=>{if(authEnabled&&auth.getIdentity()&&auth.getIdentity()?.type!=='blacklist'&&logger.stats().sinkErrors!==sinkErrors){sinkErrors=logger.stats().sinkErrors;logger.setSink(createTelemetrySink());}};
-  if(authEnabled){let lastTouch=Date.now();const touch=event=>{if(!event.isTrusted||Date.now()-lastTouch<300000)return;lastTouch=Date.now();void auth.ensure().then(attachTelemetry);};window.addEventListener('pointerdown',touch,{passive:true});window.addEventListener('keydown',touch,{passive:true});}
+  let sinkErrors=-1,sinkPrincipal=null;
+  const attachTelemetry=()=>{
+    if(!authEnabled)return;
+    const identity=auth.getIdentity(),phase=auth.state().phase;
+    if(phase==='checking'){if(sinkPrincipal!==null){logger.setSink(null);sinkPrincipal=null;}return;}
+    if(!identity||auth.isBlocked()){if(sinkPrincipal!==null){logger.setSink(null);sinkPrincipal=null;}return;}
+    if(sinkPrincipal!==identity.id||logger.stats().sinkErrors!==sinkErrors){sinkPrincipal=identity.id;sinkErrors=logger.stats().sinkErrors;logger.setSink(createTelemetrySink());}
+  };
+  let lastIdentityCheck=Date.now(),lastTouch=lastIdentityCheck;
+  function refreshIdentity({active=false,force=false}={}){
+    if(!authEnabled||document.visibilityState==='hidden')return;
+    const now=Date.now(),phase=auth.state().phase,needsRecovery=phase==='unavailable'||phase==='idle';
+    if(!force&&now-lastIdentityCheck<(needsRecovery?10000:30000)&&(!active||now-lastTouch<300000))return;
+    const touch=active&&now-lastTouch>=300000;
+    lastIdentityCheck=now;if(touch)lastTouch=now;
+    // GET-only focus checks avoid accidental guest creation. A previously
+    // failed bootstrap may be recovered only by an active/explicit check.
+    void auth.ensure({refreshOnly:!needsRecovery&&!touch});
+  }
+  if(authEnabled){
+    const touch=event=>{if(event.isTrusted&&(Date.now()-lastTouch>=300000||auth.state().phase==='unavailable'))refreshIdentity({active:true});};
+    window.addEventListener('pointerdown',touch,{passive:true});
+    window.addEventListener('keydown',touch,{passive:true});
+    window.addEventListener('focus',()=>refreshIdentity());
+    window.addEventListener('online',()=>refreshIdentity({force:true}));
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshIdentity();});
+  }
   void auth.ensure().finally(()=>{boot.update(authEnabled?2:1);boot.finish();attachTelemetry();if(authEnabled)logger.emit('ui.init');if(auth.callbackFailed())auth.show();});
   if(!authEnabled)logger.emit('ui.init');
   window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}));

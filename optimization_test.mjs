@@ -105,10 +105,10 @@ test('actual PostgreSQL IAM/runtime policy and task SQL migrations + fenced chec
  const visitor=await store.visitor({hash:'test-digest',id:crypto.randomUUID(),days:7,touchMin:10,create:true,traceId:crypto.randomUUID()});assert.equal(visitor.kind,'visitor');
 });
 
-test('concurrent read-only identity checks coalesce IAM policy reads',async()=>{
- let count=0;const store={async policy(){count++;await new Promise(r=>setTimeout(r,5));return {visitorDays:7,visitorTouchMin:10};}};
+test('cookie-free identity checks avoid SQL; concurrent visitor reads coalesce IAM policy reads',async()=>{
+ let count=0,visitorReads=0;const store={async policy(){count++;await new Promise(r=>setTimeout(r,5));return {visitorDays:7,visitorTouchMin:10};},async visitor(){visitorReads++;return null;}};
  const rt=createIamRuntime({store,origin:'https://example.invalid'});
- const requests=Array.from({length:32},()=>rt.handle(new Request('https://example.invalid/api/auth/session')));
- const results=await Promise.all(requests);
- assert.ok(results.every(r=>r.status===200));assert.equal(count,1);
+ const checks=jar=>Promise.all(Array.from({length:32},()=>rt.handle(new Request('https://example.invalid/api/auth/session',{headers:jar?{Cookie:jar}:{}}))));
+ const empty=await checks(null);assert.ok(empty.every(r=>r.status===200));assert.equal(count,0);assert.equal(visitorReads,0);
+ const results=await checks('__Host-cc_visitor='+ 'a'.repeat(43));assert.ok(results.every(r=>r.status===200));assert.equal(count,1);assert.equal(visitorReads,32);
 });

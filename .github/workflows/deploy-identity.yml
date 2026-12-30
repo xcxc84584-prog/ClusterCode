@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       verify_identity_bootstrap:
-        description: "In verify-only mode, test one synthetic visitor session and Google authorization initialization"
+        description: "Test one synthetic visitor session and Google authorization initialization after deployment or in verify-only mode"
         type: boolean
         default: false
       confirm_db02:
@@ -96,10 +96,11 @@ jobs:
           node -e 'require("node:fs").writeFileSync(process.argv[1],JSON.stringify({DATABASE_URL_2:process.env.DATABASE_URL_2,GOOGLE_CLIENT_SECRET:process.env.GOOGLE_CLIENT_SECRET,CLUSTER_ADMIN_PASSWORD_HASH:process.env.CLUSTER_ADMIN_PASSWORD_HASH}))' "$bindings"
           unset DATABASE_URL_2 GOOGLE_CLIENT_SECRET CLUSTER_ADMIN_PASSWORD_HASH
           npx --yes wrangler@4.177.0 deploy --name clustercode --secrets-file "$bindings" --var "GOOGLE_CLIENT_ID:$GOOGLE_CLIENT_ID" --var "CLUSTER_ORIGIN:$CLUSTER_ORIGIN"
-      - name: Verify live edge and read-only identity endpoints
+      - name: Verify live edge and identity endpoints
         if: inputs.deploy_worker
         env:
           CLUSTER_ORIGIN: ${{ vars.CLUSTER_ORIGIN }}
+          VERIFY_IDENTITY_BOOTSTRAP: ${{ inputs.verify_identity_bootstrap }}
         run: node scripts/verify-live-edge.mjs
   verify_live:
     if: github.ref == 'refs/heads/main' && inputs.verify_live_only && !inputs.deploy_worker
