@@ -8,7 +8,7 @@ const schema=[
 ];
 const upsert='INSERT INTO cluster_code.records(shard,namespace,key,value,expires) VALUES($1,$2,$3,$4::jsonb,$5) ON CONFLICT(shard,namespace,key) DO UPDATE SET value=excluded.value,expires=excluded.expires';
 const remove='DELETE FROM cluster_code.records WHERE shard=$1 AND namespace=$2 AND key=$3';
-export function createNeonAdapter({resolveSecret=name=>process.env[name],loadDriver=()=>import('@neondatabase/serverless'),verifyReplica=async()=>false}={}){
+export function createNeonAdapter({resolveSecret=name=>process.env[name],loadDriver=()=>import('@neondatabase/serverless'),controlPlane,verifyReplica=controlPlane?.verifyReplica??(async()=>false)}={}){
   async function connect(node){
     const secret=resolveSecret(node.credential);
     let url;try{url=new URL(secret);}catch{fail('CREDENTIAL_UNAVAILABLE','Neon connection reference unavailable.');}
@@ -23,10 +23,12 @@ export function createNeonAdapter({resolveSecret=name=>process.env[name],loadDri
     try{return await work(sql);}
     catch(e){if(e.code==='STORAGE_IDENTITY_MISMATCH'||e.code==='BACKUP_LIMIT'||e.code==='ROLE_MISMATCH'||e.code==='TARGET_NOT_EMPTY')throw e;fail('DATABASE_REQUEST_FAILED','Neon operation failed or commit outcome is unknown. Do not blindly retry writes.');}
   }
+  async function verifiedReplica(node,primary){if(!primary)return false;let a,b;try{a=new URL(resolveSecret(node.credential));b=new URL(resolveSecret(primary.credential));}catch{return false;}return a.pathname===b.pathname&&await verifyReplica(node,primary);}
   const statement=(sql,shard,op)=>op.type==='delete'?sql.query(remove,[shard,op.namespace,op.key]):sql.query(upsert,[shard,op.namespace,op.key,JSON.stringify(op.value),op.expires??null]);
   return {
-    capabilities:['transaction','logical-backup','health','read-replica','ttl'],
-    async validate(node){if(node.role==='replica'&&!await verifyReplica(node))fail('REPLICA_UNVERIFIED','Replica branch membership requires trusted provider topology verification.');return run(node,async sql=>{
+    capabilities:['health','managed-storage','transaction','snapshot','logical-backup','read-replica','ttl',...(controlPlane?['topology-discovery']:[])],
+    ...(controlPlane?{discoverTopology:node=>controlPlane.discoverTopology(node)}:{}),
+    async validate(node,{primary}={}){if(node.role==='replica'&&!await verifiedReplica(node,primary))fail('REPLICA_UNVERIFIED','Replica branch membership requires trusted provider topology verification.');return run(node,async sql=>{
       const [role]=await sql.query("SELECT current_setting('transaction_read_only') AS readonly");
       if((role.readonly==='on')!==(node.role==='replica'))fail('ROLE_MISMATCH','Database role differs from registration.');
       if(node.role==='primary')await sql.transaction([...schema.map(q=>sql.query(q)),sql.query('INSERT INTO cluster_code.identity(singleton,storage_group) VALUES(true,$1) ON CONFLICT DO NOTHING',[node.group])]);
@@ -34,7 +36,7 @@ export function createNeonAdapter({resolveSecret=name=>process.env[name],loadDri
       if(identity?.storage_group!==node.group)fail('STORAGE_IDENTITY_MISMATCH','Database belongs to another storage group.');
       return {usedBytes:Number((await sql.query('SELECT pg_database_size(current_database())::text AS bytes'))[0].bytes),capacityBytes:null};
     });},
-    async health(node){if(node.role==='replica'&&!await verifyReplica(node))fail('REPLICA_UNVERIFIED','Replica branch membership requires trusted provider topology verification.');return run(node,async sql=>{
+    async health(node,{primary}={}){if(node.role==='replica'&&!await verifiedReplica(node,primary))fail('REPLICA_UNVERIFIED','Replica branch membership requires trusted provider topology verification.');return run(node,async sql=>{
       const [row]=await sql.query("SELECT storage_group,current_setting('transaction_read_only') AS readonly,pg_database_size(current_database())::text AS bytes FROM cluster_code.identity WHERE singleton=true");
       if(row?.storage_group!==node.group)fail('STORAGE_IDENTITY_MISMATCH','Storage group changed.');
       if((row.readonly==='on')!==(node.role==='replica'))fail('ROLE_MISMATCH','Database role changed.');

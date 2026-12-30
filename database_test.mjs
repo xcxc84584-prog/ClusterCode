@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createSystem} from './backend/system.mjs';
 import {installDatabase} from './backend/database/index.mjs';
+import {createNeonControlPlane} from './backend/database/neon-control.mjs';
 import {createNeonAdapter} from './backend/database/neon.mjs';
 import {shardOf} from './backend/database/routing.mjs';
 import {openStateDirectory} from './backend/state-file.mjs';
@@ -16,7 +17,7 @@ function fixtureAdapter(){
   const rows=(n,s)=>{const k=n.group+':'+s;if(!data.has(k))data.set(k,new Map());return data.get(k);};
   const key=(ns,k)=>JSON.stringify([ns,k]);
   let block=null;
-  return {data,backups,failures,hold(fn){block=fn;},capabilities:['transaction'],
+  return {data,backups,failures,hold(fn){block=fn;},capabilities:['health','managed-storage','transaction','snapshot','logical-backup','ttl','read-replica'],
     validate:async()=>({usedBytes:1024,capacityBytes:null}),health:async()=>({usedBytes:1024,capacityBytes:null}),
     async read(n,s,ns,k,now){if(failures.has(n.id))throw Object.assign(Error('down'),{code:'DATABASE_REQUEST_FAILED'});if(block)await block();const r=rows(n,s).get(key(ns,k));return r&&(r.expires===null||Number(r.expires)>now)?{value:structuredClone(r.value)}:null;},
     async write(n,s,ops){if(failures.has(n.id))throw Object.assign(Error('down'),{code:'DATABASE_REQUEST_FAILED'});const m=rows(n,s);for(const r of ops){const k=key(r.namespace,r.key);if(r.type==='delete')m.delete(k);else m.set(k,{namespace:r.namespace,key:r.key,value:structuredClone(r.value),expires:r.expires??null});}return {committed:true,count:ops.length};},
@@ -29,9 +30,9 @@ function fixtureAdapter(){
   };
 }
 const token=Symbol(),isCode=code=>e=>e.code===code;
-function setup({adapter=fixtureAdapter(),initial,persist,audit,now=Date.now}={}){
+function setup({adapter=fixtureAdapter(),initial,persist,topologyStore,audit,now=Date.now}={}){
   const system=createSystem({authorize:k=>k===token?{id:'test',role:'admin'}:null});
-  installDatabase(system,{adapter,initial,persist,audit,now});
+  installDatabase(system,{adapter,initial,persist,topologyStore,audit,now});
   const cli=createDiagnosis({source:system.source(token)}),call=(op,args={})=>system.invokeInternal('database.'+op,args),source=system.source(token);
   const manage=(op,args={})=>source.execute({path:'diagnosis database '+op.replaceAll('.',' '),args});
   const rev=async()=> (await manage('topology.get')).revision;
@@ -41,7 +42,7 @@ function setup({adapter=fixtureAdapter(),initial,persist,audit,now=Date.now}={})
 }
 test('empty clusters, real registry/CLI, permission checks, no data or invented capacity',async()=>{
   const f=setup();const list=await f.cli.execute('database cluster list');assert.equal(list.total,3);assert.ok(list.items.every(n=>n.nodes===0));
-  assert.equal((await f.cli.execute('system api list -Module database -Limit 100')).total,31);
+  assert.equal((await f.cli.execute('system api list -Module database -Limit 100')).total,48);
   assert.ok((await f.cli.execute('system api validate -Module database -Limit 100')).items.every(x=>x.valid));
   await assert.rejects(f.system.source(null).execute({path:'diagnosis database cluster list'}),isCode('PERMISSION_DENIED'));
   await assert.rejects(f.call('execute',{namespace:'test',key:'k',type:'put',value:1}),isCode('NO_ELIGIBLE_NODE'));
@@ -56,7 +57,7 @@ test('DB02 pinned routes, isolated extensions, non-retry failure, verified migra
   let state;const audit=[],f=setup({persist:(s,r)=>{assert.equal(state?.revision??0,r);state=s;},audit:e=>audit.push(e)});
   await f.add('nodea','DB02');await f.add('nodeb','DB02');await f.add('backup','DB03');
   const req={namespace:'app',key:'key',value:{x:1},type:'put'};
-  await f.call('execute',req);const loc=await f.call('shard.locate',req);assert.ok(loc.node);
+  await f.call('execute',req);const loc=await f.call('shard.locate',{namespace:req.namespace,key:req.key});assert.ok(loc.node);
   assert.deepEqual(await f.call('query',req),{found:true,value:{x:1}});
   const target=loc.node==='nodea'?'nodeb':'nodea';
   const ext={kind:'extension',id:'alpha',grants:['database.storage.write','database.storage.read']};
@@ -66,7 +67,7 @@ test('DB02 pinned routes, isolated extensions, non-retry failure, verified migra
   assert.throws(()=>f.system.invokeExtension(ext,'database.storage.read',{key:'key',namespace:'app'}),isCode('INVALID_REQUEST'));
   assert.throws(()=>f.system.invokeExtension(ext,'database.query',req),isCode('PERMISSION_DENIED'));
   const plan=await f.change('shard.migrate',{cluster:'DB02',shard:loc.shard,target});assert.equal(plan.sourceRetained,true);
-  assert.equal((await f.call('shard.locate',req)).node,target);
+  assert.equal((await f.call('shard.locate',{namespace:req.namespace,key:req.key})).node,target);
   f.adapter.failures.add(target);await assert.rejects(f.call('query',req),isCode('DATABASE_REQUEST_FAILED'));f.adapter.failures.delete(target);
   const reopened=setup({adapter:f.adapter,initial:state});await reopened.manage('node.health',{id:target});assert.equal((await reopened.call('query',req)).value.x,1);
   assert.ok(audit.some(e=>e.event==='database.write'));assert.doesNotMatch(JSON.stringify(audit),/\bkey\b/);f.cli.dispose();reopened.cli.dispose();
@@ -85,10 +86,10 @@ test('DB01 TTL and cleanup, invalid cross-shard transaction, bounded backpressur
 test('DB03 backup verification, staged restore, corruption detection, deletion and no direct writes',async()=>{
   const f=setup();await f.add('primary','DB02');await f.add('archive','DB03');
   const req={namespace:'app',key:'key',value:{data:'record'},type:'put'};await f.call('execute',req);
-  await f.add('restore','DB02');const loc=await f.call('shard.locate',req);
+  await f.add('restore','DB02');const loc=await f.call('shard.locate',{namespace:req.namespace,key:req.key});
   const b=await f.change('backup.create',{all:true,target:'archive'});assert.equal((await f.manage('backup.verify',{id:b.id})).verified,true);
   assert.equal((await f.change('backup.restore',{id:b.id,target:'restore',shard:loc.shard})).routeChanged,false);
-  assert.equal((await f.call('shard.locate',req)).node,'primary');
+  assert.equal((await f.call('shard.locate',{namespace:req.namespace,key:req.key})).node,'primary');
   await f.change('node.drain',{id:'primary'});
   await assert.rejects(f.change('backup.restore',{id:b.id,target:'restore',shard:loc.shard,activate:true}),isCode('CONFIRM_REQUIRED'));
   assert.equal((await f.change('backup.restore',{id:b.id,target:'restore',shard:loc.shard,activate:true,acceptdataloss:true})).routeChanged,true);
@@ -139,4 +140,95 @@ test('optional real Neon integration (explicit disposable database only)',{skip:
     assert.deepEqual(await adapter.read(n,shard,namespace,key,Date.now()),{value:{ok:true}});
     const h=await adapter.health(n);assert.ok(Number.isFinite(h.usedBytes));assert.equal(h.capacityBytes,null);
   }finally{await adapter.write(n,shard,[{type:'delete',namespace,key}]);await adapter.close(n);}
+});
+
+test('capability differences are enforced and future contracts remain declared',async()=>{
+  const f=setup();const base={capabilities:['health','managed-storage'],validate:async()=>({}),health:async()=>({}),read:async()=>null,write:async()=>({committed:true,count:1}),close:async()=>{}};
+  await f.system.invokeInternal('database.provider.register',{id:'minimal',adapter:base});
+  const meta={id:'minimal-db',cluster:'DB02',group:'minimal-group',endpoint:'minimal.example',credential:'DATABASE_URL_MINIMAL',provider:'minimal'};
+  await f.change('node.register',meta);await f.change('node.validate',{id:meta.id});
+  await assert.rejects(f.change('node.register',{...meta,id:'cache',cluster:'DB01',endpoint:'cache.example',group:'cache-group'}),isCode('CAPABILITY_UNAVAILABLE'));
+  await assert.rejects(f.manage('provider.discover',{id:meta.id}),isCode('CAPABILITY_UNAVAILABLE'));
+  const caps=await f.manage('provider.describe',{id:'minimal'});assert.equal(caps.capabilities.find(c=>c.id==='snapshot').status,'unavailable');
+  await assert.rejects(f.system.invokeInternal('database.provider.register',{id:'bad',adapter:{...base,capabilities:[...base.capabilities,'snapshot']}}),isCode('INVALID_ADAPTER'));
+  const declared=await f.cli.execute('system api list -Module database -Status declared -Limit 100');assert.equal(declared.total,5);
+  assert.throws(()=>f.system.invokeInternal('database.coordinator.lease.acquire',{}),isCode('SERVICE_UNAVAILABLE'));
+  assert.throws(()=>f.call('shard.locate',{namespace:'n',key:'k',unexpected:true}),isCode('INVALID_REQUEST'));
+  f.cli.dispose();
+});
+
+test('topology commit ambiguity fails closed until authoritative reload',async()=>{
+  let saved,failNext=false;
+  const topologyStore={mode:'single-writer',durable:true,load:()=>saved,compareAndSwap(next,expected){assert.equal(saved?.revision??0,expected);saved=structuredClone(next);if(failNext){failNext=false;throw Object.assign(Error('uncertain result'),{code:'STATE_WRITE_FAILED'});}}};
+  const f=setup({topologyStore});await f.add('primary','DB02');
+  const input={namespace:'test',key:'k',type:'put',value:1};
+  failNext=true;await assert.rejects(f.call('execute',input),isCode('STATE_WRITE_FAILED'));
+  assert.equal((await f.manage('topology.status')).faulted,true);
+  await assert.rejects(f.call('query',{namespace:'test',key:'other'}),isCode('TOPOLOGY_FAULTED'));
+  await assert.rejects(f.call('execute',input),isCode('TOPOLOGY_FAULTED'));
+  const reload=await f.change('topology.reload',{});assert.equal(reload.faulted,false);assert.equal(reload.revision,saved.revision);
+  await f.manage('node.health',{id:'primary'});
+  assert.equal((await f.call('query',input)).found,false);
+  await f.call('execute',input);assert.equal((await f.call('query',input)).value,1);
+  assert.throws(()=>setup({topologyStore:{...topologyStore,mode:'distributed'}}),isCode('INVALID_TOPOLOGY_STORE'));f.cli.dispose();
+});
+
+test('backup uncertain create/delete can reconcile and manifest tampering is detected',async()=>{
+  const adapter=fixtureAdapter(),save=adapter.saveBackup,del=adapter.deleteBackup;let createFail=true,deleteFail=true;
+  adapter.saveBackup=async(...args)=>{await save(...args);if(createFail){createFail=false;throw Object.assign(Error('unknown commit'),{code:'DATABASE_REQUEST_FAILED'});}};
+  adapter.deleteBackup=async(...args)=>{await del(...args);if(deleteFail){deleteFail=false;throw Object.assign(Error('unknown commit'),{code:'DATABASE_REQUEST_FAILED'});}};
+  const f=setup({adapter});await f.add('primary','DB02');await f.add('archive','DB03');await f.call('execute',{namespace:'test',key:'k',type:'put',value:1});
+  await assert.rejects(f.change('backup.create',{all:true,target:'archive'}),isCode('DATABASE_REQUEST_FAILED'));
+  const [b]=(await f.manage('backup.list')).items;assert.equal(b.status,'pending');
+  await assert.rejects(f.manage('backup.verify',{id:b.id}),isCode('BACKUP_NOT_READY'));
+  assert.equal((await f.change('backup.reconcile',{id:b.id})).status,'ready');
+  const m=adapter.backups.get('archive'+b.id);m.manifest.topology.revision++;
+  await assert.rejects(f.manage('backup.verify',{id:b.id}),isCode('CHECKSUM_MISMATCH'));m.manifest.topology.revision--;
+  assert.equal((await f.manage('backup.verify',{id:b.id})).verified,true);
+  await assert.rejects(f.change('backup.delete',{id:b.id}),isCode('DATABASE_REQUEST_FAILED'));
+  assert.equal((await f.manage('backup.list')).items[0].status,'deleting');
+  assert.equal((await f.change('backup.reconcile',{id:b.id})).status,'removed');
+  assert.equal((await f.manage('backup.list')).total,0);f.cli.dispose();
+});
+
+test('retention plan protects newest backup and only applies confirmed eligible IDs',async()=>{
+  let time=3600000;const f=setup({now:()=>time});await f.add('primary','DB02');await f.add('archive','DB03');
+  await f.call('execute',{namespace:'test',key:'k',type:'put',value:1});const a=await f.change('backup.create',{all:true});
+  time+=7200000;await f.manage('node.health',{id:'primary'});await f.manage('node.health',{id:'archive'});
+  const b=await f.change('backup.create',{all:true});
+  await f.change('backup.policy.configure',{keep:1,maxagehours:1,intervalminutes:5});
+  const plan=await f.manage('backup.maintenance.plan');assert.deepEqual(plan.deleteCandidates,[a.id]);assert.equal(plan.fullBackupDue,false);
+  await assert.rejects(f.change('backup.retention.apply',{id:[b.id]}),isCode('INVALID_TARGET'));
+  const latest=f.adapter.backups.get('archive'+b.id);latest.manifest.topology.revision++;
+  await assert.rejects(f.change('backup.retention.apply',{id:[a.id]}),isCode('CHECKSUM_MISMATCH'));latest.manifest.topology.revision--;
+  const done=await f.change('backup.retention.apply',{id:[a.id]});assert.deepEqual(done.deleted,[a.id]);assert.equal((await f.manage('backup.list')).items[0].id,b.id);f.cli.dispose();
+});
+
+test('Neon read-only control plane verifies actual replica membership without network',async()=>{
+  const calls=[],endpoints=[{id:'ep-a',project_id:'project-a',branch_id:'br-a',host:'ep-a.neon.tech',type:'read_write',secret:'ignored'},{id:'ep-b',project_id:'project-a',branch_id:'br-a',host:'ep-b.neon.tech',type:'read_only'}];
+  const cp=createNeonControlPlane({resolveKey:()=> 'test-key',fetcher:async(url,options)=>{calls.push({url,options});return {ok:true,json:async()=>({endpoints})};}});
+  const primary={group:'g',project:'project-a',branch:'br-a',compute:'ep-a',endpoint:'ep-a.neon.tech',role:'primary'};
+  const replica={...primary,compute:'ep-b',endpoint:'ep-b.neon.tech',role:'replica'};
+  assert.equal(await cp.verifyReplica(replica,primary),true);assert.equal(calls[0].options.method,'GET');assert.equal(calls[0].options.redirect,'error');
+  assert.doesNotMatch(JSON.stringify(await cp.discoverTopology(primary)),/secret|test-key/);
+  endpoints[1].branch_id='br-other';assert.equal(await cp.verifyReplica(replica,primary),false);
+  const absent=createNeonControlPlane({resolveKey:()=>undefined,fetcher:()=>assert.fail('must not call network')});
+  await assert.rejects(absent.discoverTopology(primary),isCode('CONTROL_PLANE_UNCONFIGURED'));
+});
+
+test('metrics API supports cluster filters and returns no synthetic unavailable points',async()=>{
+  const f=setup();await f.add('a','DB01');await f.add('b','DB02');
+  await f.call('execute',{cluster:'DB01',namespace:'app',key:'one',type:'put',value:1,ttlMs:1000});
+  await f.call('execute',{cluster:'DB02',namespace:'app',key:'two',type:'put',value:2});
+  const q=await f.manage('metrics.query',{x:'database.node',y:'database.request.count',range:'1h',cluster:'DB02'});
+  assert.deepEqual(q.points,[{x:'b',y:1}]);
+  assert.deepEqual((await f.manage('metrics.query',{x:'database.node',y:'database.replication.lag',range:'1h'})).points,[]);
+  assert.equal((await f.manage('metrics.describe')).sampleLimit,2000);f.cli.dispose();
+});
+
+test('rebalance plan is bounded, revisioned, and does not change pinned routes',async()=>{
+  const f=setup();await f.add('a','DB02');for(let i=0;i<20;i++)await f.call('execute',{namespace:'rebalance',key:'x'+i,type:'put',value:i});
+  await f.add('b','DB02');const before=await f.manage('topology.get');
+  const plan=await f.manage('shard.rebalance.plan',{cluster:'DB02',limit:5});assert.equal(plan.proposals.length,5);assert.ok(plan.proposals.every(p=>p.source==='a'&&p.target==='b'));assert.equal(plan.revision,before.revision);
+  assert.deepEqual((await f.manage('topology.get')).shards,before.shards);f.cli.dispose();
 });
