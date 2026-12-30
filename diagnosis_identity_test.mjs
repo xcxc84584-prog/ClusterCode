@@ -254,3 +254,31 @@ test('actual PostgreSQL: fenced OAuth directory mismatch cannot rotate or revoke
  const rotated=await store.login({...args,expectedPrincipalId:id,hash:'new-'+id,oldHash});
  assert.equal(rotated.id,id);assert.equal(await store.session({hash:oldHash}),null);
 });
+
+test('release smoke checks current assets then safely classifies one real-path negative login',async()=>{
+ const {verifyLiveEdge}=await import('./scripts/verify-live-edge.mjs');
+ const origin='https://clustercode.example.workers.dev';
+ const calls=[],logs=[];
+ const run=async(failure=false)=>{
+  calls.length=0;logs.length=0;
+  await verifyLiveEdge({origin,readAsset:async()=>Buffer.from('expected'),sleep:async()=>{},log:x=>logs.push(x),fetcher:async(url,init)=>{
+   const path=new URL(url).pathname;calls.push(path);
+   if(path==='/api/auth/provider')return Response.json({providers:['google']});
+   if(path==='/api/auth/session')return Response.json({identity:null});
+   if(path==='/api/diagnosis/execute')return Response.json({code:'INVALID_IDENTITY'},{status:401});
+   if(path==='/api/diagnosis/admin'){
+    assert.match(JSON.parse(init.body).password,/^[0-9a-f]{64}$/);
+    return Response.json({code:failure?'PASSWORD_VERIFIER_UNAVAILABLE':'INVALID_CREDENTIALS',message:'private body should not be logged'},{status:failure?503:401});
+   }
+   if(path.startsWith('/ui/'))return new Response('expected');
+   return new Response('cc-auth-enabled');
+  }});
+ };
+ await run();
+ assert.equal(calls.filter(p=>p==='/api/diagnosis/admin').length,1);
+ assert.ok(calls.indexOf('/ui/diagnosis.css')<calls.indexOf('/api/diagnosis/admin'));
+ assert.ok(logs.some(x=>x.includes('"status":401')));
+ await assert.rejects(run(true),/cryptographic verification failed/);
+ assert.ok(logs.some(x=>x.includes('"status":503')&&x.includes('PASSWORD_VERIFIER_UNAVAILABLE')));
+ assert.ok(!logs.join(' ').includes('private body'));
+});
