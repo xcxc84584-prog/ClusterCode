@@ -720,7 +720,7 @@ export function mountApp({
   const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,onChange:()=>globalThis.location?.reload?.()});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
-      UI.item('palette', L(7), 'palette') + '<p class="small">'+esc(t('executionUnavailable'))+'</p>'+auth.markup(), true,'settings-menu');
+      UI.item('palette', L(7), 'palette') + auth.markup(), true,'settings-menu');
   }
   const actions = {
     account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),

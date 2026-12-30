@@ -14,13 +14,16 @@
 .auth-entry p{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .auth-entry-page footer{position:fixed;top:calc(50vh + 5vh);left:0;right:0;color:var(--muted);font-size:12px}
 /* Settings identity is one bottom row with a separator and an optional truncated name. */
-.dialog.menu.settings-menu{width:min(300px,calc(100vw - max(10px,env(safe-area-inset-left)) - max(10px,env(safe-area-inset-right))));left:auto;right:max(10px,env(safe-area-inset-right));transition:opacity 170ms ease}
+.dialog.menu.settings-menu{width:min(252px,calc(100vw - max(10px,env(safe-area-inset-left)) - max(10px,env(safe-area-inset-right))));left:auto;right:max(10px,env(safe-area-inset-right));transition:opacity 170ms ease;transform-origin:top right}
 .overlay.show .dialog.menu.settings-menu,.dialog.menu.settings-menu{transform:none}
+.overlay.show .dialog.menu.settings-menu{animation:settings-pop var(--motion-normal) var(--motion-ease) both}
+@keyframes settings-pop{from{transform:translateY(-5px) scale(.98)}to{transform:translateY(0) scale(1)}}
+.settings-menu .item{min-height:44px;padding-block:9px}
+@media(prefers-reduced-motion:reduce){.overlay.show .dialog.menu.settings-menu{animation:none}}
 .settings-menu .account-section{border-top:1px solid var(--line);margin:6px 4px 0;padding-top:6px}
 .settings-menu .account-section .item{gap:10px;padding-inline:5px}
 .settings-menu .account-section .grow{flex:0 1 auto}
 .account-identity{flex:1 1 0;text-align:end;color:var(--muted);font-size:.9em}
-.account-status{margin:0 5px 4px;overflow-wrap:anywhere}
 /* This noninteractive top-layer dialog must not inherit the UA focus rim. */
 .global-loader{--loader-mark:clamp(48px, min(28vw, 28dvh), 144px);position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;border:0;border-radius:0;outline:none;box-shadow:none;background:var(--bg);color:var(--text);padding:0;grid-template-rows:minmax(0,1fr) var(--loader-mark) minmax(0,1fr);justify-items:center;overflow:hidden}
 .global-loader:focus,.global-loader:focus-visible{outline:none}
