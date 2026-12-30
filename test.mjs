@@ -340,3 +340,20 @@ test('ZIP rejects excess size before reading and bounds duplicate-name work', as
     assert.fail('cancelled export should not read');
   }, {signal:controller.signal}), {name:'AbortError'});
 });
+
+
+test('attachment image validation rejects disguised files and excessive dimensions',async()=>{
+ const {validateImage}=await import('./ui/image-viewer.mjs');
+ const {attachmentKind,attachmentSize}=await import('./ui/attachment.mjs');
+ const bytes=new Uint8Array(33);bytes.set([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]);
+ const dv=new DataView(bytes.buffer);dv.setUint32(16,400);dv.setUint32(20,300);
+ const f={name:'safe.png',file:new Blob([bytes],{type:'image/png'})};
+ assert.equal(attachmentKind(f),'image');
+ assert.equal((await validateImage(f)).width,400);
+ dv.setUint32(16,16384);dv.setUint32(20,16384);
+ await assert.rejects(()=>validateImage({name:'huge.png',file:new Blob([bytes],{type:'image/png'})}),/INVALID_IMAGE/);
+ await assert.rejects(()=>validateImage({name:'spoof.png',file:new Blob(['not image'],{type:'image/png'})}),/INVALID_IMAGE/);
+ assert.equal(attachmentKind({name:'vector.svg',file:new Blob(['<svg/>'],{type:'image/svg+xml'})}),'download');
+ assert.equal(attachmentKind({name:'note.md',file:new Blob(['# test'])}),'markdown');
+ assert.equal(attachmentSize(1024,'en'),'1 KB');
+});

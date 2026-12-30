@@ -83,3 +83,28 @@
 .markdown-body .mdCopy {min-height:25px;max-width:100%;padding:2px 10px;border:1px solid var(--line);border-radius:999px;background:var(--raised);color:var(--text);font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation}
 @media(pointer:coarse){.markdown-body .mdCopy{min-height:30px}}
 .message-entry.selecting .mdCopyBar {display:none}
+
+/* Contrast-aware border independent of old low-elevation line token. */
+.settings-stage-language .choice {border:1.5px solid color-mix(in srgb,var(--text) 45%,transparent)}
+.settings-stage-language .choice[aria-pressed=true] {border-color:var(--accent)}
+.attachment-group,.attachment-hit {display:flex;align-items:center;gap:9px;min-width:0;max-width:100%;text-align:start;padding:8px;border:1px solid color-mix(in srgb,var(--text) 25%,transparent);border-radius:11px;background:var(--menu);color:var(--text)}
+.attachment-group{width:min(310px,100%);min-height:53px}.attachment-hit{flex:1;min-height:48px}
+.attachment-meta{display:grid;gap:2px;min-width:0;flex:1}.attachment-meta :is(strong,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.attachment-meta strong{font-size:13px}.attachment-meta small{font-size:11px;color:var(--muted)}
+.file-badge{flex:0 0 34px!important;height:40px;display:grid;place-items:center;background:#8c9bac;color:#111;border-radius:5px 10px 5px 5px;font-size:10px;font-weight:750;position:relative}
+.file-badge::after{content:'';position:absolute;right:0;top:0;width:9px;height:9px;background:#0003;border-radius:0 8px 0 2px}
+.file-badge[data-tone=red]{background:#ee9494}.file-badge[data-tone=blue]{background:#8db7e8}.file-badge[data-tone=green]{background:#86cda0}.file-badge[data-tone=orange]{background:#efad7e}.file-badge[data-tone=purple]{background:#bcace6}.file-badge[data-tone=gold]{background:#e4c276}
+.attachment-row{display:flex;align-items:center;gap:4px;min-width:0}.attachment-list{display:grid;gap:7px;max-height:65dvh;overflow:auto}
+.msg .attachment-group,.msg .attachment-hit{margin-top:5px}.message-entry.selecting :is(.attachment-group,.attachment-hit){pointer-events:none}
+#chips .attachment-row{width:min(330px,100%)}#chips .attachment-hit{flex:1;max-width:none}#chips .attachment-group{max-width:100%}#chips .file-badge{height:32px}
+.chat-library .attachment-meta{width:100%}.chat-library .file-badge{flex:0 0 34px!important}
+.image-dialog{width:min(920px,calc(100% - 24px));display:flex;flex-direction:column;gap:7px}
+#imageName{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#imageStage{display:grid;place-items:center;position:relative;overflow:hidden;min-height:100px;height:min(65dvh,640px);touch-action:none;background:var(--bg);border-radius:10px}
+#imageContent{max-width:100%;max-height:100%;height:auto;width:auto;object-fit:contain;user-select:none;pointer-events:none}
+#imageStatus{position:absolute;inset:auto 5px 10px;text-align:center;pointer-events:none}
+.image-tools{display:flex;justify-content:center;gap:5px}.image-tools button{border:1px solid var(--line);border-radius:999px;min-width:38px;min-height:34px;padding:3px 8px}.image-tools button:disabled{opacity:.35}
+#imageInfo{text-align:center;margin:0}
+#mdDocumentControls input{flex:1;min-width:85px;border:1px solid var(--line);border-radius:8px;padding:6px;background:var(--bg)}
+#mdSource{width:100%;height:55dvh;min-height:0;resize:none;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;font:13px monospace;white-space:pre;overflow:auto}
+
+#chips .attachment-hit,#chips .attachment-group{max-width:100%;flex:1;background:var(--menu);border-radius:11px}#chips .attachment-group{width:min(310px,100%);flex:none}#chips .attachment-row .iconbtn{width:34px;height:34px;flex:none}#mdDocumentControls>button:not(.choice){border:1px solid var(--line);border-radius:999px;padding:5px 9px;min-height:28px}
