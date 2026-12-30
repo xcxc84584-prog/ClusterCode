@@ -1,3 +1,4 @@
+import {taskCommands} from '../contracts/public/task-apis.mjs';
 import {iamCommands} from '../contracts/public/iam-apis.mjs';
 import {fabricCommands} from './fabric-commands.mjs';
 import { createCommandRegistry } from './diagnosis-command.mjs';
@@ -51,7 +52,7 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
       return await source.execute({path:'diagnosis '+path,args:{...p}},{signal:ctx.signal});
     });
   };
-  for(const definition of [...systemCommands,...databaseCommands,...parameterCommands,...fabricCommands,...iamCommands])registry.register({...definition,run:(args,{signal}={})=>{
+  for(const definition of [...systemCommands,...databaseCommands,...parameterCommands,...fabricCommands,...iamCommands,...taskCommands])registry.register({...definition,run:(args,{signal}={})=>{
     if(typeof source?.execute!=='function')fail('SOURCE_UNAVAILABLE','No management service connected.');
     return source.execute({path:definition.path,args:{...args}},{signal});
   }});

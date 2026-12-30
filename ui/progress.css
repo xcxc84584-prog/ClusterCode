@@ -1,0 +1,4 @@
+.cc-inline-progress{display:flex;gap:8px;align-items:center;padding:6px 12px;color:var(--muted);font-size:12px}
+.cc-inline-progress[hidden]{display:none}
+.cc-inline-progress progress{width:min(160px,40vw);height:6px;accent-color:var(--accent)}
+#workspaceProgress{position:fixed;bottom:max(12px,env(safe-area-inset-bottom));right:12px;z-index:9;background:var(--panel);border:1px solid var(--line);border-radius:8px;pointer-events:none}

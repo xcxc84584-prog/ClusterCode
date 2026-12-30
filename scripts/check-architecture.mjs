@@ -8,7 +8,7 @@ const config=JSON.parse(readFileSync(resolve(root,'config/module-tree.json'),'ut
 const tree=createModuleTree(config);
 const rules=[
  ['dcam/address/','address'],['dcam/data/','storage'],['providers/google/','account'],['providers/cloudflare/','net'],['providers/neon/','storage'],
- ['dcam/control/','parameter'],['dcam/module/','system'],['modules/database/','database'],['modules/iam/','iam'],['modules/net/','net'],
+ ['dcam/control/','parameter'],['dcam/module/','system'],['modules/database/','database'],['modules/iam/','iam'],['modules/net/','net'],['modules/task/','task'],
  ['ui/','ui'],['contracts/public/','public-contract'],['contracts/','contract'],
  ['fabric/','fabric'],['config/','runtime'],['runtime/','runtime'],['infrastructure/','infrastructure'],
  ['backend/','entry']
@@ -16,10 +16,12 @@ const rules=[
 const owner=file=>rules.find(([prefix])=>file.startsWith(prefix))?.[1];
 // Composition is confined to the exact host files, never available to features.
 const composition={
- 'runtime/iam-runtime.mjs':new Set(['dcam/module/dependency-tree.mjs','dcam/address/api-address.mjs','dcam/module/api-registry.mjs','fabric/dispatch.mjs','modules/net/transport.mjs','modules/iam/service.mjs','providers/google/oidc.mjs','modules/net/gateway.mjs']),
+ 'runtime/core.mjs':new Set(['dcam/module/dependency-tree.mjs','dcam/address/api-address.mjs','dcam/module/api-registry.mjs','fabric/dispatch.mjs']),
+ 'runtime/database-profile.mjs':new Set(['modules/database/identity-capability.mjs','modules/database/index.mjs','providers/neon/neon.mjs','providers/neon/neon-control.mjs']),
+ 'runtime/iam-runtime.mjs':new Set(['modules/iam/telemetry.mjs','modules/task/cleanup.mjs','modules/database/identity-capability.mjs','modules/net/transport.mjs','modules/iam/service.mjs','providers/google/oidc.mjs','modules/net/gateway.mjs']),
  'backend/cloudflare-worker.mjs':new Set(['runtime/iam-runtime.mjs','providers/neon/identity-store.mjs','providers/cloudflare/entry.mjs']),
- 'runtime/system.mjs':new Set(['dcam/module/api-registry.mjs','dcam/module/dependency-tree.mjs','dcam/address/api-address.mjs','dcam/control/reset-registry.mjs','fabric/dispatch.mjs','runtime/ui-catalog.mjs']),
- 'backend/admin.mjs':new Set(['modules/iam/admin-password.mjs','modules/iam/management.mjs','providers/neon/identity-store.mjs','runtime/system.mjs','dcam/control/parameter-system.mjs','modules/database/index.mjs','ui/diagnosis-core.mjs','backend/admin-web.mjs','infrastructure/persistence/state-file.mjs'])
+ 'runtime/system.mjs':new Set(['dcam/module/api-registry.mjs','dcam/control/reset-registry.mjs','runtime/ui-catalog.mjs']),
+ 'backend/admin.mjs':new Set(['modules/iam/admin-password.mjs','modules/iam/management.mjs','providers/neon/identity-store.mjs','runtime/system.mjs','dcam/control/parameter-system.mjs','runtime/database-profile.mjs','ui/diagnosis-core.mjs','backend/admin-web.mjs','infrastructure/persistence/state-file.mjs'])
 };
 export function allowed(from,to){
   const a=owner(from),b=owner(to);
@@ -29,6 +31,7 @@ export function allowed(from,to){
   if(a==='ui')return b==='ui'||b==='public-contract';
   if(b==='public-contract'||b==='contract')return true;
   if(composition[from]?.has(to))return true;
+  if(to.startsWith('providers/')&&!from.startsWith('providers/'))return false;
   if(a===b)return true;
   return Object.hasOwn(config.nodes,a)&&Object.hasOwn(config.nodes,b)&&tree.direct(a,b);
 }

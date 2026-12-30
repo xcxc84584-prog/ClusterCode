@@ -28,7 +28,7 @@ export function installParameters(system,{initial=initialState(),persist=()=>{},
   function resolve(ids){return exact(ids).map(id=>{const d=definitions.get(id);if(!d)fail('UNKNOWN_PARAMETER',id);return d;});}
   async function list(args,defs=select(args)){
     const snapshots=new Map(),rows=[];
-    for(const d of defs){if(!snapshots.has(d.group))snapshots.set(d.group,await d.owner.read());const snap=snapshots.get(d.group);const {owner,validate,...contract}=d;rows.push({...contract,defaultValue:copy(d.defaultValue),effectiveValue:copy(snap.values[d.id]),revision:snap.revision});}
+    for(const d of defs){if(!snapshots.has(d.group)){try{snapshots.set(d.group,await d.owner.read());}catch(error){snapshots.set(d.group,{revision:null,values:{},error:error.code??'SERVICE_UNAVAILABLE'});}}const snap=snapshots.get(d.group);const {owner,validate,...contract}=d;rows.push({...contract,defaultValue:copy(d.defaultValue),effectiveValue:snap.error?null:copy(snap.values[d.id]),revision:snap.revision,...(snap.error?{availability:'unavailable',code:snap.error}:{})});}
     return {...paginate(rows,args,JSON.stringify([...snapshots].map(([k,v])=>[k,v.revision]))),scheduleRevision:state.revision};
   }
   function patchFor(ids,value,reset=false){const ds=resolve(ids),owner=ds[0].owner;if(ds.some(d=>d.owner!==owner))fail('CROSS_OWNER_BATCH','One owner group per atomic batch.');const patch={};for(const d of ds){const v=reset?d.defaultValue:value;if(!d.validate(v))fail('INVALID_VALUE',d.id);patch[d.id]=copy(v);}return {owner,patch,group:ds[0].group};}

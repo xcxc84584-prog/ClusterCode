@@ -96,7 +96,7 @@ def verify_source(browser,origin):
     page=browser.new_page(viewport={"width":1280,"height":820})
     page.route("**/ui/diagnosis-main.mjs",lambda route:route.fulfill(content_type="text/javascript",body="""
       import {mountDiagnosis} from './diagnosis-ui.mjs';
-      const source={query:async()=>({points:[{x:1700000000000,y:10},{x:1700003600000,y:20}]})};
+      const source={query:async()=>({points:[{x:1700000000000,y:10},{x:1700003600000,y:20}]}),execute:async()=>{await new Promise(r=>setTimeout(r,1400));return {status:'fixture-complete'};}};
       mountDiagnosis({source});
     """))
     page.goto(origin+ROUTE+"diagnosis/")
@@ -104,6 +104,11 @@ def verify_source(browser,origin):
     expect(page.locator(".diag-card svg circle")).to_have_count(2)
     batch(page,["diagnosis chart type set -Id 1 -Type bar"])
     expect(page.locator(".diag-card svg rect")).to_have_count(2)
+    page.locator("#diagInput").fill("task status -Id iam-expiry-cleanup")
+    page.locator("#diagInput").press("Enter")
+    expect(page.locator("#diagProgress")).to_be_visible()
+    expect(page.locator("#diagProgress")).to_be_hidden()
+    expect(page.locator("#diagOutput")).to_contain_text("fixture-complete")
     page.close()
 
 
@@ -126,7 +131,7 @@ def verify_admin(browser):
                             break
                 except OSError:
                     if process.poll() is not None:
-                        raise AssertionError("Local admin failed to start")
+                        raise AssertionError("Local admin failed to start: "+process.stderr.read().decode(errors="replace"))
                     time.sleep(0.05)
             else:
                 raise AssertionError("Local admin not ready")

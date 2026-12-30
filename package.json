@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test.mjs diagnosis_test.mjs system_test.mjs database_test.mjs parameter_test.mjs fabric_test.mjs audit_test.mjs iam_test.mjs",
+    "test": "node --test test.mjs diagnosis_test.mjs system_test.mjs database_test.mjs parameter_test.mjs fabric_test.mjs audit_test.mjs iam_test.mjs optimization_test.mjs",
     "check:architecture": "node scripts/check-architecture.mjs"
   },
   "dependencies": {

@@ -1,12 +1,9 @@
-import {readFileSync} from 'node:fs';
-import {createModuleTree} from '../dcam/module/dependency-tree.mjs';
-import {createAddressResolver} from '../dcam/address/api-address.mjs';
-import {createFabric} from '../fabric/dispatch.mjs';
+import {createRuntimeCore} from './core.mjs';
 import {fabricCommands} from '../contracts/public/fabric-commands.mjs';
 import {randomUUID} from 'node:crypto';
 import {apiContract} from '../contracts/public/api-contract.mjs';
 import {systemCommands} from '../contracts/public/system-commands.mjs';
-import {createApiRegistry,exactIds,fail} from '../dcam/module/api-registry.mjs';
+import {exactIds,fail} from '../dcam/module/api-registry.mjs';
 import {createResetRegistry} from '../dcam/control/reset-registry.mjs';
 import {uiContracts,uiResetContracts} from './ui-catalog.mjs';
 
@@ -44,14 +41,12 @@ export function createSystem({authorize=()=>null,initial,persist,audit=()=>{},fa
   let auditErrors=0;
   const management=new Map();
   const record=event=>{try{if(audit({...event,ts:new Date().toISOString()})===false)auditErrors++;}catch{auditErrors++;}};
-  const tree=createModuleTree(JSON.parse(readFileSync(new URL('../config/module-tree.json',import.meta.url),'utf8')));
   const portDefaults={database:0,extension:0};
   const validPortLimit=n=>Number.isSafeInteger(n)&&n>=0&&n<=8192;
   let portState=fabricLimitState??{revision:0,limits:{...portDefaults,...Object.fromEntries(Object.entries(fabricLimits).filter(([id])=>Object.hasOwn(portDefaults,id)))}};
   if(!Number.isSafeInteger(portState.revision)||portState.revision<0||!portState.limits||Object.keys(portState.limits).some(k=>!Object.hasOwn(portDefaults,k))||Object.keys(portDefaults).some(k=>!validPortLimit(portState.limits[k])))fail('INVALID_CONFIG','Invalid saved Fabric limits.');
   const limits=()=>({...fabricLimits,...portState.limits});
-  const fabric=createFabric({tree,resolver:createAddressResolver(tree),audit:event=>{try{if(audit(event)===false)throw Error('Audit admission rejected');}catch(error){auditErrors++;throw error;}},limits:limits()});
-  const api=createApiRegistry({initial,persist,dispatch:fabric.dispatch});
+  const {fabric,api}=createRuntimeCore({initial,persist,audit:event=>{try{if(audit(event)===false)throw Error('Audit admission rejected');}catch(error){auditErrors++;throw error;}},limits:limits()});
   const reset=createResetRegistry({revision:api.revision,audit:record});
   for(const c of uiContracts)api.register(c);
   for(const c of uiResetContracts)reset.register(c);

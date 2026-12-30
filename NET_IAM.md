@@ -10,7 +10,7 @@ explicit activity at the visitor endpoint and guest login retain the same ID unt
 A user logout revokes the account session and returns to the existing visitor when valid.
 
 ## Deploy
-1. Apply `migrations/001-iam.sql` to the independent ClusterCode DB02 only, using a migration role.
+1. Apply `migrations/001-iam.sql` then `migrations/002-task-checkpoint.sql` to the independent ClusterCode DB02 only, using a migration role.
    Verify grants for an application role restricted to the IAM tables. Do not change the Cluster New-o2 database.
 2. Build with `python build.py`; configure the independent Worker in `wrangler.toml`.
    Install project dependencies with `npm ci`. Use Wrangler deployment tooling from a configured
@@ -49,3 +49,5 @@ yet integrated into the public Worker. Identity audit is indexed in DB02; other 
 in the existing local audit stream, and all business data is not yet partitioned by principal.
 Visitor touch writes are coalesced and occur at the explicit visitor endpoint; passive browsing
 does not extend expiry without that call. Static Pages cannot issue actual visitor or admin sessions.
+
+See [R01–R09 optimization](ARCHITECTURE_REVIEW_V2.md) for newer runtime parameters, cleanup task and telemetry scope.

@@ -32,16 +32,16 @@ export function createIam({call,providers,now=Date.now}){
       await store('put-flow',{stateHash:await digest(state),browserHash:await digest(browser),provider:providerId,nonce,verifier,seconds:policy.oauthSeconds},ctx);
       return {location:provider.authorize({state,nonce,challenge:await digest(verifier)}),browserToken:browser,maxAge:policy.oauthSeconds};
     },
-    async complete({state,browserToken,code,oldUserToken,denied=false},ctx){
+    async complete({providerId:expectedProvider,state,browserToken,code,oldUserToken,denied=false},ctx){
       let providerId;
       try{
         if(!valid(state)||!valid(browserToken))fail('INVALID_IDENTITY','Invalid OAuth state.');
         const flow=await store('consume-flow',{stateHash:await digest(state),browserHash:await digest(browserToken)},ctx);
         if(!flow)fail('INVALID_IDENTITY','OAuth state expired or consumed.');
-        providerId=flow.provider;
+        providerId=flow.provider;if(expectedProvider&&expectedProvider!==providerId)fail('INVALID_IDENTITY','OAuth callback provider mismatch.');
         if(denied||typeof code!=='string'||!code||code.length>4096)fail('INVALID_IDENTITY','OAuth authorization denied.');
         const provider=registry.get(providerId);if(!provider)fail('UNKNOWN_PROVIDER','Identity provider not available.');
-        const policy=await store('policy',{},ctx),person=await provider.exchange({code,nonce:flow.nonce,verifier:flow.verifier,timeoutMs:policy.timeoutMs});
+        const policy=await store('policy',{},ctx),person=await provider.exchange({code,nonce:flow.nonce,verifier:flow.verifier,timeoutMs:policy.timeoutMs},ctx);
         const token=secret();
         const user=await store('login',{...person,id:crypto.randomUUID(),hash:await digest(token),minutes:policy.sessionMinutes,oldHash:valid(oldUserToken)?await digest(oldUserToken):null,provider:providerId,traceId:ctx.traceId},ctx);
         if(!user)fail('SERVICE_UNAVAILABLE','Login session not created.');

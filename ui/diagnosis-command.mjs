@@ -1,7 +1,7 @@
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code});};
 const aliases=new Set(['help','get-help','?']);
 const key=s=>s.toLowerCase();
-const canonical=parts=>['system','database','parameter','fabric','log','iam'].includes(key(parts[0]||''))?['diagnosis',...parts]:parts;
+const canonical=parts=>['system','database','parameter','fabric','log','iam','task'].includes(key(parts[0]||''))?['diagnosis',...parts]:parts;
 export function tokenize(line){
   const tokens=[];let buf='',quote='',started=false;
   for(let i=0;i<line.length;i++){
@@ -103,7 +103,7 @@ export function createCommandRegistry(){
     if(trailing)tokens.push('');
     const prefix=key(tokens.pop()||''),helpMode=aliases.has(key(tokens[0]||''));
     const base=canonical(helpMode?tokens.slice(1):tokens);
-    if(!tokens.length){return [...new Set(['diagnosis','system','database','parameter','fabric','log','iam','help','Get-Help','Clear-Host','cls'].filter(s=>key(s).startsWith(prefix)))];}
+    if(!tokens.length){return [...new Set(['diagnosis','system','database','parameter','fabric','log','iam','task','help','Get-Help','Clear-Host','cls'].filter(s=>key(s).startsWith(prefix)))];}
     const def=commands.get(base.map(key).join(' '));
     if(def&&!helpMode)return def.params.map(p=>'-'+p.name).filter(s=>key(s).startsWith(prefix));
     return [...new Set([...commands.keys()].map(p=>p.split(' ')).filter(p=>base.every((b,i)=>key(b)===p[i])).map(p=>p[base.length]).filter(p=>p?.startsWith(prefix)))].sort();

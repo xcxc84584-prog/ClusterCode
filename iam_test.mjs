@@ -5,6 +5,7 @@ import {createNetwork} from './modules/net/transport.mjs';
 import {createAdminVerifier,hashAdminPassword} from './modules/iam/admin-password.mjs';
 import {serveAsset} from './providers/cloudflare/entry.mjs';
 import {createSystem} from './runtime/system.mjs';
+import {identityHandler} from './modules/database/identity-capability.mjs';
 import {installIamManagement} from './modules/iam/management.mjs';
 import {createDiagnosis} from './ui/diagnosis-core.mjs';
 
@@ -73,7 +74,7 @@ test('Google code flow validates RSA signature, nonce, audience and consumes sta
  assert.ok(store.records.some(r=>r.principalId===user.id&&r.event==='iam.login'));assert.doesNotMatch(JSON.stringify(store.records),/test-only-secret|test-code|test@example/);
 });
 test('network allowlist, shared IAM policy CLI and asset injection',async()=>{
- const store=fixture(Date.now),token=Symbol(),system=createSystem({authorize:t=>t===token?{id:'admin',role:'admin'}:null});installIamManagement(system,store);
+ const store=fixture(Date.now),token=Symbol(),system=createSystem({authorize:t=>t===token?{id:'admin',role:'admin'}:null});installIamManagement(system,store,undefined,id=>identityHandler(store,id));
  const cli=createDiagnosis({source:system.source(token)});
  try{const initial=await cli.execute('iam policy get');assert.equal(initial.visitorDays,7);const next=await cli.execute('iam policy configure -VisitorDays 8 -Revision 0 -Confirm');assert.equal(next.visitorDays,8);assert.equal((await cli.execute('system api list -Module iam')).items.some(x=>x.id==='iam.oauth.begin'),true);await assert.rejects(cli.execute('iam policy configure -VisitorDays 9 -Revision 0 -Confirm'),e=>e.code==='REVISION_CONFLICT');}finally{cli.dispose();}
  const network=createNetwork({fetcher:()=>{throw Error('must not call');}});await assert.rejects(network.request({id:'unregistered'}),e=>e.code==='UNKNOWN_PROVIDER');
@@ -82,4 +83,16 @@ test('network allowlist, shared IAM policy CLI and asset injection',async()=>{
 });
 test('administrator scrypt password verifier rejects empty/wrong password and accepts correct hash',async()=>{
  const hash=await hashAdminPassword('test-only-password');assert.doesNotMatch(hash,/test-only-password/);const verify=createAdminVerifier(hash);assert.equal(await verify(''),false);assert.equal(await verify('incorrect-password'),false);assert.equal(await verify('test-only-password'),true);assert.throws(()=>createAdminVerifier(''));
+});
+
+test('telemetry is bound to server-resolved visitor and rejects forged principal',async()=>{
+ const store=fixture(Date.now),events=[],rt=createIamRuntime({store,origin,audit:e=>events.push(e)});
+ const boot=await request(rt,'/api/auth/visitor',{method:'POST'}),jar=cookie(boot),identity=(await boot.json()).identity;
+ const post=(body,cookies=jar)=>rt.handle(new Request(origin+'/api/auth/telemetry',{method:'POST',headers:{Origin:origin,Cookie:cookies},body:JSON.stringify(body)}));
+ assert.equal((await post([{event:'ui.init'}],'')).status,401);
+ assert.equal((await post([{event:'ui.init',principalId:'forged'}])).status,400);
+ assert.equal((await post([{event:'ui.init'}])).status,200);
+ const event=events.find(e=>e.event==='ui.telemetry');
+ assert.equal(event.principalId,identity.id);assert.equal(event.clientReported,true);
+ assert.doesNotMatch(JSON.stringify(events),/__Host-cc_visitor/);
 });
