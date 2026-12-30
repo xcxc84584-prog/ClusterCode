@@ -60,7 +60,7 @@ test-only adapter is not a Neon throughput result. Static artifacts contain only
 UI and public contract modules; no private runtime or credentials.
 
 Not complete: distributed Fabric/leases/fencing, durable shared topology,
-distributed maintenance locking, full provider lifecycle, historical log query and durable log retention, full UI component decomposition, conditional/adaptive scheduling, live remote
+distributed maintenance locking, full provider lifecycle, durable log retention, full UI component decomposition, conditional/adaptive scheduling, live remote
 host deployment and multi-provider failover. Audit storage now uses bounded asynchronous batches; topology CAS remains synchronous. No live Neon operation is performed by this migration. The current
 implementation still has one coordinator/process per admin service.
 
@@ -95,9 +95,9 @@ Audit events use a bounded asynchronous serial batch writer (4096 outstanding,
 128 per append, 2000 recent accepted events); explicit graceful shutdown awaits
 the drain before releasing the state-directory lock. Disk failures or admission
 drops are counted, never falsely reported as persisted, and never turn committed
-business data into a failed response. The CLI queries recent in-memory events,
-not complete historical JSONL; accepted but unpersisted entries may appear.
-No fsync guarantee, crash-proof queue, rotation or durable search yet.
+business data into a failed response. The default CLI queries recent in-memory events; accepted but unpersisted entries may appear.
+Historical query and hourly archive are provided by the third migration below.
+No fsync guarantee or crash-proof queue.
 Parameter owner validation rejects health freshness shorter than two nominal
 full probe sweeps (40s at the default 5s cadence). Existing persisted settings
 are not silently overwritten. Slow providers can still delay health checks.
@@ -105,3 +105,22 @@ are not silently overwritten. Slow providers can still delay health checks.
 Tests exercise overlapping independent operations during a migration, failed
 migration release, dynamic admission without cancelling running calls,
 parameter scheduling/restart, sink overflow/disk error and graceful drain.
+
+
+## Third migration: historical audit and local fault isolation
+
+See LOGGING.md for the time window, label, cursor, legacy query and compression
+contract. Hourly partitions, bounded reverse reads, per-batch exact dictionary
+deduplication, adaptive gzip and frame checksums retain each actual occurrence.
+Fabric records rejected admissions as well as executed requests and results;
+`fabric topology check` reports the validated local tree and mounted ports (one
+instance, not distributed). DB read/write audit includes cluster, provider and
+shard without recording business keys or values. An eventual DB02 replica read
+may retry once against its own pinned primary on a provider/admission failure.
+Strong reads and writes never redirect to unrelated storage. New placement
+excludes missing or incompatible providers, so a previously mounted provider
+that is absent after restart does not block allocation on a healthy provider.
+No cross-provider automatic promotion, cross-host fencing, or live deployment
+is claimed. Existing shard rebalancing remains revisioned planning/manual
+migration; automatic distributed rebalancing requires an authoritative shared
+topology store and safe cross-host fencing.

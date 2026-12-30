@@ -284,3 +284,37 @@ test('scoped migration excludes its shard, permits other shards and DB01; failur
  assert.equal((await f.call('query',request)).value,1);
  f.cli.dispose();
 });
+
+test('eventual DB02 reads fall back only to their pinned group primary after replica failure',async()=>{
+ const audit=[],f=setup({audit:e=>audit.push(e)});await f.add('primary','DB02','groupa');await f.add('unrelated','DB02','groupb');
+ const req={namespace:'fallback',key:'value',type:'put',value:42};await f.call('execute',req);
+ const route=await f.call('shard.locate',{namespace:req.namespace,key:req.key}),primary=route.node,group=primary==='primary'?'groupa':'groupb';
+ await f.change('node.register',{id:'replica',cluster:'DB02',group,endpoint:'replica.neon.tech',credential:'DATABASE_URL_REPLICA',role:'replica'});
+ await f.change('node.validate',{id:'replica'});
+ f.adapter.failures.add('replica');
+ assert.equal((await f.call('query',{...req,consistency:'eventual'})).value,42);
+ assert.ok(audit.some(e=>e.event==='database.read.fallback'&&e.target===primary&&typeof e.traceId==='string'));
+ const count=audit.filter(e=>e.event==='database.read.fallback').length;
+ f.adapter.failures.add(primary);
+ await assert.rejects(f.call('query',{...req,consistency:'strong'}),isCode('DATABASE_REQUEST_FAILED'));
+ assert.equal(audit.filter(e=>e.event==='database.read.fallback').length,count);
+ await assert.rejects(f.call('execute',req),isCode('DATABASE_REQUEST_FAILED'));f.cli.dispose();
+});
+
+test('provider availability is isolated when a persisted provider is not mounted after restart',async()=>{
+ let saved;const f=setup({persist:s=>saved=s});await f.add('primary','DB02');
+ await f.call('provider.register',{id:'alternate',adapter:fixtureAdapter()});
+ await f.change('node.register',{id:'alternate',cluster:'DB02',provider:'alternate',group:'alternate',endpoint:'alternate.example.net',credential:'DATABASE_URL_ALTERNATE',role:'primary'});
+ await f.change('node.validate',{id:'alternate'});
+ // Force a real pinned address on the alternate adapter, then leave it unmounted.
+ await f.change('node.drain',{id:'primary'});
+ const old={namespace:'provider-test',key:'old',type:'put',value:1};await f.call('execute',old);
+ assert.equal((await f.call('shard.locate',{namespace:old.namespace,key:old.key})).node,'alternate');
+ const next=setup({initial:saved,adapter:f.adapter});
+ await next.change('node.validate',{id:'primary'});
+ let key='new';while(shardOf(old.namespace,key)===shardOf(old.namespace,old.key))key+='x';
+ await next.call('execute',{...old,key,value:2});
+ assert.equal((await next.call('query',{namespace:old.namespace,key})).value,2);
+ await assert.rejects(next.call('query',{namespace:old.namespace,key:old.key}),isCode('NODE_UNAVAILABLE'));
+ f.cli.dispose();next.cli.dispose();
+});

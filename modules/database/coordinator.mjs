@@ -51,6 +51,7 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
   let routing=createRouting({now,config:topology.routing});
   const node=id=>{const n=own(topology.nodes,id);if(!n)fail('UNKNOWN_NODE','Node not registered.');return n;};
   const adapter=(n,...caps)=>adapters.requireCapabilities(n.provider,...caps);
+  const supports=(n,caps)=>{try{adapter(n,...caps);return true;}catch(error){if(error.code==='UNKNOWN_PROVIDER'||error.code==='CAPABILITY_UNAVAILABLE')return false;throw error;}};
   function update(next){next.revision=topology.revision+1;validateState(next);store.commit(next,topology.revision);topology=next;}
   function revision(args){if(args.confirm!==true)fail('CONFIRM_REQUIRED','Add -Confirm.');if(args.revision!==topology.revision)fail('REVISION_CONFLICT','Refresh topology revision.');}
   function event(operation,outcome,details={}){try{audit({event:'database.'+operation,ts:new Date(now()).toISOString(),outcome,...details});}catch{/* logging must not turn a committed write into a failure */}}
@@ -60,7 +61,7 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
   function selectNodes(c){return Object.values(topology.nodes).filter(n=>n.cluster===c);}
   function filterRows(rows,args){return rows.filter(n=>(!args.id||args.id.includes(n.id))&&(!args.cluster||args.cluster.map(x=>String(x).toUpperCase()).includes(n.cluster))&&(!args.search||n.id.includes(args.search.toLowerCase())));}
   async function probe(n,validate=false){try{const primary=n.role==='replica'?selectNodes('DB02').find(r=>r.group===n.group&&r.role==='primary'&&r.status!=='pending'):undefined;if(n.role==='replica'&&!primary)fail('REPLICA_UNVERIFIED','Validated group primary required.');const observation=await adapter(n)[validate?'validate':'health'](n,{primary});if(!observation||typeof observation!=='object'||Array.isArray(observation))fail('DATABASE_REQUEST_FAILED','Provider returned no health observation.');routing.health(n.id,observation);event('health','ok',{node:n.id});return view(n);}catch(e){routing.health(n.id,null);event('health','failed',{node:n.id,code:e.code??'ERROR'});throw e;}}
-  function choose(c,caps=[]){const counts=new Map();for(const id of Object.values(topology.shards))counts.set(id,(counts.get(id)??0)+1);const n=routing.choose(selectNodes(c).filter(n=>n.role==='primary'&&caps.every(cap=>adapter(n).capabilities.includes(cap))).map(n=>({...n,assigned:counts.get(n.id)??0})),{write:true});if(!n)fail('NO_ELIGIBLE_NODE','No healthy writable node; validate or refresh nodes.');return node(n.id);}
+  function choose(c,caps=[]){const counts=new Map();for(const id of Object.values(topology.shards))counts.set(id,(counts.get(id)??0)+1);const n=routing.choose(selectNodes(c).filter(n=>n.role==='primary'&&supports(n,caps)).map(n=>({...n,assigned:counts.get(n.id)??0})),{write:true});if(!n)fail('NO_ELIGIBLE_NODE','No healthy writable node; validate or refresh nodes.');return node(n.id);}
   function placement(c,s,allocate,caps=[]){const k=shardKey(c,s),id=own(topology.shards,k);if(id)return node(id);if(!allocate)return null;const n=choose(c,caps),next=copy(topology);next.shards[k]=n.id;update(next);return n;}
   function admission(c,s){maintenance.assertData(shardKey(c,s));if(maintenance.status().active>=(topology.routing.globalMaxActive??defaults.globalMaxActive))fail('BACKPRESSURE','Global request limit reached.');}
   async function run(n,s,work,{write=false}={}){store.assertWritable();admission(n.cluster,s);if(!routing.eligible(n,{write}))fail('NODE_UNAVAILABLE','Pinned node is not currently eligible; refresh health.');const release=maintenance.acquireData(shardKey(n.cluster,s));try{return await routing.run(n,work);}finally{release();}}
@@ -70,10 +71,19 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
     if(!goodKey(namespace)||!goodKey(a.key))fail('INVALID_REQUEST','Valid namespace and key required.');
     return {c,namespace,key:a.key,s:shardOf(namespace,a.key)};
   }
-  async function read(a,principal){store.assertWritable();if(a.consistency!==undefined&&!['strong','eventual'].includes(a.consistency))fail('INVALID_REQUEST','Invalid consistency.');const {c,namespace,key,s}=dataArgs(a,principal);maintenance.assertData(shardKey(c,s));const primary=placement(c,s,false);if(!primary)return {found:false};
-    let n=primary;if(a.consistency==='eventual'&&c==='DB02')n=routing.choose(selectNodes(c).filter(r=>r.group===primary.group&&r.role==='replica'))??primary;
-    try{const row=await run(n,s,()=>adapter(n,'managed-storage').read(n,s,namespace,key,now()));event('read','ok',{node:n.id});return row?{found:true,value:row.value}:{found:false};}catch(e){event('read','failed',{node:n.id,code:e.code??'ERROR'});throw e;}}
-  async function write(a,principal,kind='put'){
+  async function read(a,principal,traceId){store.assertWritable();if(a.consistency!==undefined&&!['strong','eventual'].includes(a.consistency))fail('INVALID_REQUEST','Invalid consistency.');const {c,namespace,key,s}=dataArgs(a,principal);maintenance.assertData(shardKey(c,s));const primary=placement(c,s,false);if(!primary)return {found:false};
+    let n=primary;if(a.consistency==='eventual'&&c==='DB02')n=routing.choose(selectNodes(c).filter(r=>r.group===primary.group&&r.role==='replica'&&supports(r,['managed-storage','read-replica'])))??primary;
+    const attempt=async target=>{try{const row=await run(target,s,()=>adapter(target,'managed-storage').read(target,s,namespace,key,now()));event('read','ok',{node:target.id,cluster:c,provider:target.provider,shard:s,traceId});return row?{found:true,value:row.value}:{found:false};}catch(e){event('read','failed',{node:target.id,cluster:c,provider:target.provider,shard:s,traceId,code:e.code??'ERROR'});throw e;}};
+    try{return await attempt(n);}catch(e){
+      // Only a side-effect-free eventual read can retry against its own primary.
+      // Never redirect a pinned write or a strong read to unrelated storage.
+      if(n.id===primary.id||!['DATABASE_REQUEST_FAILED','NODE_UNAVAILABLE','UNKNOWN_PROVIDER','CAPABILITY_UNAVAILABLE'].includes(e.code))throw e;
+      const pinned=placement(c,s,false);
+      if(pinned?.id!==primary.id)throw e;
+      event('read.fallback','attempt',{node:n.id,target:primary.id,cluster:c,shard:s,traceId,code:e.code});
+      return attempt(primary);
+    }}
+  async function write(a,principal,kind='put',traceId){
     store.assertWritable();
     if(!['put','delete','batch'].includes(kind))fail('INVALID_REQUEST','Use put or delete.');
     const requests=kind==='batch'?a.operations:[{...a,type:kind}];if(!Array.isArray(requests)||!requests.length||requests.length>100)fail('INVALID_REQUEST','Use 1–100 operations.');
@@ -86,7 +96,7 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
     if(Buffer.byteLength(JSON.stringify(ops))>1000000)fail('REQUEST_LIMIT','Batch exceeds 1 MB.');
     const required=['managed-storage',...(ops.length>1?['transaction']:[])];
     admission(route.c,route.s);const n=placement(route.c,route.s,ops.some(o=>o.type==='put'),required);if(!n)return {committed:true,count:0};
-    try{const result=await run(n,route.s,()=>adapter(n,...required).write(n,route.s,ops),{write:ops.some(o=>o.type==='put')});event('write','ok',{node:n.id,count:ops.length});return result;}catch(e){event('write','failed',{node:n.id,code:e.code??'ERROR'});throw e;}
+    try{const result=await run(n,route.s,()=>adapter(n,...required).write(n,route.s,ops),{write:ops.some(o=>o.type==='put')});event('write','ok',{node:n.id,cluster:route.c,provider:n.provider,shard:route.s,traceId,count:ops.length});return result;}catch(e){event('write','failed',{node:n.id,cluster:route.c,provider:n.provider,shard:route.s,traceId,code:e.code??'ERROR'});throw e;}
   }
   async function snapshot(n,s){const raw=await adapter(n,'snapshot').snapshot(n,s);if(!Array.isArray(raw)||raw.length>10000)fail('BACKUP_LIMIT','Snapshot exceeds V1 bounds.');const keys=new Set();for(const r of raw){if(!r||!goodKey(r.namespace)||!goodKey(r.key)||shardOf(r.namespace,r.key)!==s||!Object.hasOwn(r,'value')||r.expires!==null&&(!/^\d+$/.test(String(r.expires))||!integer(Number(r.expires),0,Number.MAX_SAFE_INTEGER)))fail('INVALID_RESPONSE','Invalid shard snapshot record.');const k=JSON.stringify([r.namespace,r.key]);if(keys.has(k))fail('INVALID_RESPONSE','Duplicate snapshot key.');keys.add(k);}const rows=normalizeRows(raw);if(Buffer.byteLength(JSON.stringify(rows))>4000000)fail('BACKUP_LIMIT','Snapshot exceeds V1 bounds.');return rows;}
   async function copyVerified(target,s,rows){const existing=await snapshot(target,s);if(existing.length&&digest(existing)!==digest(rows))fail('TARGET_NOT_EMPTY','Target contains different data.');if(!existing.length&&rows.length)await adapter(target,'snapshot').importShard(target,s,rows);if(digest(await snapshot(target,s))!==digest(rows))fail('CHECKSUM_MISMATCH','Target verification failed.');}
@@ -184,8 +194,8 @@ export function createCoordinator({adapters,initial=emptyTopology(),persist=()=>
       else if(['database.replication.lag','database.transfer.in','database.transfer.out','database.connection.active'].includes(metric)){const field={'database.replication.lag':'replicationLagMs','database.transfer.in':'transferInBytes','database.transfer.out':'transferOutBytes','database.connection.active':'connectionCount'}[metric];for(const n of Object.values(topology.nodes).filter(selected)){const r=routing.state(n.id);if(r.checked!==null&&r.checked>=now()-windows[a.range]&&r.health==='healthy'&&Number.isFinite(r[field]))points.push({x:a.x==='time'?r.checked:n.id,y:r[field]});}}
       else if(metric!=='database.backup.progress')fail('INVALID_REQUEST','Unsupported database metric.');return {points:points.sort((a,b)=>a.x>b.x?1:a.x<b.x?-1:0).slice(-120)};
     },
-    'query':a=>read(a),'execute':a=>{if(!['put','delete'].includes(a.type))fail('INVALID_REQUEST','Use put or delete.');return write(a,undefined,a.type);},'transaction':a=>write(a,undefined,'batch'),
-    'storage.read':(a,ctx)=>read(a,ctx.principal),'storage.write':(a,ctx)=>write(a,ctx.principal),'storage.delete':(a,ctx)=>write(a,ctx.principal,'delete')
+    'query':(a,ctx={})=>read(a,undefined,ctx.traceId),'execute':(a,ctx={})=>{if(!['put','delete'].includes(a.type))fail('INVALID_REQUEST','Use put or delete.');return write(a,undefined,a.type,ctx.traceId);},'transaction':(a,ctx={})=>write(a,undefined,'batch',ctx.traceId),
+    'storage.read':(a,ctx)=>read(a,ctx.principal,ctx.traceId),'storage.write':(a,ctx)=>write(a,ctx.principal,'put',ctx.traceId),'storage.delete':(a,ctx)=>write(a,ctx.principal,'delete',ctx.traceId)
   };
   // Refresh a bounded number of stale nodes; no queue and no overlap with maintenance.
   async function refreshDue(){if(maintenance.status().probes||store.status().faulted)return;const online=Object.values(topology.nodes).filter(n=>n.status==='online'&&maintenance.probeAllowed(n.cluster)),batch=Math.min(32,Math.max(4,Math.ceil(online.length*healthIntervalMs/Math.max(healthIntervalMs,Math.min(topology.routing.healthMaxAge/2,30000)))));const due=online.map(n=>({n,s:routing.state(n.id)})).filter(({s})=>s.until<=now()&&(s.checked===null||now()-s.checked>=Math.min(topology.routing.healthMaxAge/2,30000))).sort((a,b)=>(a.s.checked??-1)-(b.s.checked??-1)).slice(0,batch);if(!due.length)return;await Promise.allSettled(due.map(async({n})=>{const release=maintenance.acquireProbe(n.cluster);if(!release)return;try{return await probe(n);}finally{release();}}));}

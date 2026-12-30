@@ -59,8 +59,6 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   remote('log user list','List users.',listParams);
   remote('log user enable','Request user enable.',[str('Id',true),str('Revision',true)],true);
   remote('log user disable','Request user disable.',[str('Id',true),str('Revision',true)],true);
-  remote('log event list','Query audit events.',[...listParams,str('User'),str('Level'),str('From'),str('To')]);
-  remote('log system list','Query system logs.',[...listParams,str('Level'),str('From'),str('To')]);
   remote('supplier provider list','List registered providers.',listParams);
   remote('supplier service list','List service-to-provider mappings.',listParams);
   remote('supplier service switch','Request validated supplier switch.',[str('Service',true),str('Provider',true),str('Revision',true)],true);

@@ -19,8 +19,9 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
         return child(packet,index+1,handler,args,context);
       }
       const s=state(id),limit=policy[id]||Infinity;
-      if(context.signal?.aborted){s.rejected++;fail('CANCELLED','Request cancelled before execution.');}
-      if(s.active>=limit){s.rejected++;fail('BACKPRESSURE','Module port is saturated.');}
+      const reject=(code,message)=>{s.rejected++;emit({event:'fabric.rejected',api:packet.id,owner:id,traceId:packet.traceId,outcome:'rejected',code});fail(code,message);};
+      if(context.signal?.aborted)reject('CANCELLED','Request cancelled before execution.');
+      if(s.active>=limit)reject('BACKPRESSURE','Module port is saturated.');
       s.active++;s.accepted++;
       const start=now();
       const finish=(outcome,error)=>{s.active--;s[outcome==='ok'?'completed':'failed']++;emit({event:'fabric.result',ts:new Date(now()).toISOString(),api:packet.id,owner:id,traceId:packet.traceId,outcome,durationMs:Math.max(0,now()-start),...(error?{code:error.code??'ERROR'}:{})});};
@@ -36,7 +37,13 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
   function validate(next){for(const [id,value] of Object.entries(next))if(!tree.path(id)||!Number.isSafeInteger(value)||value<0||value>8192)fail('INVALID_CONFIG','Port limit must be 0–8192 (0 disables the port-specific bound).');}
   validate(policy);
   const root=mount(tree.root);
+  function check(){
+    const topology=tree.describe(),nodes=Object.keys(topology.nodes);
+    const missing=nodes.filter(id=>!ports.has(id)),unexpected=[...ports.keys()].filter(id=>!Object.hasOwn(topology.nodes,id));
+    return {valid:missing.length===0&&unexpected.length===0,instances:1,distributed:false,nodeCount:nodes.length,portCount:ports.size,maxDepth:Math.max(...nodes.map(id=>tree.path(id).length-1)),missing,unexpected,owners:Object.entries(topology.apiOwners).map(([module,owner])=>({module,owner,path:tree.path(owner)}))};
+  }
   return Object.freeze({
+    check,
     dispatch(id,handler,args,context={}){
       if(typeof handler!=='function')fail('SERVICE_UNAVAILABLE','No registered handler.');
       const route=resolver.resolve(id),packet={...route,traceId:context.traceId??randomUUID()};

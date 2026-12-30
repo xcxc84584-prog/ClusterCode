@@ -40,6 +40,8 @@ test('Fabric routes synchronous and asynchronous handlers; per-port pressure and
  assert.equal(fabric.stats().ports.find(p=>p.owner==='database').active,0);
  assert.equal(fabric.stats().ports.find(p=>p.owner==='database').rejected,1);
  assert.ok(events.some(e=>e.traceId==='example-trace'&&e.outcome==='ok'));
+ assert.ok(events.some(e=>e.event==='fabric.rejected'&&e.code==='BACKPRESSURE'));
+ assert.equal(fabric.check().valid,true);assert.equal(fabric.check().distributed,false);
  assert.doesNotMatch(JSON.stringify(events),/must-not-log/);
 });
 test('actual CLI and registered APIs share Fabric; identity and declaration checks are preserved',async()=>{

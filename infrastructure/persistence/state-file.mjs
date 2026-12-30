@@ -1,4 +1,4 @@
-import {appendFile} from 'node:fs/promises';
+import {createAuditArchive} from '../observability/audit-archive.mjs';
 import {createAuditSink} from '../observability/audit-sink.mjs';
 import {mkdirSync,rmSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {resolve,join} from 'node:path';
@@ -12,7 +12,8 @@ export function openStateDirectory(dir){
   mkdirSync(root,{recursive:true,mode:0o700});
   try{mkdirSync(lock,{mode:0o700});}catch(error){if(error.code==='EEXIST')fail('STATE_LOCKED','Another administrator process owns the state directory.');throw error;}
   let closed=false,closing;
-  const sink=createAuditSink({append:chunk=>appendFile(join(root,'audit.jsonl'),chunk,{mode:0o600})});
+  const archive=createAuditArchive(root);
+  const sink=createAuditSink({append:archive.append});
   function read(){try{return JSON.parse(readFileSync(path,'utf8'));}catch(error){if(error.code==='ENOENT')return {revision:0,identities:{}};throw error;}}
   const dbPath=join(root,'database.json'),parameterPath=join(root,'parameters.json'),fabricPath=join(root,'fabric.json');
   function readFabric(){try{return JSON.parse(readFileSync(fabricPath,'utf8'));}catch(error){if(error.code==='ENOENT')return undefined;throw error;}}
@@ -29,6 +30,6 @@ export function openStateDirectory(dir){
       const temp=join(root,'.identity-'+randomUUID());
       try{writeFileSync(temp,JSON.stringify(next,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(temp,path);}
       finally{rmSync(temp,{force:true});}
-    },audit:sink.write,auditLog:{stats:sink.stats,query:sink.query},close,releaseOnExit};
+    },audit:sink.write,auditLog:{stats:()=>({...sink.stats(),archive:archive.stats()}),query:(args,context)=>['at','from','to','window','timezone','cursor','legacy'].some(k=>args[k]!==undefined)?archive.query(args,context):sink.query(args)},close,releaseOnExit};
   }catch(error){releaseOnExit();throw error;}
 }
