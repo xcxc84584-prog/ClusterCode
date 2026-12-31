@@ -24,6 +24,11 @@ name = "DIAGNOSIS_RATE_LIMITER"
 namespace_id = "481517"
 simple = { limit = 120, period = 60 }
 
+[[ratelimits]]
+name = "STORAGE_RATE_LIMITER"
+namespace_id = "481518"
+simple = { limit = 240, period = 60 }
+
 # Persist bounded application errors and allowlisted UI reports; omit invocation metadata.
 [observability]
 enabled = true

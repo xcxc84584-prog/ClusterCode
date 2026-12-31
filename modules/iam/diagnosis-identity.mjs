@@ -1,8 +1,9 @@
 import {loginKind} from '../../contracts/public/identity-types.mjs';
 import {fail} from '../../contracts/primitives.mjs';
 import {createEdgeVerifier,digest,secret,validSecret} from './edge-password.mjs';
-import {ADMIN_ID,uuid,permissions,auditFilters} from '../../contracts/public/diagnosis-policy.mjs';
+import {ADMIN_ID,uuid,permissions,storageDelegationScopes,auditFilters} from '../../contracts/public/diagnosis-policy.mjs';
 const adminScopes=permissions('admin');
+const allowedTokenScopes=role=>role==='visitor'||role==='blacklist'?permissions(role):[...permissions(role),...storageDelegationScopes];
 export function createDiagnosisIdentity({call,resolveBrowser,passwordHash,selectVerifier,policy,now=Date.now,auditSink=()=>{},observePassword=work=>work()}){
  const defaultVerifier=createEdgeVerifier(passwordHash),selected=selectVerifier??(async()=>({id:'cloudflare',verifier:defaultVerifier}));
  async function passwordAuthority(ctx){const result=await selected(ctx);if(!result?.verifier?.configured)fail('SERVICE_UNAVAILABLE','Administrator password verifier unavailable.');return result;}
@@ -20,12 +21,14 @@ export function createDiagnosisIdentity({call,resolveBrowser,passwordHash,select
    const current=await generation(await passwordAuthority(ctx));
    if(row.generation!==current)fail('INVALID_IDENTITY','Invalid or expired credential.');
   }
-  const scopes=row.scopes.filter(s=>permissions(row.role).includes(s));
+  const allowed=allowedTokenScopes(row.role);
+  const scopes=row.scopes.filter(s=>allowed.includes(s));
   return {id:row.owner,role:row.role,actorType:kind==='agent'?'agent':'admin',tokenId:row.id,scopes,expiresAt:row.expiresAt,...(row.role==='admin'?{credentialGeneration:row.generation}:{}),...(row.memberLevel!=null?{memberLevel:row.memberLevel,memberName:row.memberName}:{})};
  }
  async function issue(actor,kind,args,ctx,verifiedAuthority){
   const p=policy(),scope=kind==='admin'?adminScopes:args.scope??permissions(actor.role).filter(s=>s!=='agent.manage');
-  if(!Array.isArray(scope)||!scope.length||scope.some(s=>!permissions(actor.role).includes(s)||kind==='agent'&&s==='agent.manage'))fail('PERMISSION_DENIED','Invalid delegated scope.');
+  const allowed=allowedTokenScopes(actor.role);
+  if(!Array.isArray(scope)||!scope.length||scope.some(s=>!allowed.includes(s)||kind==='agent'&&s==='agent.manage'))fail('PERMISSION_DENIED','Invalid delegated scope.');
   const ttl=kind==='admin'?p.adminSessionSeconds:args.ttl===undefined?Math.min(p.agentTokenDefaultSeconds,p.agentTokenMaxSeconds):parseTTL(args.ttl);
   if(!Number.isInteger(ttl)||ttl<60||ttl>86400||kind==='agent'&&ttl>p.agentTokenMaxSeconds)fail('INVALID_REQUEST','Token lifetime must be 1 minute to configured maximum (24h cap).');
   // Visitor delegation cannot outlive the visitor identity. Admin delegates may

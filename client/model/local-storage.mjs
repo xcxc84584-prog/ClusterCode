@@ -1,14 +1,16 @@
+import {backupSelection,planBackupSelection,selectBackupPath,createBackup,readBackup} from '../data/backup.mjs';
 import {openIndexTrans} from '../data/index-trans.mjs';
-import {prepareValue,decodeValue,blobRefs,difference,revision,reconstruct,treeHash,verifyRevision,fileChanges,validateValue} from '../data/version.mjs';
+import {prepareValue,decodeValue,blobRefs,difference,revision,reconstruct,applyChanges,treeHash,verifyRevision,fileChanges,validateValue} from '../data/version.mjs';
 import {sha256} from '../data/stream.mjs';
 import {localStorageDefaults as defaults} from '../../contracts/public/local-storage-apis.mjs';
+import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
 const error=code=>Object.assign(Error(code),{code});
 const safeBranch=()=> 'branch-'+crypto.randomUUID();
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
-export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{}}={}){
+export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},cloudEnabled=false,onCloudDirty=()=>{}}={}){
  const it=await openTrans(scope);
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
- let base=initial.meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;
+ let base=initial.meta.head,pending=new Map(),remoteKeys=new Set(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;
  const writerId=crypto.randomUUID(),statusQueries=new Map();
  const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('cc-storage-head:'+scope):null;
  if(channel)channel.onmessage=({data})=>{
@@ -27,6 +29,12 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  }
  async function readAll({prefix,keys,signal,requireBase=false}={}){const started=Date.now(),{refs,meta}=await it.state({prefix,keys,signal}),result=[];if(requireBase&&meta.head!==base)throw error('ROOM_VERSION_CHANGED');const entries=[...refs];for(let i=0;i<entries.length;i+=64){signal?.throwIfAborted();const page=entries.slice(i,i+64),rows=await it.getMany('values',page.map(([,hash])=>hash));for(let j=0;j<page.length;j++){if(!rows[j])throw error('CORRUPT_VALUE');result.push([page[j][0],await decodeValue(rows[j],k=>it.get('blobs',k),{signal})]);}}if(!pending.size&&!drain&&prefix===undefined&&keys===undefined)base=meta.head;event('storage.read',started);return result;}
  async function readIndex({prefix,signal,requireBase=false}={}){const {meta,refs}=await it.state({prefix,signal});if(requireBase&&meta.head!==base)throw error('ROOM_VERSION_CHANGED');return refs;}
+ async function readPage(options={}){
+  const {signal}=options;const page=await it.page(options);if(options.metadataOnly)return page;
+  const rows=await Promise.all(page.rows.map(async row=>({path:row.path,hash:row.hash,value:await decodeValue(row.value,k=>it.get('blobs',k),{signal})})));
+  const {meta}=await it.state({metadataOnly:true,signal});if(meta.generation!==page.generation)throw error('REVISION_CONFLICT');
+  return {...page,rows};
+ }
  async function inspect({signal}={}){
   signal?.throwIfAborted();const {meta}=await it.state({metadataOnly:true,signal}),counts=await it.counts(),writers=new Map();
   if(channel){const query=crypto.randomUUID();statusQueries.set(query,writers);try{channel.postMessage({kind:'status-query',query});await new Promise((resolve,reject)=>{const timer=setTimeout(done,150);function done(){signal?.removeEventListener('abort',cancel);resolve();}function cancel(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);reject(signal.reason);}signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();});}finally{statusQueries.delete(query);}}
@@ -51,7 +59,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   const existing=new Set(await it.keys('blobs'));for(const hash of usedBlobs)if(!existing.has(hash)&&!newBlobs.has(hash))throw error('CORRUPT_BLOB');
   return {snapshot,removeVersions,removeValues,removeBlobs:[...existing].filter(k=>!usedBlobs.has(k))};
  }
- async function commit(batch){
+ async function commit(batch,imports=new Set()){
   const started=Date.now(),prepared=new Map(),values=new Map(),blobs=new Map();
   for(const [key,value] of batch){if(value===null){prepared.set(key,null);continue;}const p=await prepareValue(value);prepared.set(key,p.hash);values.set(p.hash,p.data);for(const [k,b] of p.blobs)blobs.set(k,b);}
   for(let attempt=0;attempt<4;attempt++){
@@ -69,19 +77,19 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     cleanup=await planCheckpoint(next,target,[node],values,blobs);
     event('version.snapshot',started);
    }
-   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],...cleanup});base=node.hash;announce(next);event('storage.commit',started);return;}
+   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],recordChanges:cloudEnabled?delta.filter(c=>!imports.has(c.key)).map(c=>[c.key,c.after]):[],...cleanup});base=node.hash;announce(next);event('storage.commit',started);if(cloudEnabled)onCloudDirty();return;}
    catch(e){if(e.code!=='REVISION_CONFLICT'||attempt===3)throw e;}
   }
  }
  function schedule(delay=policy().localFlushMs){if(timer||drain||closed)return;timer=setTimeout(()=>{timer=null;void flush().catch(()=>{});},delay);}
  function assertPath(key){if(closed)throw error('STORAGE_CLOSED');if(typeof key!=='string'||!key||key.length>2048)throw error('INVALID_PATH');}
  function dirty(){if(state!=='ERROR'){status('DIRTY');schedule();}}
- function stage(key,value){assertPath(key);validateValue(value);pending.set(key,value===null?null:structuredClone(value));dirty();}
- function stageDeletes(keys){for(const key of keys)assertPath(key);for(const key of keys)pending.set(key,null);if(keys.length)dirty();}
+ function stage(key,value){assertPath(key);validateValue(value);remoteKeys.delete(key);pending.set(key,value===null?null:structuredClone(value));dirty();}
+ function stageDeletes(keys){for(const key of keys)assertPath(key);for(const key of keys){remoteKeys.delete(key);pending.set(key,null);}if(keys.length)dirty();}
  async function flush(){
   if(timer){clearTimeout(timer);timer=null;}if(drain)return drain;
   if(!pending.size)return;
-  drain=(async()=>{while(pending.size){const batch=pending;pending=new Map();writing=batch.size;status('WRITING');try{await commit(batch);writing=0;retries=0;}catch(e){writing=0;pending=new Map([...batch,...pending]);status('ERROR',e);event('storage.commit',Date.now(),'failed');if(['AbortError','REVISION_CONFLICT'].includes(e.code??e.name)&&retries<3){const delay=Math.min(8000,Math.max(250,policy().localFlushMs)*2**retries++);timer=setTimeout(()=>{timer=null;if(state==='ERROR')void flush().catch(()=>{});},delay);}throw e;}}status('SAVED');})().finally(()=>{drain=null;});
+  drain=(async()=>{while(pending.size){const batch=pending,imports=remoteKeys;pending=new Map();remoteKeys=new Set();writing=batch.size;status('WRITING');try{await commit(batch,imports);writing=0;retries=0;}catch(e){writing=0;for(const key of imports)if(!pending.has(key))remoteKeys.add(key);pending=new Map([...batch,...pending]);status('ERROR',e);event('storage.commit',Date.now(),'failed');if(['AbortError','REVISION_CONFLICT'].includes(e.code??e.name)&&retries<3){const delay=Math.min(8000,Math.max(250,policy().localFlushMs)*2**retries++);timer=setTimeout(()=>{timer=null;if(state==='ERROR')void flush().catch(()=>{});},delay);}throw e;}}status('SAVED');})().finally(()=>{drain=null;});
   return drain;
  }
  async function resolveVersion(mode,value,meta,signal){
@@ -128,7 +136,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   const edits=difference(refs,next);if(!edits.length)return {hash:meta.head,unchanged:true};
   const newNode=await revision(meta.head,edits,{branch:meta.main}),m=structuredClone(meta);m.head=newNode.hash;m.branches[m.main].head=newNode.hash;m.depth++;
   let cleanup={};if(m.depth>=policy().localSnapshotEvery){cleanup=await planCheckpoint(m,next,[newNode],new Map(),new Map(),signal);}
-  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after]),versions:[newNode],...cleanup});base=m.head;announce(m);event('version.restore',start);return {hash:m.head,restored:node.hash,committed:true};
+  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after]),versions:[newNode],recordChanges:cloudEnabled?edits.map(c=>[c.key,c.after]):[],...cleanup});base=m.head;announce(m);event('version.restore',start);return {hash:m.head,restored:node.hash,committed:true};
  }
  async function branch(action,id,{confirm=false,signal}={}){
   signal?.throwIfAborted();await flush();const {meta,refs}=await it.state({metadataOnly:action!=='select',signal});if(action==='list')return meta.branches;
@@ -138,9 +146,188 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   else if(action==='recover'){if(b.state!=='ARCHIVED')throw error('INVALID_BRANCH');b.state='ACTIVE';}
   else if(action==='select'){if(b.state!=='ACTIVE')throw error('INVALID_BRANCH');const target=await reconstruct(refs,meta.head,b.head,load,{signal});edits=difference(refs,target);m.branches[m.main].state='ACTIVE';m.main=id;b.state='MAIN';m.head=b.head;}
   else throw error('INVALID_BRANCH');
-  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after])});base=m.head;announce(m);event('version.branch',Date.now());return {head:m.head,branches:m.branches,committed:true};
+  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after]),recordChanges:cloudEnabled?edits.map(c=>[c.key,c.after]):[]});base=m.head;announce(m);event('version.branch',Date.now());return {head:m.head,branches:m.branches,committed:true};
  }
  async function verify({signal}={}){signal?.throwIfAborted();const started=Date.now();await flush();const {meta,refs,snapshot}=await it.state({includeSnapshot:true,signal});const seen=new Set(refs.values());for(const key of await it.keys('versions')){signal?.throwIfAborted();const n=await load(key);if(!n||n.hash!==key||!await verifyRevision(n))throw error('CORRUPT_VERSION');for(const c of n.changes){if(c.before)seen.add(c.before);if(c.after)seen.add(c.after);}}for(const hash of seen)await readValue(hash,true,signal);if((await reconstruct(refs,meta.head,null,load,{signal})).size)throw error('CORRUPT_CHAIN');for(const b of Object.values(meta.branches)){const reconstructed=await reconstruct(refs,meta.head,b.head,load,{signal});if(!reconstructed)throw error('CORRUPT_CHAIN');}if(meta.full){const rebuilt=await reconstruct(refs,meta.head,meta.full.hash,load,{signal});if(await treeHash(rebuilt)!==meta.full.treeHash||await treeHash(new Map(snapshot.refs))!==meta.full.treeHash)throw error('CORRUPT_SNAPSHOT');}event('version.verify',started);return {integrity:'PASS',head:meta.head,treeHash:await treeHash(refs)};}
- async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
- return {stage,stageDeletes,flush,readAll,readIndex,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{await flush();closed=true;channel?.close();it.close();}};
+ async function download(paths,{signal,onProgress,exact=true,resolver=null}={}){
+  const start=Date.now();await flush();const {meta,refs}=await it.state({signal});
+  const plan=await planBackupSelection(paths,{refs,readValue,resolver,exact,signal});
+  const result=await createBackup({meta,load,get:it.get,selectors:plan.selectors,signal,onProgress});
+  if((await it.state({metadataOnly:true,signal})).meta.generation!==meta.generation)throw error('REVISION_CONFLICT');
+  event('storage.backup.download',start);return {...result,expansions:plan.expansions,scope:plan.scope};
+ }
+ async function uploadrecover(file,{signal,onProgress,confirm=false,expectedHash,expectedGeneration,authorize}={}){
+  const start=Date.now(),archive=await readBackup(file,{signal,onProgress});await flush();
+  const {meta,refs}=await it.state({signal}),m=archive.manifest;
+  const summary={hash:archive.hash,generation:meta.generation,paths:m.selectors.map(p=>'virtual path/'+p),versions:m.nodes.length,branches:m.branches.length,bytes:file.size};
+  if(!confirm)return {...summary,confirmRequired:true};
+  if(expectedHash!==archive.hash||expectedGeneration!==meta.generation)throw error('STALE_RESTORE_PLAN');
+  const next=structuredClone(meta),target=new Map(refs),clean=new Map(refs);
+  for(const key of clean.keys())if(selectBackupPath(m.selectors,key))clean.delete(key);
+  const branchIds=new Map(m.branches.map(b=>[b.id,safeBranch()])),main=branchIds.get(m.main);
+  // Preserve destination's previous workspace and every imported branch. Projected
+  // history is re-anchored onto the destination so unrelated data stays present.
+  const anchor=await revision(meta.head,difference(refs,clean),{branch:main}),nodes=[anchor],mapped=new Map([[null,anchor.hash]]);
+  for(const n of m.nodes){signal?.throwIfAborted();const node=await revision(mapped.get(n.parent),n.changes,{time:n.time,branch:branchIds.get(n.branch)??main});nodes.push(node);mapped.set(n.hash,node.hash);}
+  const byHash=new Map(m.nodes.map(n=>[n.hash,n])),lineage=[];
+  for(let at=m.branches.find(b=>b.id===m.main).head;at!==null;at=byHash.get(at).parent)lineage.push(byHash.get(at));
+  target.clear();for(const [k,v] of clean)target.set(k,v);
+  while(lineage.length)applyChanges(target,lineage.pop().changes);
+  // Validate the restored current chat closure, including each attachment owner.
+  for(const [key,hash] of target){if(!selectBackupPath(m.selectors,key))continue;
+   const [kind,room,type,id]=key.split('/');if(kind!=='chat')continue;
+   if(room!=='~draft'&&!target.has('agents/'+room))throw error('CORRUPT_ROOM_OWNER');
+   if(type==='messages'){const value=await decodeValue(archive.values.get(hash),k=>archive.blobs.get(k),{signal});
+    if(value?.id!==decodeURIComponent(id)||!Array.isArray(value.files??[])||!Number.isSafeInteger(value.persistOrder)||value.persistOrder<0)throw error('CORRUPT_MESSAGE');
+    for(const f of value.files??[])if(typeof f!=='string'||!target.has('chat/'+room+'/files/'+encodeURIComponent(f)))throw error('CORRUPT_ATTACHMENT');}
+  }
+  next.branches[next.main].state='ACTIVE';next.main=main;
+  for(const b of m.branches)next.branches[branchIds.get(b.id)]={head:mapped.get(b.head),state:b.id===m.main?'MAIN':'ACTIVE'};
+  next.head=next.branches[main].head;
+  // New materialized snapshot, without pruning old destination branches on import.
+  const snapshot={hash:next.head,refs:[...target],treeHash:await treeHash(target)};next.depth=0;
+  await authorize?.();signal?.throwIfAborted();if(pending.size||drain)throw error('LOCAL_WRITES_PENDING');
+  await it.apply(meta.generation,{meta:next,snapshot,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...archive.values],blobs:[...archive.blobs],versions:nodes,recordChanges:cloudEnabled?difference(refs,target).map(c=>[c.key,c.after]):[]});
+  base=next.head;announce(next);event('storage.backup.recover',start);return {...summary,head:next.head,committed:true};
+ }
+ // Permanently removes selected paths and all reachable local historical nodes
+ // referencing them, then garbage-collects unreferenced values and shared blobs
+ // (blobs still referenced by unrelated records are strictly preserved).
+ async function permanentErase(selectors,{signal,authorize}={}){
+  const start=Date.now();await flush();signal?.throwIfAborted();
+  const normalized=selectors.map(p=>p.startsWith('virtual path/')?p.slice(13):p);
+  const matches=key=>selectBackupPath(normalized,key);
+  const {meta,refs}=await it.state({signal});
+  const nextRefs=new Map();
+  for(const [k,v] of refs)if(!matches(k))nextRefs.set(k,v);
+  const allVersionKeys=await it.keys('versions');
+  const keepVersions=[];
+  const removeVersions=[];
+  const valueRefs=new Set(nextRefs.values());
+  const mapped=new Map([[null,null]]);
+  const nextMeta=structuredClone(meta);
+  for(const [id,branchMeta] of Object.entries(nextMeta.branches)){
+   const chain=[];
+   let at=branchMeta.head;
+   const seen=new Set();
+   while(at&&!mapped.has(at)){
+    signal?.throwIfAborted();
+    if(seen.has(at))throw error('CORRUPT_CHAIN');
+    seen.add(at);
+    const n=await load(at);
+    if(!n)throw error('CORRUPT_VERSION');
+    chain.push({...n,changes:n.changes.filter(c=>!matches(c.key))});
+    at=n.parent;
+   }
+   while(chain.length){
+    signal?.throwIfAborted();
+    const n=chain.pop();
+    const parent=mapped.get(n.parent);
+    if(!n.changes.length){mapped.set(n.hash,parent);continue;}
+    const rebuilt=await revision(parent,n.changes,{time:n.time,nonce:n.nonce,branch:n.branch});
+    keepVersions.push(rebuilt);
+    mapped.set(n.hash,rebuilt.hash);
+    for(const c of rebuilt.changes){if(c.before)valueRefs.add(c.before);if(c.after)valueRefs.add(c.after);}
+   }
+   branchMeta.head=mapped.get(branchMeta.head);
+  }
+  const keepHashes=new Set(keepVersions.map(v=>v.hash));
+  for(const k of allVersionKeys)if(!keepHashes.has(k))removeVersions.push(k);
+  nextMeta.head=nextMeta.branches[nextMeta.main].head;
+  nextMeta.depth=0;
+  const snapshot=nextMeta.head?{hash:nextMeta.head,refs:[...nextRefs],treeHash:await treeHash(nextRefs)}:null;
+  nextMeta.full=snapshot;
+  const allValues=await it.keys('values');
+  const removeValues=allValues.filter(h=>!valueRefs.has(h));
+  const usedBlobs=new Set();
+  for(const h of valueRefs){
+   const data=await it.get('values',h);
+   if(data)blobRefs(data,usedBlobs);
+  }
+  const allBlobs=await it.keys('blobs');
+  const removeBlobs=allBlobs.filter(h=>!usedBlobs.has(h));
+  await authorize?.();signal?.throwIfAborted();
+  await it.apply(meta.generation,{
+   meta:nextMeta,
+   snapshot:snapshot??undefined,
+   clearFull:snapshot===null,
+   changes:difference(refs,nextRefs).map(c=>[c.key,c.after]),
+   versions:keepVersions,
+   removeVersions,
+   removeValues,
+   removeBlobs,eraseRecords:[...refs.keys()].filter(matches)
+  });
+  base=nextMeta.head;
+  announce(nextMeta);
+  event('storage.delete.committed',start);
+  return {
+   erasedPaths:refs.size-nextRefs.size,
+   removedVersions:removeVersions.length,
+   removedValues:removeValues.length,
+   removedBlobs:removeBlobs.length,
+   head:nextMeta.head
+  };
+ }
+ // Local cache eviction ONLY touches confirmed synced (001) cache copies in the
+ // block sync ledger; it never deletes unsynced edits or claims cloud quota freed.
+ async function trimLocalCache({syncedPaths=[],targetFreeBytes=0,signal}={}){
+  const start=Date.now();signal?.throwIfAborted();
+  if(!it.syncList||!it.syncDelete)return {evictedCount:0,evictedBytes:0,cloudQuotaReleased:false};
+  const allow=new Set(syncedPaths);
+  const rows=await it.syncList({limit:200,signal});
+  let evictedCount=0,evictedBytes=0;
+  for(const {path,record} of rows){
+   signal?.throwIfAborted();
+   if(targetFreeBytes>0&&evictedBytes>=targetFreeBytes)break;
+   if(!allow.has(path))continue;
+   if(record.pending||!record.baseline||record.local?.hash!==record.baseline.local)continue;
+   const size=record.local?.bytes?.length??0;
+   await it.syncCAS(path,record.generation,{...record,local:null});
+   evictedCount++;evictedBytes+=size;
+  }
+  event('storage.cache.trimmed',start);
+  return {evictedCount,evictedBytes,cloudQuotaReleased:false};
+ }
+ async function usage({signal}={}){
+  signal?.throwIfAborted();
+  const account=await it.measure({signal});
+  const estimate=await globalThis.navigator?.storage?.estimate?.();
+  signal?.throwIfAborted();
+  const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;
+  const totalLocal=(account.blobBytes??0)+(account.encodedValueBytes??0)+(account.syncBlockBytes??0)+(account.outboxBytes??0);
+  const cacheCapMB=policy().localCacheWarningMB??runtimePolicyDefaults.localCacheWarningMB;
+  const cacheWarning=totalLocal>=cacheCapMB*1024*1024;
+  return {
+   usage:estimate?.usage??null,
+   quota:estimate?.quota??null,
+   percent,
+   warning:(percent!==null&&percent>=policy().localStorageWarningPercent)||cacheWarning,
+   cacheWarning,
+   source:'browser-origin-estimate',
+   account:{...account,totalLocalBytes:totalLocal,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},
+   state
+  };
+ }
+ return {
+  stage,stageDeletes,flush,readAll,readIndex,readPage,
+  recordOutbox:async()=>((await it.outboxList?.())??[]).filter(e=>e.kind==='record'),
+  acknowledgeRecord:entry=>it.recordAcknowledge?.(entry),
+  readRecord:async key=>{const {refs}=await it.state({keys:[key]});const hash=refs.get(key);return hash?{hash,value:await readValue(hash)}:{hash:null,value:null};},
+  async importRecord(key,value,{expectedHash=null}={}){
+    // Materialization only updates the exact local revision observed before
+    // downloading; concurrent edits remain journaled and are not overwritten.
+    await flush();
+    const current=(await it.state({keys:[key]})).refs.get(key)??null;
+    if(pending.has(key)||current!==expectedHash||current===null&&value===null||await it.get('metadata','outbox:record:'+key))return false;
+    remoteKeys.add(key);pending.set(key,value);dirty();await flush();return true;
+  },
+  indexPage:options=>it.indexPage?it.indexPage(options):Promise.resolve({generation:0,head:null,rows:[],hasMore:false,nextCursor:null}),
+  rebuildRoomIndex:(prefix,options)=>it.rebuildRoomIndex?it.rebuildRoomIndex(prefix,options):Promise.resolve(0),
+  getValuesMany:keys=>it.getMany('values',keys),
+  decodeStoredValue:(data,options)=>decodeValue(data,k=>it.get('blobs',k),options),
+  inspect,list,files,restore,branch,verify,download,uploadrecover,permanentErase,trimLocalCache,usage,
+  status:()=>({state,pending:pending.size+writing}),
+  retry:()=>{retries=0;return flush();},
+  close:async()=>{await flush();closed=true;channel?.close();it.close();}
+ };
 }

@@ -1,0 +1,781 @@
+import {
+  storagePath,
+  storageProtocol,
+  isStorageHash,
+  validateManifest,
+  externalBackupsNotice
+} from '../../contracts/public/storage-apis.mjs';
+import {runtimePolicyDefaults as defaults} from '../../contracts/public/iam-policy.mjs';
+import {fail} from '../../contracts/primitives.mjs';
+
+const uuidPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const encoder=new TextEncoder();
+const blockKey=(owner,operation)=>'accounts/'+owner+'/blocks/'+operation;
+const directKey=(owner,uploadId)=>'accounts/'+owner+'/direct/'+uploadId;
+
+async function sha256Hex(value){
+  const bytes=typeof value==='string'?encoder.encode(value):value;
+  const buf=await crypto.subtle.digest('SHA-256',bytes);
+  return Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+function encodeBackupBytes(bytes){
+  let value='';
+  for(let i=0;i<bytes.length;i+=32768)value+=String.fromCharCode(...bytes.subarray(i,i+32768));
+  return btoa(value);
+}
+function decodeBackupBytes(value){
+  try{return Uint8Array.from(atob(value),c=>c.charCodeAt(0));}
+  catch{fail('INVALID_BACKUP','Invalid base64 material');}
+}
+
+function requireActor(ctx){
+  const a=ctx.actor;
+  if(!a||!uuidPattern.test(a.id)||a.type==='blacklist'){
+    fail('PERMISSION_DENIED','Verified storage identity required');
+  }
+  return a;
+}
+
+function normalizeDeviceId(value){
+  if(value===undefined||value===null||value==='')return null;
+  if(typeof value!=='string'||value.length>128||!/^[A-Za-z0-9._:-]+$/.test(value)){
+    fail('INVALID_REQUEST','Invalid device ID');
+  }
+  return value;
+}
+
+function normalizeBulkPaths(paths){
+  if(!Array.isArray(paths)||!paths.length||paths.length>storageProtocol.maxBulkPaths){
+    fail('INVALID_REQUEST','Supply 1 to '+storageProtocol.maxBulkPaths+' virtual paths');
+  }
+  const seen=new Set();
+  for(const raw of paths){
+    const rel=storagePath(raw,{root:false});
+    const trailing=String(raw).endsWith('/')?'/':'';
+    seen.add(rel+trailing);
+    // Record-owned immutable chunks are part of a file, not unrelated siblings.
+    if(!trailing&&/^(agents\/[^/]+|chat\/[^/]+\/(draft|(?:files|messages)\/[^/]+))$/.test(rel))seen.add(rel+'/.parts/');
+
+  }
+  return [...seen].sort();
+}
+
+export function createStorageService({
+  metadata,
+  objects,
+  observe=(_cap,work)=>work(),
+  policy=()=>({}),
+  isDisabled=async()=>false,
+  edge=false,
+  metadataProviders=null,
+  objectProviders=null,
+  selectProvider=async(_cap)=>null
+}={}){
+  const configured=Boolean(metadata&&objects);
+  const perPrincipalActive=new Map();
+  const lruPending=new Map();
+  let lruTimer=null;
+
+  const getPolicy=()=>({...defaults,...policy()});
+
+  async function resolveMetadata(ctx){
+    if(await isDisabled('storage.metadata',ctx)){
+      fail('CAPABILITY_UNAVAILABLE','Storage metadata capability disabled');
+    }
+    if(metadataProviders?.size){
+      const id=await selectProvider('storage.metadata',ctx);
+      if(id&&metadataProviders.has(id))return metadataProviders.get(id);
+    }
+    return metadata;
+  }
+
+  async function resolveObjects(ctx){
+    if(await isDisabled('storage.objects',ctx)){
+      fail('CAPABILITY_UNAVAILABLE','Storage objects capability disabled');
+    }
+    if(objectProviders?.size){
+      const id=await selectProvider('storage.objects',ctx);
+      if(id&&objectProviders.has(id))return objectProviders.get(id);
+    }
+    return objects;
+  }
+
+  async function db(work,ctx){
+    const store=await resolveMetadata(ctx);
+    if(!store)fail('CAPABILITY_UNAVAILABLE','Cloud storage metadata not configured');
+    return observe('storage.metadata',()=>work(store),ctx);
+  }
+
+  async function objectStore(work,ctx){
+    const store=await resolveObjects(ctx);
+    if(!store)fail('CAPABILITY_UNAVAILABLE','Cloud storage objects not configured');
+    return observe('storage.objects',()=>work(store),ctx);
+  }
+
+  // Per-principal fairness admission (R03/R14): one busy account cannot consume
+  // every concurrent slot on an instance and starve other accounts.
+  async function withFairness(owner,work,ctx){
+    const cap=getPolicy().storagePerPrincipalMaxActive??defaults.storagePerPrincipalMaxActive;
+    const active=perPrincipalActive.get(owner)??0;
+    if(active>=cap){
+      fail('BACKPRESSURE','Per-account storage concurrency limit reached');
+    }
+    perPrincipalActive.set(owner,active+1);
+    try{
+      ctx?.signal?.throwIfAborted?.();
+      return await work();
+    }finally{
+      const next=(perPrincipalActive.get(owner)??1)-1;
+      if(next<=0)perPrincipalActive.delete(owner);
+      else perPrincipalActive.set(owner,next);
+    }
+  }
+
+  async function requireAccess(ctx){
+    const a=requireActor(ctx);
+    if(!configured||!['user','member'].includes(a.type)){
+      fail('CAPABILITY_UNAVAILABLE','Cloud storage unavailable');
+    }
+    const usage=await db(s=>s.usage(a.id,ctx),ctx);
+    if(!usage)fail('PERMISSION_DENIED','Unknown storage account');
+    return {owner:a.id,usage};
+  }
+
+  async function flushLruBatch(owner,ctx){
+    const paths=lruPending.get(owner);
+    if(!paths?.size)return 0;
+    const batch=[...paths].slice(0,200);
+    for(const p of batch)paths.delete(p);
+    if(!paths.size)lruPending.delete(owner);
+    return db(s=>s.touchLru?s.touchLru(owner,batch,ctx):0,ctx);
+  }
+
+  function queueLruTouch(owner,path,ctx){
+    if(edge){
+      // Avoid cross-request timers inside Cloudflare Workers edge runtime.
+      if(ctx?.waitUntil){
+        const task=db(s=>s.touchLru?s.touchLru(owner,[path],ctx):0,{...ctx,signal:undefined}).catch(()=>{});
+        try{ctx.waitUntil(task);}catch{}
+      }
+      return;
+    }
+    let set=lruPending.get(owner);
+    if(!set){
+      set=new Set();
+      lruPending.set(owner,set);
+    }
+    if(set.size<200)set.add(path);
+    if(!lruTimer){
+      const delay=Math.max(100,getPolicy().storageLruBatchMs??defaults.storageLruBatchMs);
+      lruTimer=setTimeout(()=>{
+        lruTimer=null;
+        for(const acct of [...lruPending.keys()]){
+          void flushLruBatch(acct,{}).catch(()=>{});
+        }
+      },delay);
+      lruTimer.unref?.();
+    }
+  }
+
+  async function deleteUnreferencedKeys(keys,ctx){
+    if(!Array.isArray(keys)||!keys.length)return {deleted:0,failed:0};
+    const width=Math.max(1,getPolicy().storageConcurrency??defaults.storageConcurrency);
+    let deleted=0,failed=0;
+    for(let i=0;i<keys.length;i+=width){
+      const slice=keys.slice(i,i+width);
+      await Promise.all(slice.map(async key=>{
+        try{
+          await objectStore(o=>o.delete(key),ctx);
+          deleted++;
+        }catch{
+          failed++;
+        }
+      }));
+    }
+    return {deleted,failed};
+  }
+
+  async function handleQuotaWithLru(owner,usage,neededBytes,ctx){
+    if(!usage.lruEnabled){
+      fail('QUOTA_EXCEEDED','Quota exceeded and LRU automatic cleanup is disabled (reason: LRU_DISABLED)');
+    }
+    const store=await resolveMetadata(ctx);
+    if(typeof store?.reclaimLru!=='function'){
+      fail('QUOTA_EXCEEDED','Quota exceeded and safe LRU reclamation is unavailable');
+    }
+    const reclaimed=await db(s=>s.reclaimLru(owner,neededBytes,ctx),ctx);
+    if(!reclaimed||reclaimed.reclaimedBytes<=0){
+      fail('QUOTA_EXCEEDED','Quota exceeded with no safe LRU candidates (reason: NO_SAFE_LRU_CANDIDATES)');
+    }
+    await deleteUnreferencedKeys(reclaimed.deleteKeys,ctx);
+    return reclaimed;
+  }
+
+  const handlers={
+    'storage.account.usage':async(_args,ctx)=>{
+      const a=requireActor(ctx);
+      if(a.type==='visitor'){
+        return {
+          identityId:a.id,
+          cloudStorage:{
+            totalBytes:0,usedBytes:0,reservedBytes:0,
+            logicalBytes:0,currentBytes:0,historyBytes:0,physicalBytes:0,
+            generation:0,lruEnabled:false
+          },
+          configured:false
+        };
+      }
+      if(!configured)fail('CAPABILITY_UNAVAILABLE','Cloud storage not configured');
+      const usage=await db(s=>s.usage(a.id,ctx),ctx);
+      if(!usage)fail('PERMISSION_DENIED','Unknown account');
+      return {identityId:a.id,cloudStorage:usage,configured:true};
+    },
+
+    'storage.lru.set':async({enabled},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      if(typeof enabled!=='boolean')fail('INVALID_REQUEST','Invalid LRU preference');
+      return db(s=>s.lru(owner,enabled,ctx),ctx);
+    },
+
+    'storage.lru.touch':async({paths},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      if(!Array.isArray(paths)||paths.length>200||paths.some(p=>typeof p!=='string'||!p||p.length>storageProtocol.maxPathLength)){
+        fail('INVALID_REQUEST','Invalid paths for LRU touch');
+      }
+      if(!paths.length)return {updated:0};
+      const updated=await db(s=>s.touchLru?s.touchLru(owner,paths,ctx):0,ctx);
+      return {updated};
+    },
+
+    'storage.lru.plan':async({neededBytes=0},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      if(!Number.isSafeInteger(neededBytes)||neededBytes<0)fail('INVALID_REQUEST','Invalid neededBytes');
+      const result=await db(s=>s.planLru?s.planLru(owner,neededBytes,ctx):{dryRun:true,reclaimedBytes:0,candidates:[],deleteKeys:[]},ctx);
+      return {dryRun:true,reclaimedBytes:result.reclaimedBytes,candidates:result.candidates??[]};
+    },
+
+    'storage.lru.reclaim':async({neededBytes=0},ctx)=>{
+      const {owner,usage}=await requireAccess(ctx);
+      if(!Number.isSafeInteger(neededBytes)||neededBytes<0)fail('INVALID_REQUEST','Invalid neededBytes');
+      if(!usage.lruEnabled){
+        return {reclaimedBytes:0,candidates:[],paused:true,reason:'LRU_DISABLED',deletedObjects:0};
+      }
+      const result=await db(s=>s.reclaimLru?s.reclaimLru(owner,neededBytes,ctx):null,ctx);
+      if(!result||!result.candidates?.length){
+        return {reclaimedBytes:0,candidates:[],paused:true,reason:'NO_SAFE_LRU_CANDIDATES',deletedObjects:0};
+      }
+      const sweep=await deleteUnreferencedKeys(result.deleteKeys,ctx);
+      return {
+        reclaimedBytes:result.reclaimedBytes,
+        candidates:result.candidates,
+        paused:false,
+        deletedObjects:sweep.deleted,
+        failedDeletes:sweep.failed
+      };
+    },
+
+    'storage.cleanup.staging':async(_args,ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
+      if(!configured)return {configured:false,processed:0,failed:0,directCleaned:0,prunedAborted:0};
+      const limit=getPolicy().storagePageSize??storageProtocol.defaultPage;
+      const rows=await db(s=>s.expired(limit,ctx),ctx);
+      let processed=0,failed=0;
+      const width=getPolicy().storageConcurrency??defaults.storageConcurrency;
+      for(let i=0;i<rows.length;i+=width){
+        await Promise.all(rows.slice(i,i+width).map(async row=>{
+          try{
+            if(await db(s=>s.cancel(row.owner,row.id,ctx),ctx)){
+              await objectStore(o=>o.delete(blockKey(row.owner,row.id)),ctx);
+              if(await db(s=>s.release(row.owner,row.id,ctx),ctx))processed++;
+            }
+          }catch{
+            failed++;
+          }
+        }));
+      }
+      let directCleaned=0;
+      const store=await resolveMetadata(ctx);
+      if(typeof store?.expiredDirectUploads==='function'){
+        const directs=await db(s=>s.expiredDirectUploads(limit,ctx),ctx);
+        for(const d of directs){
+          try{
+            await objectStore(o=>o.delete(d.objectKey),ctx);
+            await db(s=>s.releaseDirectQuota(d.owner,d.id,ctx),ctx);
+            directCleaned++;
+          }catch{
+            failed++;
+          }
+        }
+      }
+      let prunedAborted=0;
+      if(typeof store?.pruneAborted==='function'){
+        const hours=getPolicy().storageReplayHorizonHours??defaults.storageReplayHorizonHours;
+        prunedAborted=await db(s=>s.pruneAborted(hours,ctx),ctx);
+        if(typeof store.ensureOrphanJob==='function')await db(s=>s.ensureOrphanJob(hours,ctx),ctx);
+      }
+      return {configured:true,processed,failed,directCleaned,prunedAborted};
+    },
+
+    'storage.reconcile.orphans':async({prefix='accounts/',cursor=null,limit=100},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
+      if(!configured)return {configured:false,scanned:0,orphansRemoved:0,nextCursor:null};
+      const bounded=Math.max(1,Math.min(200,Number.isInteger(limit)?limit:100));
+      const listing=await objectStore(o=>o.list?o.list(prefix,{cursor,limit:bounded}):{keys:[],nextCursor:null},ctx);
+      const candidates=listing.keys??[];
+      if(!candidates.length)return {configured:true,scanned:0,orphansRemoved:0,nextCursor:listing.nextCursor??null};
+      const horizonMs=(getPolicy().storageReplayHorizonHours??defaults.storageReplayHorizonHours)*3600*1000;
+      const cutoff=Date.now()-horizonMs;
+      const referenced=await db(s=>s.listReferencedObjectKeys?s.listReferencedObjectKeys(candidates.map(c=>c.key),ctx):new Set(),ctx);
+      let orphansRemoved=0,failed=0;
+      for(const item of candidates){
+        if(referenced.has(item.key))continue;
+        const ts=item.uploaded?Date.parse(item.uploaded):NaN;
+        if(!Number.isFinite(ts)||ts>cutoff)continue;
+        try{
+          await objectStore(o=>o.delete(item.key),ctx);
+          orphansRemoved++;
+        }catch{
+          failed++;
+        }
+      }
+      return {
+        configured:true,
+        scanned:candidates.length,
+        orphansRemoved,
+        failed,
+        nextCursor:listing.nextCursor??null
+      };
+    },
+
+    'storage.index.page':async({prefix,after=null,limit,generation=null,chronological=false},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        const pageSize=limit??(getPolicy().storagePageSize??storageProtocol.defaultPage);
+        const path=storagePath(prefix,{root:true});
+        const p=path?path+'/':'';
+        if(!Number.isInteger(pageSize)||pageSize<1||pageSize>storageProtocol.maxPage){
+          fail('INVALID_REQUEST','Invalid page size');
+        }
+        if(after!==null&&(typeof after!=='string'||after.length>storageProtocol.maxPathLength||!after.startsWith(p))){
+          fail('INVALID_REQUEST','Invalid page cursor');
+        }
+        if(generation!==null&&(!Number.isSafeInteger(generation)||generation<0)){
+          fail('INVALID_REQUEST','Invalid snapshot generation');
+        }
+        return db(s=>s.page(owner,{prefix:p,after,limit:pageSize,generation,chronological:chronological===true},ctx),ctx);
+      },ctx);
+    },
+
+    'storage.scope.head':async({path},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        const rel=storagePath(path);
+        const r=await db(s=>s.find(owner,rel,null,ctx),ctx);
+        return {head:r?{revision:r.revision,hash:r.hash,size:r.size,...(r.recordOrder==null?{}:{recordOrder:Number(r.recordOrder)})}:null};
+      },ctx);
+    },
+
+    'storage.block.read':async({path,revision=null},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        if(revision!==null&&!isStorageHash(revision))fail('INVALID_REQUEST','Invalid revision');
+        const rel=storagePath(path);
+        const r=await db(s=>s.find(owner,rel,revision,ctx),ctx);
+        if(!r)fail('NOT_FOUND','Unknown block');
+        const bytes=await objectStore(o=>o.get(blockKey(owner,r.operation),r.size),ctx);
+        if(!bytes||bytes.byteLength!==r.size||await sha256Hex(bytes)!==r.hash){
+          fail('CORRUPT_BLOCK','Stored block verification failed');
+        }
+        queueLruTouch(owner,rel,ctx);
+        return {bytes,hash:r.hash,revision:r.revision};
+      },ctx);
+    },
+
+    'storage.block.commit':async({path,id,expected=null,hash,bytes,recordOrder=null},ctx)=>{
+      const {owner,usage}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        const rel=storagePath(path);
+        if(
+          typeof id!=='string'||!uuidPattern.test(id)||
+          expected!==null&&!isStorageHash(expected)||
+          !isStorageHash(hash)||
+          recordOrder!==null&&(!Number.isSafeInteger(recordOrder)||recordOrder<0)||
+          !(bytes instanceof Uint8Array)||
+          !bytes.length||
+          bytes.length>storageProtocol.blockBytes||
+          await sha256Hex(bytes)!==hash
+        ){
+          fail('INVALID_REQUEST','Invalid block commit');
+        }
+        const revision=await sha256Hex(JSON.stringify([rel,id,expected,hash,bytes.length]));
+        const row={path:rel,id,expected,hash,revision,size:bytes.length,recordOrder};
+        let state=await db(s=>s.reserve(owner,row,ctx),ctx);
+        if(state==='QUOTA_EXCEEDED'){
+          await handleQuotaWithLru(owner,usage,bytes.length,ctx);
+          state=await db(s=>s.reserve(owner,row,ctx),ctx);
+        }
+        if(state==='committed')return {revision,state};
+        if(state!=='reserved')fail(state??'STORAGE_UNAVAILABLE','Storage reservation rejected');
+        try{
+          await objectStore(o=>o.put(blockKey(owner,id),bytes),ctx);
+          const result=await db(s=>s.commit(owner,id,ctx),ctx);
+          if(result!=='committed')fail(result??'STORAGE_UNAVAILABLE','Storage commit rejected');
+          return {revision,state:result};
+        }catch(error){
+          // A lost SQL response may hide a successful commit. Only delete after
+          // the database has atomically fenced the reservation away from commit.
+          try{
+            const cleanup={...ctx,signal:undefined};
+            if(await db(s=>s.cancel(owner,id,cleanup),cleanup)){
+              await objectStore(o=>o.delete(blockKey(owner,id)),cleanup);
+              await db(s=>s.release(owner,id,cleanup),cleanup);
+            }
+          }catch{}
+          throw error;
+        }
+      },ctx);
+    },
+
+    'storage.manifest.publish':async({manifest,id,expected=null,branch='main',displayPath=null,pinned=false},ctx)=>{
+      const {owner,usage}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        if(typeof id!=='string'||!uuidPattern.test(id)||expected!==null&&!isStorageHash(expected)){
+          fail('INVALID_REQUEST','Invalid manifest publish arguments');
+        }
+        const valid=validateManifest(manifest);
+        const manifestId=await sha256Hex(JSON.stringify([
+          valid.domain,valid.path,expected,id,valid.entries,valid.dependencies,valid.logicalBytes
+        ]));
+        const payload={
+          id,
+          manifestId,
+          path:valid.path,
+          domain:valid.domain,
+          parent:expected,
+          branch,
+          displayName:valid.displayName,
+          displayPath:typeof displayPath==='string'?displayPath.slice(0,storageProtocol.maxPathLength):null,
+          entries:valid.entries,
+          dependencies:valid.dependencies,
+          logicalBytes:valid.logicalBytes,
+          pinned:Boolean(pinned)
+        };
+        let result=await db(s=>s.publishManifest(owner,payload,ctx),ctx);
+        if(result?.state==='QUOTA_EXCEEDED'){
+          await handleQuotaWithLru(owner,usage,valid.logicalBytes,ctx);
+          result=await db(s=>s.publishManifest(owner,payload,ctx),ctx);
+        }
+        if(result?.state!=='committed'){
+          fail(result?.state??'STORAGE_UNAVAILABLE','Manifest publish rejected');
+        }
+        return {manifestId:result.manifestId,generation:result.generation,state:'committed'};
+      },ctx);
+    },
+
+    'storage.manifest.read':async({path,manifestId=null},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        if(manifestId!==null&&!isStorageHash(manifestId))fail('INVALID_REQUEST','Invalid manifest ID');
+        const rel=storagePath(path);
+        const row=await db(s=>s.readManifest(owner,rel,manifestId,ctx),ctx);
+        if(!row)fail('NOT_FOUND','Unknown manifest');
+        queueLruTouch(owner,rel,ctx);
+        return {...row,logicalBytes:Number(row.logicalBytes)};
+      },ctx);
+    },
+
+    'storage.direct.authorize':async({path,hash,size},ctx)=>{
+      const {owner,usage}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        const rel=storagePath(path);
+        const maxDirect=getPolicy().storageMaxDirectBytes??defaults.storageMaxDirectBytes;
+        if(!isStorageHash(hash)||!Number.isSafeInteger(size)||size<1||size>maxDirect){
+          fail('INVALID_REQUEST','Direct upload exceeds limits or has invalid hash');
+        }
+        if(size>16*storageProtocol.blockBytes)fail('DIRECT_VERIFICATION_UNAVAILABLE','Provider has no streaming checksum verification');
+        const uploadId=crypto.randomUUID();
+        const key=directKey(owner,uploadId);
+        const ttl=storageProtocol.directUploadTtlSeconds;
+        const expiresAt=new Date(Date.now()+ttl*1000).toISOString();
+        let state=await db(s=>s.authorizeDirect(owner,{id:uploadId,path:rel,hash,size,objectKey:key,ttlSeconds:ttl},ctx),ctx);
+        if(state==='QUOTA_EXCEEDED'){
+          await handleQuotaWithLru(owner,usage,size,ctx);
+          state=await db(s=>s.authorizeDirect(owner,{id:uploadId,path:rel,hash,size,objectKey:key,ttlSeconds:ttl},ctx),ctx);
+        }
+        if(state!=='reserved')fail(state??'STORAGE_UNAVAILABLE','Direct upload authorization rejected');
+        try{
+          const grant=await objectStore(o=>o.authorizeDirectUpload({key,size,hash,expiresAt}),ctx);
+          return {uploadId,objectKey:key,hash,size,expiresAt,grant};
+        }catch(error){
+          try{await db(s=>s.releaseDirectQuota(owner,uploadId,{...ctx,signal:undefined}),{...ctx,signal:undefined});}catch{}
+          throw error;
+        }
+      },ctx);
+    },
+
+    'storage.direct.finalize':async({uploadId},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        if(typeof uploadId!=='string'||!uuidPattern.test(uploadId))fail('INVALID_REQUEST','Invalid upload ID');
+        const row=await db(s=>s.getDirect(owner,uploadId,ctx),ctx);
+        if(!row)fail('NOT_FOUND','Unknown direct upload');
+        if(row.state==='committed')return {uploadId,state:'committed',hash:row.hash,size:Number(row.size)};
+        const expectedSize=Number(row.size);
+        const meta=await objectStore(o=>o.head?o.head(row.objectKey):null,ctx);
+        if(!meta||meta.size!==expectedSize){
+          fail('CORRUPT_BLOCK','Direct uploaded object missing or size mismatch');
+        }
+        // Stream/verify digest when within Worker memory limit (<=16 MiB)
+        if(expectedSize>16*storageProtocol.blockBytes){
+          fail('DIRECT_VERIFICATION_UNAVAILABLE','Provider has no streaming checksum verification');
+        }else{
+          const body=await objectStore(o=>o.get(row.objectKey,expectedSize),ctx);
+          if(!body||await sha256Hex(body)!==row.hash){
+            await objectStore(o=>o.delete(row.objectKey),ctx).catch(()=>{});
+            fail('CORRUPT_BLOCK','Direct uploaded object hash mismatch');
+          }
+        }
+        const state=await db(s=>s.finalizeDirect(owner,uploadId,ctx),ctx);
+        if(state!=='committed')fail(state??'STORAGE_UNAVAILABLE','Direct upload finalize rejected');
+        return {uploadId,state:'committed',hash:row.hash,size:expectedSize};
+      },ctx);
+    },
+
+    'storage.file.download':async({paths},ctx)=>{
+      const {owner,usage}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        const normalized=normalizeBulkPaths(paths);
+        const blocks=await db(s=>s.listBlockHistory(owner,normalized,ctx),ctx);
+        const manifests=await db(s=>s.listManifestHistory(owner,normalized,ctx),ctx);
+        if(blocks.length+manifests.length>storageProtocol.maxBackupRecords)fail('BACKUP_LIMIT','Select a smaller batch');
+        let total=0;
+        async function material(key,size,hash){
+          total+=Number(size);
+          if(total>storageProtocol.maxBackupBytes)fail('BACKUP_LIMIT','Select a smaller batch');
+          const bytes=await objectStore(o=>o.get(key,Number(size)),ctx);
+          if(!bytes||bytes.length!==Number(size)||await sha256Hex(bytes)!==hash)fail('CORRUPT_BLOCK','Backup material missing or corrupt');
+          return encodeBackupBytes(bytes);
+        }
+        const exported=[];
+        for(const b of blocks){
+          const {operation,...row}=b;
+          exported.push({...row,recordOrder:b.recordOrder==null?null:Number(b.recordOrder),size:Number(b.size),data:await material(blockKey(owner,operation),b.size,b.hash)});
+        }
+        const blobs=[];
+        for(const hash of new Set(manifests.flatMap(m=>m.entries.map(e=>e.hash)))){
+          const b=await db(s=>s.findBackupMaterial(owner,hash,ctx),ctx);
+          if(!b)fail('MISSING_BLOCK','Referenced backup material missing');
+          blobs.push({hash,size:Number(b.size),data:await material(b.objectKey,b.size,hash)});
+        }
+        if((await db(s=>s.usage(owner,ctx),ctx)).generation!==usage.generation)fail('INDEX_SNAPSHOT_EXPIRED','Backup changed during export');
+        if(blocks.length+manifests.length+blobs.length>storageProtocol.maxBackupRecords)fail('BACKUP_LIMIT','Select a smaller batch');
+        const archive={format:'cc-cloud-backup-v2',scope:'cloud-retained-history',paths:normalized.map(p=>'virtual path/'+p),
+          manifests:manifests.map(m=>({...m,logicalBytes:Number(m.logicalBytes)})),blocks:exported,blobs,externalBackupsNotice};
+        if(encoder.encode(JSON.stringify(archive)).length>storageProtocol.maxBackupJsonBytes)fail('BACKUP_LIMIT','Select a smaller batch');
+        return archive;
+      },ctx);
+    },
+
+    'storage.file.uploadrecover':async({target='virtual path/',backup,plan=null,confirm=false},ctx)=>{
+      const {owner,usage}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        // Relocation is not yet a supported restore operation. Never ignore target.
+        if(target!=='virtual path/')fail('INVALID_REQUEST','Restore requires original virtual paths');
+        if(backup?.format!=='cc-cloud-backup-v2'||!Array.isArray(backup.blocks)||!Array.isArray(backup.manifests)||!Array.isArray(backup.blobs)
+          ||!backup.blocks.length&&!backup.manifests.length||backup.blocks.length+backup.manifests.length+backup.blobs.length>storageProtocol.maxBackupRecords
+          ||encoder.encode(JSON.stringify(backup)).length>storageProtocol.maxBackupJsonBytes)fail('INVALID_BACKUP','Complete bounded archive required');
+        const paths=normalizeBulkPaths(backup.paths);
+        const matches=p=>paths.some(t=>p===t||t.endsWith('/')&&p.startsWith(t));
+        const digest=await sha256Hex(JSON.stringify({owner,target,backup}));
+        const binary=new Map();let total=0;
+        for(const row of [...backup.blocks,...backup.blobs]){
+          if(!isStorageHash(row.hash)||!Number.isSafeInteger(row.size)||row.size<1||typeof row.data!=='string')fail('INVALID_BACKUP','Malformed material');
+          total+=row.size;
+          if(total>storageProtocol.maxBackupBytes)fail('BACKUP_LIMIT','Select a smaller batch');
+          const bytes=decodeBackupBytes(row.data);
+          if(bytes.length!==row.size||await sha256Hex(bytes)!==row.hash)fail('CORRUPT_BLOCK','Backup checksum mismatch');
+          binary.set(row,bytes);
+        }
+        const blobHashes=new Map(backup.blobs.map(b=>[b.hash,b.size]));
+        if(blobHashes.size!==backup.blobs.length)fail('INVALID_BACKUP','Duplicate blob');
+        const ids=new Set(),heads=new Set();
+        function validateRow(row,id){
+          if(!isStorageHash(id)||ids.has(id)||!matches(storagePath('virtual path/'+row.path))
+            ||typeof row.head!=='boolean'||!Number.isFinite(Date.parse(row.committedAt)))fail('INVALID_BACKUP','Invalid version row');
+          if(row.head&&heads.has(row.path))fail('INVALID_BACKUP','Duplicate head');
+          ids.add(id);if(row.head)heads.add(row.path);
+        }
+        for(const b of backup.blocks){validateRow(b,b.revision);if(b.size>storageProtocol.blockBytes||b.recordOrder!=null&&(!Number.isSafeInteger(b.recordOrder)||b.recordOrder<0))fail('INVALID_BACKUP','Invalid block metadata');}
+        ids.clear();heads.clear();
+        for(const m of backup.manifests){
+          validateRow(m,m.manifestId);validateManifest(m);
+          if(m.dependencies?.some(p=>!matches(String(p).replace(/^virtual path\//,''))))fail('INVALID_BACKUP','External manifest dependency');
+          if(m.entries.some(e=>blobHashes.get(e.hash)!==e.size))fail('MISSING_BLOCK','Manifest material missing');
+        }
+        if(!confirm){
+          const id=crypto.randomUUID();
+          await db(s=>s.createRestorePlan(owner,{id,digest,generation:usage.generation,ttlSeconds:getPolicy().controlPlanSeconds},ctx),ctx);
+          return {hash:id,generation:usage.generation,manifests:backup.manifests.length,blocks:backup.blocks.length,target,confirmRequired:true};
+        }
+        if(!uuidPattern.test(plan??''))fail('STALE_RESTORE_PLAN','Invalid restore plan');
+        const stored=await db(s=>s.readRestorePlan(owner,plan,ctx),ctx);
+        if(!stored||stored.digest!==digest)fail('STALE_RESTORE_PLAN','Restore confirmation mismatch');
+        if(stored.result)return stored.result;
+        if(Number(stored.generation)!==usage.generation||Date.parse(stored.expiresAt)<=Date.now())fail('STALE_RESTORE_PLAN','Restore generation or expiry changed');
+        // Map retained ancestry into new immutable IDs. Missing older ancestors
+        // (already reclaimed in the source) start a retained-history root.
+        const archive={blocks:[],manifests:[],blobs:[]},staged=[];
+        async function mapVersions(rows,key,build){
+          const byId=new Map(rows.map(r=>[r[key],r])),mapped=new Map(),visiting=new Set();
+          async function visit(row){
+            if(mapped.has(row[key]))return mapped.get(row[key]);
+            if(visiting.has(row[key]))fail('INVALID_BACKUP','Cyclic version chain');
+            visiting.add(row[key]);
+            const parentRow=byId.get(row.parent);
+            if(parentRow&&parentRow.path!==row.path)fail('INVALID_BACKUP','Cross-path parent');
+            const parent=parentRow?await visit(parentRow):null;
+            const newId=await build(row,parent);
+            visiting.delete(row[key]);mapped.set(row[key],newId);return newId;
+          }
+          for(const row of rows)await visit(row);
+        }
+        await mapVersions(backup.blocks,'revision',async(b,parent)=>{
+          const operation=crypto.randomUUID(),revision=await sha256Hex(JSON.stringify([b.path,operation,parent,b.hash,b.size]));
+          const {data,...row}=b;archive.blocks.push({...row,operation,revision,parent});
+          staged.push([blockKey(owner,operation),binary.get(b)]);return revision;
+        });
+        for(const b of backup.blobs){
+          const objectKey='accounts/'+owner+'/restore/'+crypto.randomUUID();
+          archive.blobs.push({hash:b.hash,size:b.size,objectKey});staged.push([objectKey,binary.get(b)]);
+        }
+        await mapVersions(backup.manifests,'manifestId',async(m,parent)=>{
+          const operation=crypto.randomUUID(),valid=validateManifest(m);
+          const manifestId=await sha256Hex(JSON.stringify([valid.domain,valid.path,parent,operation,valid.entries,valid.dependencies,valid.logicalBytes]));
+          archive.manifests.push({...valid,parent,operation,manifestId,branch:m.branch??'main',head:m.head,pinned:Boolean(m.pinned),committedAt:m.committedAt});
+          return manifestId;
+        });
+        // Stage new immutable keys, then atomically publish metadata. Unknown DB
+        // outcomes must not delete potentially committed keys; orphan sweep owns them.
+        for(const [key,bytes] of staged){ctx.signal?.throwIfAborted();await objectStore(o=>o.put(key,bytes),ctx);}
+        const outcome=await db(s=>s.restoreArchive(owner,plan,digest,archive,ctx),ctx);
+        if(outcome?.state!=='committed')fail(outcome?.state??'STORAGE_UNAVAILABLE','Restore rejected');
+        return outcome;
+      },ctx);
+    },
+
+    'storage.file.delete':async({paths,plan=null,confirm=false,deviceId=null},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      return withFairness(owner,async()=>{
+        const normalized=normalizeBulkPaths(paths);
+        const dev=normalizeDeviceId(deviceId);
+        if(dev)await db(s=>s.registerDevice?s.registerDevice(owner,dev,ctx):undefined,ctx);
+        const ttl=getPolicy().controlPlanSeconds??defaults.controlPlanSeconds;
+        if(!confirm){
+          const planId=crypto.randomUUID();
+          const created=await db(s=>s.createDeletePlan(owner,{
+            id:planId,
+            paths:normalized,
+            ttlSeconds:ttl,
+            preview:{
+              paths:normalized.map(p=>'virtual path/'+p),
+              externalBackupsNotice
+            }
+          },ctx),ctx);
+          return {
+            confirmRequired:true,
+            plan:created.id,
+            generation:created.generation,
+            expiresAt:new Date(Date.now()+ttl*1000).toISOString(),
+            paths:normalized.map(p=>'virtual path/'+p),
+            preview:created.preview,
+            externalBackupsNotice
+          };
+        }
+        if(typeof plan!=='string'||!uuidPattern.test(plan)){
+          fail('INVALID_REQUEST','Confirmed delete requires a valid plan UUID');
+        }
+        const jobId=crypto.randomUUID();
+        const result=await db(s=>s.commitDelete(owner,plan,jobId,dev,normalized,ctx),ctx);
+        if(!result||!['completed','pending_devices','already_committed'].includes(result.state)){
+          fail(result?.state??'STORAGE_UNAVAILABLE','Delete confirmation rejected');
+        }
+        const sweep=await deleteUnreferencedKeys(result.deleteKeys??[],ctx);
+        return {
+          jobId:result.jobId??jobId,
+          status:result.state==='already_committed'?'pending_verification':sweep.failed?'pending_objects':result.state,
+          erasedManifests:result.erasedManifests??0,
+          erasedBlocks:result.erasedBlocks??0,
+          deletedObjects:sweep.deleted,
+          failedObjects:sweep.failed,
+          pendingDevices:result.pendingDevices??[],
+          externalBackupsNotice
+        };
+      },ctx);
+    },
+
+    'storage.delete.ack':async({deviceId,paths=[]},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId);
+      if(!dev)fail('INVALID_REQUEST','deviceId is required');
+      if(!Array.isArray(paths)||paths.length>storageProtocol.maxBulkPaths){
+        fail('INVALID_REQUEST','Invalid ack paths');
+      }
+      const cleanPaths=paths.map(p=>{
+        const s=String(p);
+        return s.startsWith('virtual path/')?storagePath(s)+(s.endsWith('/')?'/':''):s;
+      });
+      return db(s=>s.ackDelete(owner,dev,cleanPaths,ctx),ctx);
+    },
+
+    'storage.job.status':async({id},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      if(typeof id!=='string'||!uuidPattern.test(id))fail('INVALID_REQUEST','Invalid job ID');
+      const job=await db(s=>s.jobStatus(owner,id,ctx),ctx);
+      if(!job)fail('NOT_FOUND','Unknown storage job');
+      return job;
+    },
+
+    'storage.job.list':async({limit=20},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      if(!Number.isInteger(limit)||limit<1||limit>100)fail('INVALID_REQUEST','Invalid job limit');
+      return {items:await db(s=>s.jobList(owner,limit,ctx),ctx)};
+    },
+
+    'storage.job.cancel':async({id},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      if(typeof id!=='string'||!uuidPattern.test(id))fail('INVALID_REQUEST','Invalid job ID');
+      const job=await db(s=>s.jobCancel(owner,id,ctx),ctx);
+      if(!job)fail('NOT_FOUND','Job not cancellable or not found');
+      return job;
+    },
+
+    'storage.job.delete.objects':async({owner,keys},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
+      if(!uuidPattern.test(owner??'')||!Array.isArray(keys)||keys.length>200||keys.some(k=>typeof k!=='string'||!k.startsWith('accounts/'+owner+'/')))fail('INVALID_REQUEST','Invalid delete checkpoint');
+      const sweep=await deleteUnreferencedKeys(keys,ctx);
+      if(sweep.failed)fail('STORAGE_UNAVAILABLE','Pending object removal');
+      return sweep;
+    },
+
+    'storage.job.claim':async({lease,leaseSeconds=120},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
+      if(typeof lease!=='string'||!uuidPattern.test(lease))fail('INVALID_REQUEST','Invalid lease ID');
+      if(!configured)return null;
+      return db(s=>s.jobClaim(lease,leaseSeconds,ctx),ctx);
+    },
+
+    'storage.job.save':async({id,lease,revision,state,checkpoint,result,errorCode,leaseSeconds=120},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
+      if(typeof id!=='string'||!uuidPattern.test(id)||typeof lease!=='string'||!uuidPattern.test(lease)){
+        fail('INVALID_REQUEST','Invalid job lease');
+      }
+      if(!['running','paused','pending_devices','completed','failed','cancelled'].includes(state)){
+        fail('INVALID_REQUEST','Invalid job state');
+      }
+      return db(s=>s.jobSave({id,lease,revision,state,checkpoint,result,errorCode,leaseSeconds},ctx),ctx);
+    }
+  };
+
+  return {configured,handlers,flushLruBatch};
+}

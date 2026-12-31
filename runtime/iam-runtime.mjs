@@ -1,3 +1,5 @@
+import {storageContracts} from '../contracts/public/storage-apis.mjs';
+import {createStorageService} from '../modules/storage/service.mjs';
 import {observationRow,observationLimit} from '../contracts/public/observations.mjs';
 import {controlCommands,controlContracts} from '../contracts/public/control-apis.mjs';
 import {createGlobalControl} from '../modules/diagnosis/control.mjs';
@@ -12,6 +14,7 @@ import {createTelemetryHandler} from '../modules/iam/telemetry.mjs';
 import {runtimePolicyContracts} from '../contracts/public/runtime-policy-apis.mjs';
 import {taskContracts} from '../contracts/public/task-apis.mjs';
 import {createCleanupTask} from '../modules/task/cleanup.mjs';
+import {createStorageJobRunner} from '../modules/task/storage-jobs.mjs';
 import {createRuntimeCore} from './core.mjs';
 import {identityHandler} from '../modules/database/identity-capability.mjs';
 import {runtimePolicyDefaults as defaults,runtimePolicyFields} from '../contracts/public/iam-policy.mjs';
@@ -20,8 +23,14 @@ import {createNetwork} from '../modules/net/transport.mjs';
 import {createIam} from '../modules/iam/service.mjs';
 import {createGoogleProvider,googleRoutes} from '../providers/google/oidc.mjs';
 import {createGateway} from '../modules/net/gateway.mjs';
-export function createIamRuntime({store,origin,google,passwordHash,passwordProviders=[],oauthProviders=[],fetcher,edge=false,now=Date.now,audit,limits={iam:defaults.iamConcurrency,net:defaults.netConcurrency,database:defaults.databaseConcurrency,services:defaults.mcpConcurrency},policy=defaults}){
-  const {fabric,api:registry}=createRuntimeCore({limits,audit,now}),invoke=registry.invokeInternal;
+export function createIamRuntime({
+  store,origin,google,passwordHash,passwordProviders=[],oauthProviders=[],
+  storageMetadata,storageObjects,storageMetadataProviders=[],storageObjectProviders=[],
+  fetcher,edge=false,now=Date.now,audit,
+  limits={iam:defaults.iamConcurrency,net:defaults.netConcurrency,database:defaults.databaseConcurrency,services:defaults.mcpConcurrency},
+  policy=defaults
+}){
+  const {fabric,api:registry}=createRuntimeCore({limits:{storage:policy.storageConcurrency??defaults.storageConcurrency,...limits},audit,now}),invoke=registry.invokeInternal;
   let effective={...defaults,...policy},revision=-1,refresh=null,refreshAt=0,refreshEpoch=0,verifiedAt=null,writeActive=0;
   const network=createNetwork({fetcher,maxResponseBytes:()=>effective.networkResponseBytes});if(google)for(const route of googleRoutes)network.register(...route);
   const googleProviders=google?[createGoogleProvider({...google,redirectUri:origin+'/api/auth/google/callback',request:(args,ctx)=>invoke('net.request.execute',args,ctx),now,shareInflight:!edge,jwksCacheMs:()=>effective.jwksCacheMs})]:[];
@@ -32,9 +41,27 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
   for(const p of passwordProviders){if(!/^[a-z][a-z0-9-]{0,31}$/.test(p.id)||passwordRegistry.has(p.id))throw Error('Invalid password provider registration');passwordRegistry.set(p.id,createEdgeVerifier(p.hash));}
   const oauthRegistry=new Map();
   for(const p of oauthProviders){if(!/^[a-z][a-z0-9-]{0,31}$/.test(p.id)||p.id==='google'||oauthRegistry.has(p.id)||typeof p.authorize!=='function'||typeof p.exchange!=='function'||p.probe!==undefined&&typeof p.probe!=='function')throw Error('Invalid OAuth provider registration');oauthRegistry.set(p.id,p);}
+  const metaRegistry=new Map();
+  if(storageMetadata)metaRegistry.set('neon-storage',storageMetadata);
+  for(const p of storageMetadataProviders){
+    if(!/^[a-z][a-z0-9-]{0,31}$/.test(p.id)||metaRegistry.has(p.id)||!p.store)throw Error('Invalid storage metadata provider');
+    metaRegistry.set(p.id,p.store);
+  }
+  const objRegistry=new Map();
+  if(storageObjects)objRegistry.set('r2',storageObjects);
+  for(const p of storageObjectProviders){
+    if(!/^[a-z][a-z0-9-]{0,31}$/.test(p.id)||objRegistry.has(p.id)||!p.store)throw Error('Invalid storage object provider');
+    objRegistry.set(p.id,p.store);
+  }
+  const primaryMeta=storageMetadata??metaRegistry.values().next().value??null;
+  const primaryObj=storageObjects??objRegistry.values().next().value??null;
   const providerManifest=createProviderManifest({google,passwordConfigured:passwordRegistry.get('cloudflare').configured,neonConfigured:typeof store.policy==='function',edge,now,audit,freshMs:()=>effective.providerHealthMaxAgeMs,admission:()=>({maxActive:effective.supplierMaxActive,maxFailures:effective.supplierBreakerFailures,cooldownMs:effective.supplierBreakerCooldownMs}),additional:[
     ...[...passwordRegistry].filter(([id])=>id!=='cloudflare').map(([id,v])=>({id,capability:'password.verify',kind:'identity',configured:v.configured,probe:false})),
-    ...[...oauthRegistry].map(([id,p])=>({id,capability:id+'.oauth',kind:'identity',configured:true,probe:!!p.probe}))
+    ...[...oauthRegistry].map(([id,p])=>({id,capability:id+'.oauth',kind:'identity',configured:true,probe:!!p.probe})),
+    ...[...metaRegistry].map(([id,s])=>({id,capability:'storage.metadata',kind:'database',configured:true,probe:typeof s.probe==='function'})),
+    ...(!metaRegistry.size?[{id:'neon-storage',capability:'storage.metadata',kind:'database',configured:false,probe:false}]:[]),
+    ...[...objRegistry].map(([id,s])=>({id,capability:'storage.objects',kind:'database',configured:true,probe:typeof s.probe==='function'})),
+    ...(!objRegistry.size?[{id:'r2',capability:'storage.objects',kind:'database',configured:false,probe:false}]:[])
   ]});
   const providers=[...googleProviders,...[...oauthRegistry].map(([id,p])=>({id,authorize:a=>p.authorize(a),exchange:(a,ctx)=>providerManifest.observe(id+'.oauth',()=>p.exchange(a,ctx),ctx)}))];
   const observe=(capability,handler)=>handler&&(async(args,ctx={})=>providerManifest.observe(capability,()=>handler(args,ctx),ctx));
@@ -42,12 +69,26 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
   const sharedControl=typeof store.controlGet==='function';
   const readControl=ctx=>invoke('database.control.get',{},ctx);
   const enabled=async(id,ctx)=>!sharedControl||!(await readControl(ctx)).disabled[id+'.oauth'];
+  const isStorageDisabled=async(cap,ctx)=>sharedControl&&Boolean((await readControl(ctx)).disabled[cap]);
+  const selectStorageProvider=async(cap,ctx)=>sharedControl?((await readControl(ctx)).selected?.[cap]??null):null;
   async function selectVerifier(ctx){
     const snap=sharedControl?await readControl(ctx):{disabled:{}},id=snap.selected?.['password.verify']??'cloudflare';
     if(snap.disabled['password.verify.'+id])return null;
     return {id,epoch:snap.passwordEpoch??0,verifier:passwordRegistry.get(id)};
   }
   const iam=createIam({call:invoke,providers,enabled,now});
+  const cloudStorage=createStorageService({
+    metadata:primaryMeta,
+    objects:primaryObj,
+    metadataProviders:metaRegistry,
+    objectProviders:objRegistry,
+    isDisabled:isStorageDisabled,
+    selectProvider:selectStorageProvider,
+    edge,
+    observe:(cap,work,ctx)=>providerManifest.observe(cap,work,ctx),
+    policy:()=>effective
+  });
+  for(const c of storageContracts)registry.register(c,cloudStorage.handlers[c.id]);
   const observationAvailable=typeof store.controlObservationappend==='function';
   const appendObservation=(batch,ctx={})=>{const timeout=effective.observationWriteTimeoutMs,signal=AbortSignal.timeout(timeout);return invoke('database.control.observationappend',batch,{...ctx,signal:ctx.signal?AbortSignal.any([ctx.signal,signal]):signal,deadlineAt:Math.min(ctx.deadlineAt??Infinity,Date.now()+timeout)});};
   const handlers={'iam.telemetry.accept':createTelemetryHandler({resolveIdentity:iam.ensure,audit,persist:observationAvailable?appendObservation:undefined}),'iam.visitor.ensure':iam.ensure,'iam.oauth.begin':iam.begin,'iam.oauth.complete':iam.complete,'iam.session.revoke':iam.logout,'iam.provider.list':iam.providers,'net.provider.list':network.list,'net.request.execute':(args,ctx)=>providerManifest.observe('google.oauth',()=>network.request(args,ctx),ctx)};
@@ -78,9 +119,33 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
     registry.register(c.id==='iam.provider.list'?{...c,allowedIdentities:['sapi','mapi'],defaultIdentity:'mapi'}:c,handler);
   }
   const cleanup=(args,ctx)=>createCleanupTask({call:invoke,rounds:effective.cleanupRounds,batch:effective.cleanupBatch,leaseSeconds:effective.cleanupLeaseSeconds})(args,ctx);
-  for(const c of taskContracts)registry.register(c,c.id.startsWith('database.task.')?dbObserved(c.id):c.id==='task.cleanup.run'?cleanup:(args,ctx)=>invoke('database.task.status',args,ctx));
+  const runStorageJobs=(args,ctx)=>createStorageJobRunner({call:invoke,policy:()=>effective,audit,leaseSeconds:effective.cleanupLeaseSeconds})(args,ctx);
+  for(const c of taskContracts){
+    const handler=c.id.startsWith('database.task.')
+      ?dbObserved(c.id)
+      :c.id==='task.cleanup.run'
+        ?cleanup
+        :c.id==='task.storage.run'
+          ?runStorageJobs
+          :(args,ctx)=>invoke('database.task.status',args,ctx);
+    registry.register(c,handler);
+  }
   for(const c of runtimePolicyContracts){
-    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{const p=await invoke('database.runtime.get',{},ctx);return {revision:p.revision,uiProgressDelayMs:p.values.uiProgressDelayMs,localFlushMs:p.values.localFlushMs,localSnapshotEvery:p.values.localSnapshotEvery,localStorageWarningPercent:p.values.localStorageWarningPercent,localRoomCacheLimit:p.values.localRoomCacheLimit};}:dbObserved(c.id);
+    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{
+      const p=await invoke('database.runtime.get',{},ctx);
+      return {
+        revision:p.revision,
+        uiProgressDelayMs:p.values.uiProgressDelayMs,
+        localFlushMs:p.values.localFlushMs,
+        localSnapshotEvery:p.values.localSnapshotEvery,
+        localStorageWarningPercent:p.values.localStorageWarningPercent,
+        localRoomCacheLimit:p.values.localRoomCacheLimit,
+        chatWindowSize:p.values.chatWindowSize,
+        storageOutboxMaxRetries:p.values.storageOutboxMaxRetries,
+        storageOutboxBaseMs:p.values.storageOutboxBaseMs,
+        localCacheWarningMB:p.values.localCacheWarningMB
+      };
+    }:dbObserved(c.id);
     registry.register(c,c.id==='database.runtime.configure'&&handler?async(args,ctx)=>{const v=await handler(args,ctx);refreshEpoch++;refreshAt=0;try{applyPolicy(v);}catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}return v;}:handler);
   }
   for(const c of controlContracts){
@@ -95,7 +160,7 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
     if(!runtimePolicyFields.every(f=>Number.isInteger(next.values[f.key])&&next.values[f.key]>=f.min&&next.values[f.key]<=f.max))throw Error('Invalid runtime policy');
     if(next.revision>revision){
       effective={...effective,...next.values};revision=next.revision;
-      fabric.configure({...limits,iam:effective.iamConcurrency,net:effective.netConcurrency,database:effective.databaseConcurrency,services:effective.mcpConcurrency});
+      fabric.configure({...limits,iam:effective.iamConcurrency,net:effective.netConcurrency,database:effective.databaseConcurrency,services:effective.mcpConcurrency,storage:effective.storageConcurrency});
       store.setRuntimePolicy?.(effective);
     }
     verifiedAt=now();
@@ -124,6 +189,14 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
     const timeout=AbortSignal.timeout(effective.providerProbeTimeoutMs);ctx={...ctx,signal:ctx.signal?AbortSignal.any([ctx.signal,timeout]):timeout,deadlineAt:Math.min(ctx.deadlineAt??Infinity,Date.now()+effective.providerProbeTimeoutMs)};
     if(capability==='google.oauth')return invoke('net.request.execute',{id:'google.jwks',timeoutMs:Math.min(effective.providerProbeTimeoutMs,60000)},ctx);
     if(capability==='database.identity')return invoke('database.iam.policy',{},ctx);
+    if(capability==='storage.metadata'){
+      const target=metaRegistry.get(id)??primaryMeta;
+      if(typeof target?.probe==='function')return providerManifest.observe(capability,()=>target.probe(ctx),ctx,undefined,id);
+    }
+    if(capability==='storage.objects'){
+      const target=objRegistry.get(id)??primaryObj;
+      if(typeof target?.probe==='function')return providerManifest.observe(capability,()=>target.probe(ctx),ctx,undefined,id);
+    }
     const other=oauthRegistry.get(id);if(other?.probe&&capability===id+'.oauth')return providerManifest.observe(capability,()=>other.probe(ctx),ctx);
     throw Object.assign(Error('No safe active probe for this capability'),{code:'CAPABILITY_UNAVAILABLE'});
   },networkMetrics:network.metrics,stats:fabric.stats,manifest:opts=>moduleManifest({...opts,commands:engine.catalog({}, {actor:{role:'admin',actorType:'admin',scopes:['identity.read','log.read','agent.manage','system.read','parameter.read','parameter.write','iam.manage','net.read','task.read','task.run']}}).commands}),commands:controlCommands,effective:()=>({runtimeRevision:revision,apiRevision:registry.revision(),verifiedAt,controlPlanSeconds:effective.controlPlanSeconds})}):{};
@@ -158,5 +231,31 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
     try{return await (edge?providerManifest.observe('edge.runtime',run,ctx,value=>value.status>=500?'failed':value.status>=400?'rejected':'ok'):run());}
     finally{sealed=true;if(rows.length){const pending=flushObservations(traceId,rows);if(waitUntil){try{waitUntil(pending);}catch{await pending;}}else await pending;}}
   },
-    async invokeExtension(principal,id,args,ctx={}){if(principal?.role==='blacklist'||principal?.type==='blacklist')throw Object.assign(Error('Blocked principal'),{code:'PERMISSION_DENIED'});if(sharedControl)registry.replaceState(await readControl(ctx));return registry.invokeExtension(principal,id,args,ctx);},async runScheduled(){await refreshPolicy();return invoke('task.cleanup.run',{});},invoke,stats:fabric.stats};
+    async invokeExtension(principal,id,args,ctx={}){
+      if(principal?.role==='blacklist'||principal?.type==='blacklist'){
+        throw Object.assign(Error('Blocked principal'),{code:'PERMISSION_DENIED'});
+      }
+      if(id.startsWith('storage.')){
+        const scopes=Array.isArray(principal?.scopes)?principal.scopes:[];
+        const needed=id==='storage.account.usage'||id==='storage.index.page'||id==='storage.scope.head'||id==='storage.manifest.read'||id==='storage.file.download'||id==='storage.job.status'||id==='storage.job.list'
+          ?'storage.read':'storage.write';
+        if(!scopes.includes(needed)){
+          throw Object.assign(Error('Missing required storage delegation scope: '+needed),{code:'PERMISSION_DENIED'});
+        }
+      }
+      if(sharedControl)registry.replaceState(await readControl(ctx));
+      return registry.invokeExtension(principal,id,args,{...ctx,actor:ctx.actor??principal});
+    },
+    async runScheduled(ctx={}){
+      await refreshPolicy(ctx);
+      const result=await invoke('task.cleanup.run',{},ctx);
+      if(cloudStorage.configured){
+        await invoke('storage.cleanup.staging',{},ctx);
+        if(typeof primaryMeta?.jobClaim==='function')await invoke('task.storage.run',{maxJobs:4},ctx);
+      }
+      return result;
+    },
+    invoke,
+    stats:fabric.stats
+  };
 }
