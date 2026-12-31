@@ -925,7 +925,7 @@ def verify_settings_loader_layout(browser):
         expect(detail).to_have_attribute("title", long_name if i%2 else detail.inner_text())
         expect(account.locator("svg path")).to_have_attribute("d",paths["exit" if i%2 else "login"])
         rows=menu.locator(".item")
-        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","account"]
+        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","accountData","account"]
         expect(menu.locator('[data-act="diagnosisOpen"], [data-act="userDiagnosis"]')).to_have_count(0)
         assert menu.evaluate("el=>el.offsetWidth")<=252
         pop=menu.evaluate("el=>getComputedStyle(el).animationName")
@@ -1025,6 +1025,90 @@ def verify_settings_loader_layout(browser):
     print("Compact animated settings and centered login-style loader (including repeat opening) passed six locales, six viewports, light/dark and reduced motion")
 
 
+
+def verify_account_data(browser):
+    """UI-only fixtures; no account usage service or fabricated production values."""
+    html=Path(__file__).with_name("index.html").read_text().replace("connect-src 'none'","connect-src 'self'")
+    url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
+    for i,(locale,width,height) in enumerate((("zh-TW",320,568),("en",390,844),("fr",390,844),("ja",844,390),("es",1280,720),("hi",320,568))):
+        context=browser.new_context(viewport={"width":width,"height":height},timezone_id="Asia/Taipei",reduced_motion="reduce" if i==3 else "no-preference",accept_downloads=True)
+        page=context.new_page()
+        errors=[]
+        page.on("pageerror",lambda error:errors.append(str(error)))
+        page.add_init_script(f"localStorage.setItem('cluster-code.ui.lang',JSON.stringify('{locale}'));"
+                             f"localStorage.setItem('cluster-code.ui.appearance4',JSON.stringify({{color:'{'#f6f6f6' if i%2 else '#141414'}',star:{str(i>=3).lower()}}}));")
+        page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
+        # First fixture deliberately omits a real quota; others exercise the
+        # optional, read-only presentation boundary and selected CSV records.
+        kind="visitor" if i==0 else "user" if i==1 else "member"
+        identity={"type":kind,"id":"verified-account","name":"Account name "*12}
+        page.route("**/api/auth/session",lambda route:route.fulfill(json={"identity":identity}))
+        page.route("**/api/auth/visitor",lambda route:route.fulfill(json={"identity":identity}))
+        page.route("**/ui/main.mjs",lambda route:route.fulfill(content_type="text/javascript",body="""import {mountApp} from './app.mjs';
+          mountApp({authEnabled:true,readAccountData:id=>""" + ("null" if i==0 else """({identityId:id,cloudStorage:{usedBytes:1200000000,totalBytes:5000000000},remainingTokens:7580000,tokenRecords:[
+            {time:'2026-12-01T04:00:00Z',model:'Alpha',input:100,output:20,cached:70},
+            {time:'2026-12-02T04:00:00Z',model:'Beta',input:50,output:10,cached:10}]})""") + "});"))
+        page.goto(url)
+        expect(page.locator("#globalLoader")).to_be_hidden()
+        page.locator("#settings").click()
+        page.locator('[data-act="accountData"]').click()
+        view=page.locator("#accountDataPage")
+        expect(view).to_be_visible()
+        expect(page.locator("#account-permission")).to_contain_text("verified-account")
+        assert page.locator("#toolbarHost").evaluate("el=>el.inert")
+        assert page.locator(".shell").evaluate("el=>el.inert")
+        assert page.url.endswith("#account-data")
+        header=view.locator("header")
+        box=header.bounding_box()
+        assert box["height"]<=60 and box["width"]==width,box
+        assert header.evaluate("el=>el.scrollWidth<=el.clientWidth"),locale
+        assert all(b["x"]>=0 and b["x"]+b["width"]<=width+1 for b in [v.bounding_box() for v in header.locator("button").all()])
+        assert header.locator("#settings").count()==0
+        page.locator('[data-account-tab="usage"]').click()
+        expect(page.locator("#account-usage")).to_be_visible()
+        expect(page.locator("#account-tokens")).not_to_have_text("—")
+        assert page.locator("#account-tokens progress").count()==0
+        assert page.locator("#account-storage progress").count()==(1 if kind=="member" else 0)
+        if kind=="member":
+            assert page.locator("#account-storage progress").get_attribute("value")=="24"
+            assert page.locator(".account-storage-label").bounding_box()["y"]>=page.locator("#account-storage progress").bounding_box()["y"]
+        page.locator('[data-account-tab="billing"]').click()
+        bill=page.locator("#account-bill")
+        assert not bill.evaluate("el=>el.open")
+        bill.locator("summary").click()
+        assert bill.evaluate("el=>el.open")
+        expect(page.locator("#account-start")).to_be_visible()
+        assert header.bounding_box()==box
+        if i==0:
+            expect(page.locator("#account-download")).to_be_disabled()
+            expect(page.locator("#account-metric-0")).to_have_text("—")
+        else:
+            expect(page.locator("#account-metric-0")).to_have_text("150")
+            page.locator("#account-start").fill("2026-12-02")
+            page.locator("#account-end").fill("2026-12-02")
+            expect(page.locator("#account-metric-0")).to_have_text("50")
+            with page.expect_download() as download:
+                page.locator("#account-download").click()
+            content=download.value.path().read_text(encoding="utf-8-sig")
+            assert "Beta" in content and "Alpha" not in content
+            page.locator("#account-start").fill("2026-12-03")
+            expect(page.locator("#account-download")).to_be_disabled()
+            page.locator('[data-account-action="reset"]').click()
+            expect(page.locator("#account-metric-0")).to_have_text("150")
+        page.locator('[data-account-tab="permission"]').click()
+        page.locator('[data-account-tab="billing"]').click()
+        assert not bill.evaluate("el=>el.open")
+        page.go_back()
+        expect(view).to_be_hidden()
+        assert not page.locator(".shell").evaluate("el=>el.inert")
+        page.go_forward()
+        expect(view).to_be_visible()
+        page.locator(".account-data-back").click()
+        expect(view).to_be_hidden()
+        assert not errors,errors
+        context.close()
+    print("Account data: six locales, palettes, narrow header, browser navigation, closed bill and CSV range passed")
+
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
@@ -1033,6 +1117,7 @@ if __name__ == "__main__":
             browser = p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
             verify_auth_brand(browser)
             verify_settings_loader_layout(browser)
+            verify_account_data(browser)
             verify_sidebar_motion(browser)
             verify_production(browser)
             verify_responsive(browser)
