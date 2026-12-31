@@ -111,3 +111,82 @@ test('local backup import re-anchors history atomically without replacing unrela
   const branches=await destination.branch('list');assert.equal(Object.keys(branches).length,2);
  }finally{await source.close();await destination.close();}
 });
+
+test('exact backup planning, permanentErase shared blob safety, trimLocalCache, and six-locale integrity',async()=>{
+  const {planBackupSelection}=await import('./client/data/backup.mjs');
+  const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+  const {localizationIssues}=await import('./ui/locale.mjs');
+  assert.deepEqual(localizationIssues(),[]);
+
+  const sharedMsg=await prepareValue({id:'m1',text:'hello',persistOrder:0,files:['f1']});
+  const refs=new Map([
+    ['agents/r1','h-agent'],
+    ['chat/r1/messages/m1',sharedMsg.hash],
+    ['chat/r1/files/f1','h-f1'],
+    ['chat/r1/messages/m2','h-m2']
+  ]);
+  const plan=await planBackupSelection(['virtual path/chat/r1/messages/m1'],{
+    refs,
+    readValue:async h=>h===sharedMsg.hash?{id:'m1',text:'hello',persistOrder:0,files:['f1']}:null
+  });
+  assert.deepEqual(plan.selectors,['agents/r1','chat/r1/files/f1','chat/r1/messages/m1']);
+  assert.ok(plan.expansions.some(e=>e.reason==='owning-agent'));
+  assert.ok(plan.expansions.some(e=>e.reason==='message-attachment'));
+
+  function memory(){
+    let meta={generation:0,head:null,main:'main',branches:{main:{head:null,state:'MAIN'}},full:null,depth:0},snapshot,refsMap=new Map();
+    const stores={values:new Map(),blobs:new Map(),versions:new Map(),metadata:new Map()};
+    return async()=>({
+      close(){},
+      async state({keys,prefix,metadataOnly=false,includeSnapshot=false}={}){
+        return {
+          meta:structuredClone(meta),
+          refs:metadataOnly?new Map():new Map([...refsMap].filter(([k])=>(!keys||keys.includes(k))&&(prefix===undefined||k.startsWith(prefix)))),
+          ...(includeSnapshot&&snapshot?{snapshot:structuredClone(snapshot)}:{})
+        };
+      },
+      async get(s,k){return stores[s].get(k);},
+      async getMany(s,ks){return ks.map(k=>stores[s].get(k));},
+      async keys(s){return [...stores[s].keys()];},
+      async syncList(){return [...stores.metadata].filter(([k])=>k.startsWith('sync:')).map(([k,r])=>({path:k.slice(5),record:r}));},
+      async syncDelete(p){stores.metadata.delete('sync:'+p);},
+      async syncCAS(p,g,next){const old=stores.metadata.get('sync:'+p);if((old?.generation??0)!==g)throw Object.assign(Error('conflict'),{code:'REVISION_CONFLICT'});const row={...next,generation:g+1};stores.metadata.set('sync:'+p,row);return row;},
+      async apply(expected,p){
+        assert.equal(expected,meta.generation);
+        for(const [k,v] of p.changes??[])v===null?refsMap.delete(k):refsMap.set(k,v);
+        for(const s of ['values','blobs'])for(const [k,v] of p[s]??[])stores[s].set(k,v);
+        for(const n of p.versions??[])stores.versions.set(n.hash,n);
+        for(const k of p.removeVersions??[])stores.versions.delete(k);
+        for(const k of p.removeValues??[])stores.values.delete(k);
+        for(const k of p.removeBlobs??[])stores.blobs.delete(k);
+        meta={...structuredClone(p.meta),generation:expected+1};
+        if(p.clearFull){snapshot=undefined;meta.full=null;}
+        else if(p.snapshot){snapshot=structuredClone(p.snapshot);meta.full={hash:snapshot.hash,treeHash:snapshot.treeHash,files:snapshot.refs.length,size:1};}
+      },
+      _stores:stores
+    });
+  }
+  const open=memory();
+  const model=await createLocalStorageModel('erase-test',{openTrans:open,policy:()=>({localFlushMs:10000,localSnapshotEvery:32})});
+  try{
+    model.stage('docs/a',{file:new Blob(['shared'])});
+    model.stage('docs/b',{file:new Blob(['shared'])});
+    model.stage('docs/c',{file:new Blob(['unique'])});
+    await model.flush();
+    const tx=await open();
+    await tx.syncCAS('virtual path/chat/r/0',0,{local:{hash:'h1',bytes:new Uint8Array([1,2,3])},baseline:{local:'h1',cloud:'c1'},pending:null});
+    await tx.syncCAS('virtual path/chat/r/1',0,{local:{hash:'dirty',bytes:new Uint8Array([4,5])},baseline:{local:'h2',cloud:'c2'},pending:null});
+    const trimmed=await model.trimLocalCache({syncedPaths:['virtual path/chat/r/0','virtual path/chat/r/1']});
+    assert.equal(trimmed.evictedCount,1);
+    assert.equal(trimmed.cloudQuotaReleased,false);
+    // Erase docs/b and docs/c: unique blob removed, shared blob kept for docs/a.
+    const erased=await model.permanentErase(['virtual path/docs/b','virtual path/docs/c']);
+    assert.equal(erased.erasedPaths,2);
+    assert.equal(erased.removedBlobs,1);
+    assert.equal((await model.verify()).integrity,'PASS');
+    // Erase remaining docs/a: snapshot cleared cleanly.
+    await model.permanentErase(['virtual path/docs/a']);
+    assert.equal((await model.verify()).integrity,'PASS');
+    assert.equal((await model.readAll()).length,0);
+  }finally{await model.close();}
+});

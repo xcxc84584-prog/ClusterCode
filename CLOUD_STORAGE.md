@@ -1,43 +1,57 @@
-# Cloud storage — staged implementation A (PR)
+# Cloud Storage and Three-Bit Sync (PR #44 — M0–M5)
 
-This PR extends the existing storage and API layers. It is intentionally **not** a complete synchronized workspace release. No live database or R2 bucket is provisioned by this change.
+Status: **Draft PR #44 (`feature/cloud-storage-sync-foundation`)** — implementation complete through M5 (code, tests, SQL migration 009, stress/fault-injection harness, real PostgreSQL 16 + Chromium verification). **M6 (PR merge, live DB02 migration, live R2/Worker/Railway deployment) is strictly gated on explicit user authorization.**
 
-## Active capabilities
-- Authenticated same-origin endpoints `GET /api/storage/usage`, `POST /api/storage/index`, `POST /api/storage/head`, `POST /api/storage/lru`, `GET/POST /api/storage/block`.
-- Cookie-authenticated identity; no caller-supplied owner ID. Principal-scoped virtual paths, immutable per-path block revisions, expected-head CAS and idempotent operation IDs. Per-account transaction reserves quota before bounded R2 write and converts reserved bytes to committed bytes only after verified publication. Existing history counts toward quota.
-- Registered users 5 decimal GB, level-one members 10 decimal GB, visitors 0; higher levels unconfigured. Registered identities with reduced quotas can still read their previously committed data. Quota fields are in the existing runtime policy and reset registry; SQL reads authoritative values, not stale policy cache. Persisted LRU preference does **not** authorize automatic cloud removal in this phase.
-- Binary blocks <=1 MiB through a bounded Worker ingress route; no Base64; client verifies SHA-256. This is a primitive for future file manifest/multipart/direct-to-R2 authorization, not a full large-file transport. Stale reservations are fenced before deletion; expired IDs are retained as compact tombstones to prevent replay. A lost commit response never authorizes deletion of committed data.
-- Browser cursor-based local record paging and generation checks; `storage page "virtual path/chat/" [cursor]` is a metadata-only local Diagnosis command. The existing active-room hydration is not yet switched to chronological message paging.
-- Account usage page reads authoritative quota/usage only on the usage tab; unsupported deployment or higher membership quota remains unknown, not a fabricated zero. Token data untouched. Three-code derivation distinguishes unknown/uncached local state from a real local edit; durable per-device block baselines added in stage B.
+## Implemented Architecture (UI–MODEL–DCMA)
 
-## API and deployment
-Storage API owner registered to existing Storage Fabric port. The port has a default four concurrent calls per Worker instance; policy can be adjusted, distinct ingress rate limiting uses an infrastructure-level 240 POST/min per IP. These are initial limits, not throughput measurements. Logs go through Fabric/provider observation. No active mAPI identity switches for cloud block operations until authenticated extension delegation semantics are implemented.
-Apply additive migration 008 to DB02 via the existing confirmed deployment workflow. Configure the existing private R2 bucket name in repository variable `CLUSTER_R2_BUCKET` to emit the `CLOUD_STORAGE` binding when deploying. No bucket is guessed or automatically created. Without it storage endpoints fail closed. Local history remains untouched. Railway is not needed for this bounded primitive; persistent worker jobs, actual Railway deployment, and independently authorized direct transfers are a later required stage.
-No secrets/passwords are made writable.
+- **Contracts (`contracts/public/storage-apis.mjs`, `iam-policy.mjs`, `ui-telemetry.mjs`, `diagnosis-policy.mjs`, `task-apis.mjs`)**:
+  - Canonical three-bit LCS (`001`, `100`, `010`, `110`, `000`) plus `aggregateSyncState()` for composite manifests (no fourth bit, no ternary digit; any unknown/uncached child prevents `001`).
+  - `createVirtualPathResolver()` mapping display paths (`virtual path/chat/<displayName>/...`) to stable internal IDs (`chat/<stableId>/...`) with deterministic `#<shortId>` collision disambiguation and `AMBIGUOUS_PATH` rejection. Renaming never moves blocks.
+  - `validateManifest()` for unified domains (`chat`, `agent`, `file`, `draft`).
+  - Tunable runtime parameters (`chatWindowSize`, `storageMaxDirectBytes`, `storageOutboxMaxRetries`, `storageOutboxBaseMs`, `storageReplayHorizonHours`, `storagePerPrincipalMaxActive`, `storageLruBatchMs`, `localCacheWarningMB`, plus existing storage/local fields) all registered under module `'storage'` in Admin Diagnosis and exposed safely via `iam.config.get`.
+  - All storage contracts registered (`sAPI`/`mAPI` switching for read-safe endpoints, opt-in `storage.read`/`storage.write` delegated scopes for `user`/`member`/`admin`, never `visitor`/`blacklist`, rejecting empty `scopes: []`).
+- **Additive DB02 Migration (`migrations/009-cloud-storage-v2.sql`)**:
+  - Preserves `008-cloud-storage.sql`.
+  - Adds `logical_bytes`, `current_bytes`, `history_bytes`, `physical_bytes`, and `generation` on `cc_storage_account`.
+  - Adds `cc_storage_blob` (deduped refcount), `cc_storage_manifest`, `cc_storage_manifest_head`, `cc_storage_device`, `cc_storage_delete_plan`, `cc_storage_tombstone`, `cc_storage_direct_upload`, and `cc_storage_job`.
+  - Updates `cc_storage_reserve`/`cc_storage_commit` and adds `cc_storage_manifest_publish`, `cc_storage_lru_touch`, `cc_storage_lru_reclaim` (manifests AND non-head historical blocks), `cc_storage_delete_commit` (durable tombstone FIRST with resurrection fencing while `state = 'pending_devices'`), `cc_storage_delete_ack`, `cc_storage_direct_authorize`/`finalize`, `cc_storage_prune_aborted`, and `cc_control_apply_reset` (resets `storage.objects`/`storage.metadata` while leaving `password.verify` untouched).
+- **Backend (`modules/storage/service.mjs`, `providers/neon/storage-store.mjs`, `providers/cloudflare/storage.mjs`, `modules/net/gateway.mjs`, `modules/task/storage-jobs.mjs`, `backend/railway-worker.mjs`, `runtime/iam-runtime.mjs`, `modules/diagnosis/control.mjs`)**:
+  - Per-principal bounded fairness (`storagePerPrincipalMaxActive`), batched LRU access-time touching (edge-safe via `waitUntil`, zero cross-request timers in Workers), safe LRU auto-reclaim or explicit pause (`LRU_DISABLED` / `NO_SAFE_LRU_CANDIDATES`).
+  - Optional horizontal DB shard router `createShardedStorageStore(shards)`.
+  - R2 adapter extended with `head`, bounded `list`, read-only `probe`, and optional `authorizeDirectUpload` signer (fails closed with `DIRECT_UPLOAD_UNCONFIGURED` when unset).
+  - Full-system `storage.file.download`, `storage.file.uploadrecover`, `storage.file.delete` (two-step preview/confirm, resurrection fencing, shared blob refcount safety, honest `pending_devices` status, explicit `externalBackupsNotice`), `storage.delete.ack`, `storage.reconcile.orphans`, and durable job endpoints (`/api/storage/*`).
+  - Standalone Railway worker entry (`backend/railway-worker.mjs`) using lease-protected `createStorageJobRunner` (no premature message broker).
+  - Admin Diagnosis provider switching/disabling/probing for `storage.metadata`/`storage.objects` and `storage` module reset (`precise`, `partial`, `global`); `password.verify` remains strictly read-only observability with switch/disable-when->1 guard.
+- **Client & UI (`client/data/index-trans.mjs`, `client/data/backup.mjs`, `client/model/*`, `ui/global-config.mjs`, `ui/room-store.mjs`, `ui/app.mjs`, `ui/account-data.mjs`, `ui/locale.mjs`, `ui/workspace.css`)**:
+  - IndexedDB remains schema version `1` (5 object stores); secondary chronological indexes (`idx:msg:...`, `idx:file:...`) and durable outbox (`outbox:...`) live in `metadata` so `counts.objects` stays exact.
+  - Chronological room window loading (`hydrateRoomWindow`), background cold-device cloud directory discovery (`syncDirectoryFromCloud`), scroll-up / button `"Load older messages"` with scroll-anchor preservation (zero jump), and honest scope labels (`loadedScopeNotice`, `selectLoaded`).
+  - Full-room metadata-indexed `queryLibrary` / `queryFavorites` avoiding eager Blob decoding.
+  - Exact single-message/attachment backup planning (`planBackupSelection` with `expansions` reasons), `permanentErase` (including `clearFull` on empty workspace and shared blob preservation), and `trimLocalCache` (only confirmed synced `001` entries, `cloudQuotaReleased: false`).
+  - Durable outbox with bounded concurrency, exponential backoff + jitter, `PATH_ERASED` purge/ack, and `110` conflict branch preservation (never last-write-wins).
+  - User Diagnosis CLI updated (`storage sync flush`, `storage outbox`, `storage lru [on|off|plan|reclaim]`, `storage download -Scope local|full`, `storage uploadrecover -Scope local|full`, `storage delete`, `storage jobs`).
+  - Six-language localization (`zh-TW`, `en`, `fr`, `ja`, `es`, `hi`) passes `localizationIssues() === []`.
 
-## Explicitly pending before release
-- File/room version domains, stable Virtual Path name-to-ID resolution, full file manifest, chunk reuse/deduplication and on-demand historical message windows; never infer deletion from missing cache.
-- Extend per-block durable baselines and pending operations to room/file manifests, conflict merge, outbox enumeration/background retry, and cold-start offline policy.
-- Full-system download/delete/uploadrecover: remote contracts remain **without handlers**; local projected backup and recovery implemented in stage C. Cloud manifests/history, cross-device erasure acknowledgements and safe GC must be implemented before enabling full-system operations.
-- Safe cloud LRU/eviction; UI/CLI preference toggle is implemented in stage B but currently over-limit writes pause with QUOTA_EXCEEDED regardless of preference to avoid loss.
-- Direct signed R2 transfer and Railway durable task executor, higher membership quota policies, provider switching/disable policy and full remote Diagnosis commands.
-- Expired staging cleanup retries; compact aborted operation tombstone retention must be designed with a replay horizon; orphan reconciliation after a late/uncertain object write and physical bucket accounting need operational verification before production.
-- Pressure/fault injection and live provider validation under R01–R14. Per-instance port limits and SQL per-account locking do not establish aggregate throughput.
+## Offline & Background Execution Matrix (R09)
 
-## Verification
-`npm test`, `npm run check:architecture`, `python -m unittest test_build.py` and local IndexedDB Chromium test in CI. Local Chromium wrapper lacked its executable. Disposable PostgreSQL CI runs migration 008 and transactional fixture in `tests/cloud-storage.sql`; local development machine has no PostgreSQL server.
+| Capability | Q1 (Online-only?) | Q2 (Cloud exec & resume?) | Class | Status |
+|---|---|---|---|---|
+| Local editing & viewing cached rooms | F | F -> mitigated via local IDB | FT (local durable) | Cached read/write + local version tree |
+| Block / manifest sync & outbox | F | T | FT | Durable IDB pending op + outbox retry/jitter |
+| Uncached cold-device block/window fetch | F | T | FT | Explicit `OFFLINE_UNCACHED` when offline; resumes online |
+| Google OAuth login / account usage | T | F | TF | Lightweight online-only flow |
+| Bulk cloud delete / orphan reconcile / LRU sweep | F | T | FT | Tombstone + lease-protected `cc_storage_job` + Railway worker |
+| External backup export/import (`.ccb`) | F | F | Intentional local | Browser-owned file picker; unencrypted local copy note |
 
-## Stage B — durable block synchronization
-- Browser-instance model `client/model/block-sync.mjs` persists bounded binary blocks, separate local content hash / cloud revision baselines, and a single pending operation per path in principal-scoped IndexedDB metadata. Its CAS is independent of the chat version-tree generation. Pending ID/bytes are recorded before a network request and retried after reload; a later local edit is not replaced by an earlier acknowledgement. Concurrent local writes are fenced by generation. Conflict or quota rejection retains the current local bytes; canceled/uncertain operations retain their retry identity until a definitive outcome.
-- Cold devices can explicitly pull one requested block: fetch only its head and pinned revision, verify size/hash, then atomically record data and paired baseline. Uncached is not a deletion; dirty local and changed cloud data are never silently merged. A cold-device path index is still not connected to the chat interface. The block model is a browser API primitive, not automatic sync of existing chat records or attachments.
-- Sync and LRU requests carry an optional expected-identity header; gateway checks it against the cookie-derived verified identity before dispatch. Scope is never selected from that header.
-- The account Usage UI offers an authoritative LRU preference control with six-language text, pending/failure status, global palette and normal checkbox control. Diagnosis user mode: `storage lru [on|off]` and `storage sync "virtual path/chat/id/block/1"`. This preference is stored account-wide; both modes currently pause when full, because safe manifest-level eviction remains unimplemented. No remote deletion is enabled.
-- IndexedDB accounting now includes sync cache/pending bytes; registered browser API and telemetry declarations describe the block sync lifecycle. Future cache-clearing and permanent deletion must cover this ledger; no automatic eviction or background retry loop is started in this phase.
-- Tests exercise lost network acknowledgement followed by a newer local edit and reload, idempotent retry, paired baselines, cold pull, remote conflict, account switching, and real IndexedDB ledger CAS in browser CI.
+## Verification & Synthetic Stress Notes
 
-## Stage C — local versioned backup and recovery
-- User Diagnosis now supports `storage download "virtual path/documents/a" "virtual path/chat/room-id/"` and `storage uploadrecover` followed by `storage uploadrecover -Confirm`. File selection uses a browser-owned, cancellable picker; recovery plans expire after the existing 300-second control-plan interval. The operation never uploads the backup to a server. Output acknowledges a download request, not OS download completion.
-- CCB1 is a self-contained, unencrypted binary file: magic + bounded manifest length + UTF-8 manifest + raw referenced Blob slices. History is projected from all retained branch heads, preserving selected before/after versions and deduplicated historical blobs, not unrelated paths or values. Directory selection uses trailing slash; exact ordinary records use no trailing slash. Any selected chat record expands to the room and owning agent to preserve dependency closure; room segments currently use stable internal IDs, not room display names. Missing selections fail explicitly. Manifest cap is 16 MiB; larger metadata graphs must be exported in smaller scopes.
-- Verify file framing, manifest size, version hashes and rooted parent graph, reversible deltas, referenced value hashes, tagged encoding, blob digests, selected-path coverage and current restored message/attachment closure. Restore preview binds the exact manifest hash and destination generation; revalidate the identity before the atomic CAS. Recovery re-anchors the projected tree on the destination's prior HEAD, preserves unrelated records and retains the previous workspace and imported branch heads. Imported archived heads are retained as active branches rather than immediately garbage-collected. No partial restore is published.
-- Scope remains the **local materialized version tree and retained local history**. Cloud-only revisions, uncached remote data and the separate pending block-sync ledger are not part of CCB1 yet. The remote full-file contracts remain unbound. Complete system-wide `storage delete` deliberately rejects execution until replica/remote/history erasure and resurrection fencing are implemented. This prevents a local-only deletion from being mistaken for complete erasure.
-- The old Chromium account fixture expected ordinary accounts to have no cloud quota; corrected it to mock authoritative 5/10 GB quotas and exercise the account-bound LRU mutation. Added local backup projection, corruption, missing selection, stale plan, identity guard, and re-anchoring tests; IndexedDB integration is also included in Chromium CI.
+- `storage_stress_test.mjs` runs synthetic in-memory benchmarks for per-principal fairness, 300-message room chronological windowing (bounded to 30 attachment blob reads per initial window and 1 blob read for indexed library search; measured local run: `p50=3.49ms`, `p95=7.06ms`, `p99=7.06ms`), offline/reconnect outbox drains with injected network drops, and durable job `LEASE_LOST` recovery.
+- These are **local synthetic harness measurements**, not live R2/Neon/Railway production capacity claims.
+- Real PostgreSQL 16 verification executes migrations `001`–`009`, `tests/cloud-storage.sql`, `tests/cloud-storage-v2.sql`, `optimization_test.mjs`, and `diagnosis_identity_test.mjs`.
+- Real Chromium Playwright verification executes `local_storage_browser_test.py` (including 45-message windowing + scroll anchor + indexed queries + exact backup/erase), `browser_test.py`, `diagnosis_browser_test.py`, `markdown_browser_test.py`, and `attachment_browser_test.py`.
+
+## Gated on User Authorization (M6)
+
+- Merging PR #44 into `main`.
+- Applying `008-cloud-storage.sql` and `009-cloud-storage-v2.sql` to live DB02 via confirmed deployment workflow.
+- Configuring live Cloudflare R2 bucket (`CLUSTER_R2_BUCKET` / `CLOUD_STORAGE`) and optional direct-upload signing credentials.
+- Deploying standalone `backend/railway-worker.mjs` to Railway and running live fault-injection checks against real cloud providers.

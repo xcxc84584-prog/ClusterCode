@@ -143,11 +143,11 @@ with sync_playwright() as pw:
       backupSource.stage('documents/second',{text:'second selected'});backupSource.stage('private/secret',{secret:'excluded'});await backupSource.flush();
       const backup=await backupSource.download(['virtual path/chat/r/','virtual path/documents/second']);
       const dest=await createChatStorage(scope+'-backup-target',{policy});dest.stage('documents/keep',{text:'retain'});await dest.flush();
-      let plan=await dest.uploadrecover(backup.file);
+      let backupPlan=await dest.uploadrecover(backup.file);
       dest.stage('documents/keep',{text:'newer'});await dest.flush();
-      try{await dest.uploadrecover(backup.file,{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});throw Error('accepted stale backup plan');}catch(e){if(e.code!=='STALE_RESTORE_PLAN')throw e;}
-      plan=await dest.uploadrecover(backup.file);
-      const recovered=await dest.uploadrecover(backup.file,{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});
+      try{await dest.uploadrecover(backup.file,{confirm:true,expectedHash:backupPlan.hash,expectedGeneration:backupPlan.generation});throw Error('accepted stale backup plan');}catch(e){if(e.code!=='STALE_RESTORE_PLAN')throw e;}
+      backupPlan=await dest.uploadrecover(backup.file);
+      const recovered=await dest.uploadrecover(backup.file,{confirm:true,expectedHash:backupPlan.hash,expectedGeneration:backupPlan.generation});
       if(!recovered.committed||(await dest.verify()).integrity!=='PASS')throw Error('version backup invalid');
       const target=new Map(await dest.readAll());if(target.has('private/secret')||target.get('documents/keep').text!=='newer'||target.get('documents/second').text!=='second selected')throw Error('backup scope not preserved');
       const room=(await dest.hydrateRoom('r')).messages.get('r')[0];if(room.text!=='second'||await room.files[0].file.text()!=='abc')throw Error('backup room restore failed');
@@ -174,6 +174,63 @@ with sync_playwright() as pw:
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result
+
+    # Real IndexedDB chronological message windowing (45 msgs -> 30 initial -> 15 older),
+    # scroll-anchor preservation, indexed library/favorites without eager blob reads,
+    # exact backup planning, and permanentErase integrity.
+    page.goto(url)
+    win_result=page.evaluate("""async()=>{
+      const {createChatStorage}=await import('./client/model/chat-storage.mjs');
+      const scope='static-preview-win-'+crypto.randomUUID();
+      const policy=()=>({localFlushMs:10000,localSnapshotEvery:64,chatWindowSize:30});
+      const m=await createChatStorage(scope,{policy});
+      m.agent('w',{id:'w',name:'Window Room'});
+      for(let i=0;i<45;i++){
+        m.room('w','m'+i,{id:'m'+i,text:'row-'+i,favorite:i===2,persistOrder:i,files:i===3?[{id:'oldimg',name:'old.png',file:new File(['img'],'old.png',{type:'image/png'})}]:[]});
+      }
+      await m.flush();
+      const w1=await m.hydrateRoomWindow('w',{limit:30});
+      if(w1.messages.length!==30||!w1.hasMore||w1.messages[0].persistOrder!==15||w1.messages[29].persistOrder!==44)throw Error('initial window mismatch');
+      const w2=await m.hydrateRoomWindow('w',{limit:30,before:w1.oldestCursor});
+      if(w2.messages.length!==15||w2.hasMore||w2.messages[0].persistOrder!==0||w2.messages[14].persistOrder!==14)throw Error('older window mismatch');
+      const lib=await m.queryLibrary('w',{kind:'images',query:'old.png'});
+      if(lib.items.length!==1||lib.items[0].id!=='oldimg')throw Error('library index query missed older attachment');
+      const fav=await m.queryFavorites('w',{});
+      if(fav.items.length!==1||fav.items[0].id!=='m2')throw Error('favorites index query missed older message');
+      const exact=await m.download(['virtual path/chat/w/messages/m3']);
+      if(!exact.expansions.some(e=>e.reason==='owning-agent')||!exact.expansions.some(e=>e.reason==='message-attachment'))throw Error('exact expansion metadata missing');
+      await m.permanentErase(['virtual path/chat/w/messages/m3','virtual path/chat/w/files/oldimg']);
+      if((await m.verify()).integrity!=='PASS')throw Error('integrity failed after permanentErase');
+      await m.close();
+      // Also seed the active static-preview room with 45 messages to verify real UI controls.
+      const active=await createChatStorage('static-preview',{policy});
+      const idx=await active.hydrateIndex();
+      const roomId=idx.agents[0]?.id;
+      if(!roomId)throw Error('no active room');
+      for(let i=10;i<55;i++)active.room(roomId,'win-m-'+i,{id:'win-m-'+i,role:'user',text:'window-item-'+i,persistOrder:i});
+      await active.flush();await active.close();
+      return true;
+    }""")
+    assert win_result
+    page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    expect(page.locator("#windowControls")).to_be_visible()
+    expect(page.locator('[data-act="loadOlder"]')).to_be_visible()
+    page.evaluate("""()=>{
+      const btn=document.querySelector('[data-act="loadOlder"]');
+      btn.addEventListener('click',()=>{
+        const v=document.querySelector('.messages');
+        window.__beforeLoadOlder={h:v.scrollHeight,top:v.scrollTop};
+      },{capture:true,once:true});
+    }""")
+    page.locator('[data-act="loadOlder"]').click()
+    expect(page.locator("#windowControls")).to_be_hidden()
+    before=page.evaluate("""()=>window.__beforeLoadOlder""")
+    after=page.evaluate("""()=>{const v=document.querySelector('.messages');return {h:v.scrollHeight,top:v.scrollTop};}""")
+    assert before and after["h"]>before["h"], (before,after)
+    expected_top=before["top"]+(after["h"]-before["h"])
+    assert abs(after["top"]-expected_top)<=80, (before,after,expected_top)
+    assert after["top"]>0, (before,after)
     browser.close()
 server.shutdown()
 print("Local storage browser regression passed.")

@@ -67,7 +67,7 @@ export function mountApp({
   });
   let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false;
   const retiredStorage=new Map();
-  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
+  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),olderLoads=new Map(),directoryAbort=null,libraryIndexCache=new Map(),libraryIndexPending=new Set(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
   const storageLabels={
     'zh-TW':['本機儲存失敗，尚未保存：','其他分頁已更新資料，請先保存再重新整理。','重試'],
     en:['Local storage not saved: ','Data changed in another tab. Save before refreshing.','Retry'],
@@ -84,7 +84,7 @@ export function mountApp({
     el.querySelector('button').hidden=!storageError&&!retiredError;el.querySelector('button').textContent=retry;
   }
   const agentChanged=(id,value)=>{if(!hydrating)localStorageModel?.agent(id,value);};
-  const roomChanged=(...args)=>{if(!hydrating&&!importingRoom)localStorageModel?.room(...args);};
+  const roomChanged=(...args)=>{if(!hydrating&&!importingRoom){libraryIndexCache.clear();localStorageModel?.room(...args);}};
   let agents = createAgentIndex(initialAgents,{onChange:agentChanged});
   let side = 'agent',
     work = 'chat',
@@ -240,16 +240,117 @@ export function mountApp({
   const needsRoom=id=>!!localStorageModel&&persistedRooms.has(id)&&!loadedRooms.has(id);
   const messageCount=id=>needsRoom(id)?persistedRooms.get(id).messages:rooms.messages(id).length;
   function importRoom(recovered){
-    importingRoom=true;try{for(const [id,items] of recovered.messages)for(const item of items)rooms.append(id,item);
-    for(const [id,draft] of recovered.drafts){rooms.updateState(id,{draft:draft.draft??''});rooms.addAttachments(id,draft.attachments??[]);}}finally{importingRoom=false;}
+    importingRoom=true;
+    try{
+      for(const [id,items] of recovered.messages)for(const item of items)rooms.append(id,item);
+      for(const [id,draft] of recovered.drafts){rooms.updateState(id,{draft:draft.draft??''});rooms.addAttachments(id,draft.attachments??[]);}
+    }finally{importingRoom=false;}
+  }
+  function importRoomWindow(id,win){
+    importingRoom=true;
+    try{
+      for(const item of win.messages)rooms.append(id,item);
+      for(const [draftId,draft] of win.drafts){rooms.updateState(draftId,{draft:draft.draft??''});rooms.addAttachments(draftId,draft.attachments??[]);}
+      rooms.setWindowState(id,{
+        oldestCursor:win.oldestCursor??null,
+        hasMoreOlder:Boolean(win.hasMore),
+        totalMessages:persistedRooms.get(id)?.messages??win.messages.length,
+        cloudOnly:false
+      });
+    }finally{importingRoom=false;}
   }
   async function ensureRoom(id){
     if(!needsRoom(id))return true;if(roomLoads.has(id))return roomLoads.get(id);
     const scope=storageEpoch,model=localStorageModel,job=inlineProgress.start(t('loading'));
-    const pending=(async()=>{try{await model.flush();const recovered=await model.hydrateRoom(id);if(scope!==storageEpoch||model!==localStorageModel||roomLoads.get(id)!==pending)return false;importRoom(recovered);loadedRooms.add(id);return true;}
-      catch(error){if(scope===storageEpoch){if(error?.code==='ROOM_VERSION_CHANGED')externalChange=true;else storageError=error?.code??error?.name??'ERROR';storageNotice();}return false;}
-      finally{job.finish();if(scope===storageEpoch&&roomLoads.get(id)===pending)roomLoads.delete(id);}})();
+    const limit=globalConfig.snapshot().chatWindowSize;
+    const pending=(async()=>{
+      try{
+        await model.flush();
+        const win=await model.hydrateRoomWindow(id,{limit});
+        if(scope!==storageEpoch||model!==localStorageModel||roomLoads.get(id)!==pending)return false;
+        importRoomWindow(id,win);
+        loadedRooms.add(id);
+        return true;
+      }catch(error){
+        if(scope===storageEpoch){
+          if(error?.code==='ROOM_VERSION_CHANGED')externalChange=true;
+          else storageError=error?.code??error?.name??'ERROR';
+          storageNotice();
+        }
+        return false;
+      }finally{
+        job.finish();
+        if(scope===storageEpoch&&roomLoads.get(id)===pending)roomLoads.delete(id);
+      }
+    })();
     roomLoads.set(id,pending);return pending;
+  }
+  async function loadOlderWindow(id=agentId){
+    if(!localStorageModel||work!=='chat'||viewOf(id)!=='chat')return false;
+    const ws=rooms.windowState(id);
+    if(!ws.hasMoreOlder||!ws.oldestCursor||olderLoads.has(id))return false;
+    const scope=storageEpoch,model=localStorageModel,job=inlineProgress.start(t('loading'));
+    const limit=globalConfig.snapshot().chatWindowSize;
+    const pending=(async()=>{
+      try{
+        const older=await model.hydrateRoomWindow(id,{limit,before:ws.oldestCursor});
+        if(scope!==storageEpoch||model!==localStorageModel)return false;
+        const viewport=$('.messages');
+        const prevHeight=viewport?.scrollHeight??0;
+        const prevTop=viewport?.scrollTop??0;
+        rooms.prependMessages(id,older.messages);
+        rooms.setWindowState(id,{
+          oldestCursor:older.oldestCursor??null,
+          hasMoreOlder:Boolean(older.hasMore)
+        });
+        if(id===agentId&&work==='chat'&&viewOf(id)==='chat'){
+          renderWindowControls(id);
+          messageList?.set(records(current()),m=>m.id,m=>messageMarkup(m,current(),t,L,selection?.ids,lang));
+          if(viewport){
+            viewport.scrollTop=prevTop+Math.max(0,viewport.scrollHeight-prevHeight);
+            messageList?.render();
+          }
+        }
+        return true;
+      }catch(error){
+        if(scope===storageEpoch&&error?.name!=='AbortError'){
+          storageError=error?.code??error?.name??'ERROR';
+          storageNotice();
+        }
+        return false;
+      }finally{
+        job.finish();
+        if(scope===storageEpoch)olderLoads.delete(id);
+      }
+    })();
+    olderLoads.set(id,pending);return pending;
+  }
+  function renderWindowControls(id){
+    const host=$('#windowControls');
+    if(!host)return;
+    const view=viewOf(id);
+    const ws=rooms.windowState(id);
+    const show=view==='chat'&&ws.hasMoreOlder;
+    host.hidden=!show;
+    if(!show){host.innerHTML='';return;}
+    const busy=olderLoads.has(id);
+    host.innerHTML='<button type="button" class="window-load-older" data-act="loadOlder" '+(busy?'disabled':'')+'>'+
+      esc(busy?t('loading'):t('loadOlderMessages'))+'</button>'+
+      '<span class="window-scope-note">'+esc(t('loadedScopeNotice'))+'</span>';
+  }
+  function syncCloudDirectory(model,identity,epoch){
+    if(!authEnabled||!['user','member'].includes(identity?.type)||globalThis.navigator?.onLine===false)return;
+    directoryAbort?.abort();
+    const controller=directoryAbort=new AbortController();
+    const cloud=createCloudStorageClient({identityId:identity.id});
+    void model.syncDirectoryFromCloud(cloud,{signal:controller.signal}).then(result=>{
+      if(epoch!==storageEpoch||controller.signal.aborted||!result?.rooms?.length)return;
+      for(const r of result.rooms){
+        if(r.id&&!persistedRooms.has(r.id)&&!loadedRooms.has(r.id)){
+          persistedRooms.set(r.id,{messages:0,draft:false,cloudOnly:true});
+        }
+      }
+    }).catch(()=>{});
   }
   function noteRoom(id){if(!localStorageModel)return;loadedRooms.delete(id);loadedRooms.add(id);void trimRooms();}
   async function trimRooms(){
@@ -489,9 +590,10 @@ export function mountApp({
   function selectionLabel(){return t(selection.mode==='delete'?'historyDelete':'downloadMessage')+' ('+selection.ids.size+')'}
   function selectionBar(){
     if(!selection)return '';
+    const selectLabel=t(rooms.windowState(agentId).hasMoreOlder?'selectLoaded':'historySelectAll');
     return '<div class="message-selection-bar">'+UI.choice(t('cancel'),'cancelMessages')+
-      (selectionBusy ? '<button class="choice" disabled>'+esc(t('historySelectAll'))+'</button>'
-        : UI.choice(t('historySelectAll'),'allMessages'))+
+      (selectionBusy ? '<button class="choice" disabled>'+esc(selectLabel)+'</button>'
+        : UI.choice(selectLabel,'allMessages'))+
       '<button class="choice '+(selection.mode==='delete'?'history-danger':'')+'" data-act="confirmMessages" '+(!selection.ids.size||selectionBusy?'disabled':'')+'>'+esc(selectionLabel())+'</button></div>';
   }
   async function runDownload(items,signal,progress,count=items.length){
@@ -575,12 +677,36 @@ export function mountApp({
     for (const img of host.querySelectorAll('[data-preview]')) previewObserver.observe(img);
   }
   const isImage=f=>!!imageMime(f)||f.file?.type.startsWith('image/');
+  function ensureIndexedView(id,view,query){
+    if(!localStorageModel||!rooms.windowState(id).hasMoreOlder)return null;
+    const key=storageEpoch+'|'+id+'|'+view+'|'+normalizeQuery(query);
+    if(libraryIndexCache.has(key))return libraryIndexCache.get(key);
+    if(libraryIndexPending.has(key))return null;
+    libraryIndexPending.add(key);
+    const scope=storageEpoch,model=localStorageModel;
+    const run=view==='favorites'
+      ?model.queryFavorites(id,{query})
+      :model.queryLibrary(id,{kind:view,query});
+    void run.then(res=>{
+      if(scope!==storageEpoch||model!==localStorageModel)return;
+      if(libraryIndexCache.size>=64)libraryIndexCache.delete(libraryIndexCache.keys().next().value);
+      libraryIndexCache.set(key,res.items);
+      if(work==='chat'&&agentId===id&&viewOf(id)===view){
+        if(view==='favorites')chat();else refreshLibrary({reset:false});
+      }
+    }).catch(()=>{}).finally(()=>{libraryIndexPending.delete(key);});
+    return null;
+  }
   function libraryFiles(a,view){
-    const q = normalizeQuery(queryOf(a?.id ?? null, view));
-    return rooms.files(a?.id ?? null).filter(f => (view === 'images' ? isImage(f) : !isImage(f)) && normalizeQuery(f.name).includes(q));
+    const id=a?.id??null,rawQuery=queryOf(id,view),q=normalizeQuery(rawQuery);
+    const indexed=ensureIndexedView(id,view,rawQuery);
+    if(indexed)return indexed;
+    return rooms.files(id).filter(f => (view === 'images' ? isImage(f) : !isImage(f)) && normalizeQuery(f.name).includes(q));
   }
   function favoriteMessages(a) {
-    const query = normalizeQuery(queryOf(a?.id ?? null, 'favorites'));
+    const id=a?.id??null,rawQuery=queryOf(id,'favorites'),query=normalizeQuery(rawQuery);
+    const indexed=ensureIndexedView(id,'favorites',rawQuery);
+    if(indexed)return indexed;
     return records(a).filter(m => (m.favorite||m.files?.some(f=>f.favorite)) &&
       normalizeQuery([messageText(m), ...(m.files ?? []).map(f=>f.name)].join(' ')).includes(query));
   }
@@ -643,9 +769,16 @@ export function mountApp({
       messageList?.dispose();
       $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas>' +
         '<div class="messages"><div class="chatinner">' +
+        '<div id="windowControls" class="window-controls" hidden></div>' +
         '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
         composerMarkup({t,L})+'<div id="messageControls"></div></div>';
-      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onUnmount:node=>{if(previewObserver)for(const img of node.querySelectorAll('[data-preview]'))previewObserver.unobserve(img)},onMount:node=>{observePreviews(node);void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})}});
+      const viewportEl=$('.messages');
+      let scrollTimer;
+      viewportEl.addEventListener?.('scroll',()=>{
+        if(scrollTimer||viewOf(agentId)!=='chat'||!rooms.windowState(agentId).hasMoreOlder||viewportEl.scrollTop>100)return;
+        scrollTimer=setTimeout(()=>{scrollTimer=null;if(viewOf(agentId)==='chat'&&viewportEl.scrollTop<=100)void loadOlderWindow(agentId);},120);
+      },{passive:true});
+      messageList = createVirtualList($('#messageList'), viewportEl, 96, {measure:true, threshold:80, onUnmount:node=>{if(previewObserver)for(const img of node.querySelectorAll('[data-preview]'))previewObserver.unobserve(img)},onMount:node=>{observePreviews(node);void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})}});
       chatLanguage = lang;
     }
     const changedRoom = newShell || chatRoom !== id;
@@ -657,6 +790,7 @@ export function mountApp({
     $('.composerwrap').hidden = !!selection;
     $('#messageList').hidden = !['chat','favorites'].includes(view);
     $('#libraryResults').hidden = view === 'chat';
+    renderWindowControls(id);
     if (changedRoom || changedView) {
       releasePreviews();
       destroyLibrary();
@@ -931,7 +1065,11 @@ export function mountApp({
     // Account boundary still requires isolation. Membership/display updates
     // for the same principal must not wipe local draft/attachments.
     if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
-      ++storageEpoch;++navigationEpoch;persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
+      ++storageEpoch;++navigationEpoch;
+      directoryAbort?.abort();directoryAbort=null;
+      persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
+      libraryIndexCache=new Map();libraryIndexPending=new Set();
+      storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
       const previous=localStorageModel;localStorageModel=null;
       if(previous){
         const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
@@ -1118,14 +1256,20 @@ export function mountApp({
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
       },onEvent:(event,details)=>logger.emit(event,{},details)});
-      const recovered=await model.hydrateIndex();const initialId=recovered.agents[0]?.id??null;const firstRoom=await model.hydrateRoom(initialId);
+      const recovered=await model.hydrateIndex();
+      const initialId=recovered.agents[0]?.id??null;
+      const limit=globalConfig.snapshot().chatWindowSize;
+      const firstWin=await model.hydrateRoomWindow(initialId,{limit});
       if(epoch!==storageEpoch||authEnabled&&(auth.getIdentity()?.id!==scope||auth.isBlocked())){await model.close();return;}
       localStorageModel=model;
       agents=createAgentIndex(recovered.agents,{onChange:agentChanged});
       rooms=createRoomStore({onChange:roomChanged});
-      persistedRooms=recovered.roomIndex;loadedRooms=new Set([initialId]);roomLoads=new Map();importRoom(firstRoom);
+      persistedRooms=recovered.roomIndex;loadedRooms=new Set([initialId]);roomLoads=new Map();olderLoads=new Map();
+      libraryIndexCache=new Map();libraryIndexPending=new Set();
+      importRoomWindow(initialId,firstWin);
       agentId=initialId;
       storageReady=true;render();
+      if(authEnabled)syncCloudDirectory(model,auth.getIdentity(),epoch);
     }catch(error){if(model&&model!==localStorageModel)await model.close().catch(()=>{});if(epoch===storageEpoch){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;storageError=error?.code??error?.name??'ERROR';storageNotice();logger.emit('storage.read',{}, {outcome:'failed'});}}
     finally{hydrating=false;if(epoch!==storageEpoch&&auth.getIdentity()&&!auth.isBlocked())void initializeStorage();}
   }

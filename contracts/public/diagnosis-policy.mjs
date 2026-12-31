@@ -3,6 +3,7 @@ export const ADMIN_ID='00000000-0000-4000-8000-000000000001';
 export const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s);
 const humanScopes=['identity.read','log.read','agent.manage'];
 const adminScopes=[...humanScopes,'system.read','parameter.read','parameter.write','iam.manage','net.read','task.read','task.run'];
+export const storageDelegationScopes=Object.freeze(['storage.read','storage.write']);
 export const permissions=role=>role==='admin'?adminScopes:['visitor','user','member'].includes(role)?humanScopes:[];
 const publicActor=a=>({id:a.id,role:a.role,actorType:a.actorType,scopes:a.scopes,...(a.memberLevel!=null?{memberLevel:a.memberLevel,memberName:a.memberName}:{}),...(a.tokenId?{tokenId:a.tokenId}:{}),...(a.expiresAt?{expiresAt:a.expiresAt}:{})});
 export {publicActor};

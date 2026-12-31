@@ -106,7 +106,9 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       storage.innerHTML='<progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('accountCloud'))+'" aria-valuetext="'+esc(used)+'"></progress><div class="row account-storage-label small"><span>'+esc(percent(ratio))+'</span><span>'+esc(used)+'</span></div>';
     }else if(request?.id===id){storage.textContent=t('loading');storage.setAttribute('aria-busy','true');}else{storage.textContent=current&&(current.type==='visitor'||current.type==='blacklist'||cloud?.totalBytes===0)?t('accountNotOpen'):t('accountNoData');storage.removeAttribute('aria-busy');}
     if(setLru&&remote?.identityId===id&&typeof cloud?.lruEnabled==='boolean'){
-      storage.insertAdjacentHTML('beforeend','<div class="row account-lru"><label class="grow" for="account-lru">'+esc(t('accountLru'))+'</label><input id="account-lru" type="checkbox" '+(cloud.lruEnabled?'checked ':'')+(lruJob?'disabled ':'')+'></div><div class="small" role="status">'+esc(lruJob?t('loading'):lruFailed?t('accountLruFailed'):t('accountLruNotice'))+'</div>');
+      const overLimit=count(cloud?.usedBytes)&&count(cloud?.totalBytes)&&cloud.totalBytes>0&&cloud.usedBytes>=cloud.totalBytes;
+      const notice=lruJob?t('loading'):lruFailed?t('accountLruFailed'):(overLimit&&!cloud.lruEnabled?t('syncPausedQuota'):t('accountLruNotice'));
+      storage.insertAdjacentHTML('beforeend','<div class="row account-lru"><label class="grow" for="account-lru">'+esc(t('accountLru'))+'</label><input id="account-lru" type="checkbox" '+(cloud.lruEnabled?'checked ':'')+(lruJob?'disabled ':'')+'></div><div class="small" role="status">'+esc(notice)+'</div>');
     }
     const tokens=el('account-tokens');
     tokens.className=count(snapshot?.remainingTokens)?'account-number':'small';

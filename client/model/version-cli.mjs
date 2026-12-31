@@ -3,91 +3,301 @@ import {createCloudStorageClient} from './cloud-storage.mjs';
 import {createBlockSync} from './block-sync.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
-import {storagePath} from '../../contracts/public/storage-apis.mjs';
-const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify | storage page <virtual path> [cursor] | storage sync <virtual path> | storage lru [on|off] | storage download <virtual path> [...] | storage uploadrecover [-Confirm] | storage delete <virtual path> [...] (not enabled)';
+import {storagePath,externalBackupsNotice} from '../../contracts/public/storage-apis.mjs';
+
+const usage=[
+  'version list [limit] [-Before HASH]',
+  'version show HASH',
+  'version files TIME|HASH <value>',
+  'version restore TIME|HASH <path|*> <value> [-Confirm]',
+  'version verify',
+  'version branch list|select|archive|recover <id> [-Confirm]',
+  'storage status|usage|verify',
+  'storage page <virtual path> [cursor]',
+  'storage sync <virtual path>|flush',
+  'storage outbox',
+  'storage lru [on|off|plan|reclaim]',
+  'storage download <virtual path> [...] [-Scope local|full]',
+  'storage uploadrecover [-Scope local|full] [-Confirm]',
+  'storage delete <virtual path> [...] [-Plan <id>] [-Confirm]',
+  'storage jobs [status <id>|cancel <id>]'
+].join(' | ');
+
 export function renderFileDirectory(files){
- const root=new Map();
- for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
- const lines=['/'];
- function walk(node,prefix){const entries=[...node].sort(([a],[b])=>a.localeCompare(b));entries.forEach(([name,v],i)=>{const last=i===entries.length-1;lines.push(prefix+(last?'└── ':'├── ')+name+(v.kind?' ['+v.kind+']':''));walk(v.children,prefix+(last?'    ':'│   '));});}
- walk(root,'');return lines.join('\n');
+  const root=new Map();
+  for(const f of files){
+    const parts=f.path.split('/');
+    let node=root;
+    for(const [i,part] of parts.entries()){
+      if(!node.has(part))node.set(part,{children:new Map(),kind:null});
+      const entry=node.get(part);
+      if(i===parts.length-1)entry.kind=f.kind;
+      node=entry.children;
+    }
+  }
+  const lines=['/'];
+  function walk(node,prefix){
+    const entries=[...node].sort(([a],[b])=>a.localeCompare(b));
+    entries.forEach(([name,v],i)=>{
+      const last=i===entries.length-1;
+      lines.push(prefix+(last?'└── ':'├── ')+name+(v.kind?' ['+v.kind+']':''));
+      walk(v.children,prefix+(last?'    ':'│   '));
+    });
+  }
+  walk(root,'');
+  return lines.join('\n');
 }
-export const isLocalCommand=line=>/^\s*(?:diagnosis\s+)?(?:version|storage)(?:\s|$)|^\s*(?:help|get-help|\?)\s+(?:diagnosis\s+)?(?:version|storage)(?:\s|$)/i.test(line);
+
+export const isLocalCommand=line=>
+  /^\s*(?:diagnosis\s+)?(?:version|storage)(?:\s|$)|^\s*(?:help|get-help|\?)\s+(?:diagnosis\s+)?(?:version|storage)(?:\s|$)/i.test(line);
+
 function waitForScope(scope,signal){
- if(!signal)return scope({});
- signal.throwIfAborted();
- return new Promise((resolve,reject)=>{
-  const abort=()=>{signal.removeEventListener('abort',abort);reject(signal.reason);};
-  signal.addEventListener('abort',abort,{once:true});
-  Promise.resolve().then(()=>{signal.throwIfAborted();return scope({signal});}).then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
- });
+  if(!signal)return scope({});
+  signal.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+    const abort=()=>{signal.removeEventListener('abort',abort);reject(signal.reason);};
+    signal.addEventListener('abort',abort,{once:true});
+    Promise.resolve().then(()=>{signal.throwIfAborted();return scope({signal});})
+      .then(resolve,reject)
+      .finally(()=>signal.removeEventListener('abort',abort));
+  });
 }
+
+function parseFlags(tokens){
+  const positional=[];
+  const flags={};
+  for(let i=0;i<tokens.length;i++){
+    const tok=tokens[i];
+    if(tok==='-Confirm'){flags.confirm=true;continue;}
+    if(tok==='-Scope'&&i+1<tokens.length){flags.scope=tokens[++i].toLowerCase();continue;}
+    if(tok==='-Plan'&&i+1<tokens.length){flags.plan=tokens[++i];continue;}
+    positional.push(tok);
+  }
+  return {positional,flags};
+}
+
 export function createVersionCLI(scope,options={}){
- let preview,recovery,recoveryTimer;
- const clearRecovery=()=>{clearTimeout(recoveryTimer);recovery=null;};
- return async(line,{signal}={})=>{
-  signal?.throwIfAborted();const words=tokenize(line);if(/^help$|^get-help$|^\?$/i.test(words[0]))return usage;
-  if(words[0]?.toLowerCase()==='diagnosis')words.shift();
-  const [group,operation,mode,...args]=words,op=operation?.toLowerCase(),kind=group?.toLowerCase();
-  if(!operation)return usage;
-  const owner=await waitForScope(scope,signal);signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;if(recovery?.owner!==owner||kind!=='storage'||op!=='uploadrecover')clearRecovery();
-  if(kind==='storage'&&op==='lru'){
-   if(args.length||mode!==undefined&&!['on','off'].includes(mode))throw Error('Usage: storage lru [on|off]');
-   if(owner==='static-preview')throw Error('Verified user identity required');
-   const cloud=createCloudStorageClient({identityId:owner,fetcher:options.fetcher});
-   return mode?cloud.setLru(mode==='on',{signal}):cloud.usage({signal});
-  }
-  if(kind==='storage'&&op==='sync'&&mode&&!args.length){
-   const sync=await createBlockSync(owner,options);
-   try{return await sync.observe(mode,{signal});}finally{sync.close();}
-  }
-  const local=await createLocalStorageModel(owner,options);
-  try{
-   signal?.throwIfAborted();
-   if(kind==='storage'){
-    if(op==='download'&&mode){
-     if(!options.saveBackup)throw Error('BACKUP_DOWNLOAD_UNAVAILABLE');
-     const result=await local.download([mode,...args],{signal});signal?.throwIfAborted();
-     if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
-     await options.saveBackup(result.file,'ClusterCode-'+new Date().toISOString().replaceAll(':','-')+'.ccb');
-     return {downloadRequested:true,paths:result.paths,versions:result.versions,blobs:result.blobs,bytes:result.file.size,scope:'local-retained-history'};
+  let preview,recovery,recoveryTimer,deletePlan;
+  const clearRecovery=()=>{clearTimeout(recoveryTimer);recovery=null;};
+
+  return async(line,{signal}={})=>{
+    signal?.throwIfAborted();
+    const words=tokenize(line);
+    if(/^help$|^get-help$|^\?$/i.test(words[0]))return usage;
+    if(words[0]?.toLowerCase()==='diagnosis')words.shift();
+    const [group,operation,mode,...args]=words;
+    const op=operation?.toLowerCase();
+    const kind=group?.toLowerCase();
+    if(!operation)return usage;
+    const owner=await waitForScope(scope,signal);
+    signal?.throwIfAborted();
+    if(preview?.owner!==owner)preview=null;
+    if(deletePlan?.owner!==owner)deletePlan=null;
+    if(recovery?.owner!==owner||kind!=='storage'||op!=='uploadrecover')clearRecovery();
+
+    const cloudClient=()=>createCloudStorageClient({identityId:owner,fetcher:options.fetcher});
+    const requireVerified=()=>{if(owner==='static-preview')throw Error('Verified user identity required');};
+
+    if(kind==='storage'&&op==='lru'){
+      if(args.length||mode!==undefined&&!['on','off','plan','reclaim'].includes(mode)){
+        throw Error('Usage: storage lru [on|off|plan|reclaim]');
+      }
+      requireVerified();
+      const cloud=cloudClient();
+      if(mode==='plan')return cloud.planLru(0,{signal});
+      if(mode==='reclaim')return cloud.reclaimLru(0,{signal});
+      return mode?cloud.setLru(mode==='on',{signal}):cloud.usage({signal});
     }
-    if(op==='uploadrecover'&&!args.length&&(mode===undefined||mode==='-Confirm')){
-     if(mode==='-Confirm'){
-      const plan=recovery;clearRecovery();
-      if(!plan||plan.expires<Date.now())throw Error('CONFIRM_REQUIRED: select a backup again');
-      if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
-      return await local.uploadrecover(plan.file,{signal,confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation,authorize:async()=>{if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');}});
-     }
-     clearRecovery();if(!options.pickBackup)throw Error('BACKUP_PICKER_UNAVAILABLE');
-     const file=await options.pickBackup({signal});if(!file)return {cancelled:true};
-     if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
-     const result=await local.uploadrecover(file,{signal});const ttl=runtimePolicyDefaults.controlPlanSeconds*1000;recovery={owner,file,hash:result.hash,generation:result.generation,expires:Date.now()+ttl};recoveryTimer=setTimeout(clearRecovery,ttl);recoveryTimer.unref?.();
-     return {...result,next:'storage uploadrecover -Confirm',scope:'local-retained-history'};
+
+    if(kind==='storage'&&op==='jobs'){
+      requireVerified();
+      const cloud=cloudClient();
+      if(!mode)return cloud.jobList(20,{signal});
+      if(mode==='status'&&args.length===1)return cloud.jobStatus(args[0],{signal});
+      if(mode==='cancel'&&args.length===1)return cloud.jobCancel(args[0],{signal});
+      throw Error('Usage: storage jobs [status <id>|cancel <id>]');
     }
-    if(op==='delete')throw Error('PERMANENT_DELETE_UNAVAILABLE: cloud and replica erasure not yet implemented');
-    if(op==='page'&&mode&&args.length<=1){const path=storagePath(mode,{root:true});const page=await local.readPage({prefix:path?path+'/':'',after:args[0]??null,metadataOnly:true,signal});return {generation:page.generation,head:page.head,nextCursor:page.nextCursor,items:page.rows.map(({path,hash})=>({path:'virtual path/'+path,hash}))};}
-    if(words.length!==2)throw Error('Invalid storage arguments');
-    if(op==='status')return await local.inspect({signal});if(op==='usage')return await local.usage({signal});if(op==='verify')return await local.verify({signal});
-   }
-   if(kind==='version'){
-    if(op==='list'){
-     const limit=mode===undefined?100:Number(mode);if((args.length!==0&&(args.length!==2||args[0]!=='-Before'))||!Number.isInteger(limit)||limit<1||limit>200)throw Error('Usage: version list [limit 1–200] [-Before HASH]');
-     const rows=await local.list({limit,before:args[1],signal});const columns=['TIME','HASH','TYPE','BRANCH','SIZE','FILES'];
-     const cells=rows.map(row=>columns.map(k=>String(row[k]))),widths=columns.map((c,i)=>Math.max(c.length,...cells.map(row=>row[i].length)));
-     return [columns,...cells].map(row=>row.map((v,i)=>v.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
+
+    if(kind==='storage'&&op==='outbox'&&!mode){
+      const sync=await createBlockSync(owner,options);
+      try{return {items:await sync.listOutbox({signal})};}finally{sync.close();}
     }
-    if(op==='verify'&&words.length===2)return await local.verify({signal});
-    if((op==='files'||op==='show')&&['TIME','HASH'].includes(mode?.toUpperCase())&&args.length===1){const r=await local.files(mode.toUpperCase(),args[0],{signal});return 'HASH: '+r.hash+'\nTIME: '+new Date(r.time).toISOString()+'\n'+renderFileDirectory(r.files)+'\nTOTAL: '+r.files.length;}
-    if(op==='restore'&&['TIME','HASH'].includes(mode?.toUpperCase())&&(args.length===2||args.length===3&&args[2]==='-Confirm')){
-     const key=JSON.stringify([mode.toUpperCase(),args[0],args[1]]);
-     if(args[2]==='-Confirm'){const plan=preview;preview=null;if(!plan||plan.key!==key)throw Error('CONFIRM_REQUIRED: preview the same restore command first');return await local.restore(mode.toUpperCase(),args[1],args[0],{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation,signal});}
-     const result=await local.restore(mode.toUpperCase(),args[1],args[0],{signal});preview={...result,owner,key};return result;
+
+    if(kind==='storage'&&op==='sync'&&mode&&!args.length){
+      const sync=await createBlockSync(owner,options);
+      try{
+        if(mode==='flush')return await sync.resumeOutbox({signal});
+        return await sync.observe(mode,{signal});
+      }finally{sync.close();}
     }
-    if(op==='branch'&&mode==='list'&&!args.length)return await local.branch('list',undefined,{signal});
-    if(op==='branch'&&['select','archive','recover'].includes(mode)&&args.length===2&&args[1]==='-Confirm')return await local.branch(mode,args[0],{confirm:true,signal});
-   }
-   throw Error(usage);
-  }finally{await local.close();}
- };
+
+    const local=await createLocalStorageModel(owner,options);
+    try{
+      signal?.throwIfAborted();
+      if(kind==='storage'){
+        if(op==='download'&&mode){
+          if(!options.saveBackup)throw Error('BACKUP_DOWNLOAD_UNAVAILABLE');
+          const {positional,flags}=parseFlags([mode,...args]);
+          if(!positional.length)throw Error('Usage: storage download <virtual path> [...] [-Scope local|full]');
+          const backupScope=flags.scope??'local';
+          if(backupScope==='full'){
+            requireVerified();
+            const cloudData=await cloudClient().downloadBackup(positional,{signal});
+            const blob=new Blob([JSON.stringify(cloudData)],{type:'application/json'});
+            await options.saveBackup(blob,'ClusterCode-full-'+new Date().toISOString().replaceAll(':','-')+'.json');
+            return {
+              downloadRequested:true,
+              scope:'cloud-retained-history',
+              paths:cloudData.paths,
+              manifests:cloudData.manifests.length,
+              blocks:cloudData.blocks.length,
+              bytes:blob.size,
+              externalBackupsNotice
+            };
+          }
+          const result=await local.download(positional,{signal});
+          signal?.throwIfAborted();
+          if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
+          await options.saveBackup(result.file,'ClusterCode-'+new Date().toISOString().replaceAll(':','-')+'.ccb');
+          return {
+            downloadRequested:true,
+            paths:result.paths,
+            expansions:result.expansions,
+            versions:result.versions,
+            blobs:result.blobs,
+            bytes:result.file.size,
+            scope:result.scope
+          };
+        }
+
+        if(op==='uploadrecover'){
+          const {flags}=parseFlags(words.slice(2));
+          const recoverScope=flags.scope??'local';
+          if(recoverScope==='full'){
+            requireVerified();
+            if(flags.confirm){
+              const plan=recovery;clearRecovery();
+              if(!plan||plan.scope!=='full'||plan.expires<Date.now())throw Error('CONFIRM_REQUIRED: select a backup again');
+              if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
+              return await cloudClient().uploadRecover({backup:plan.backup,plan:plan.hash,confirm:true,signal});
+            }
+            clearRecovery();
+            if(!options.pickBackup)throw Error('BACKUP_PICKER_UNAVAILABLE');
+            const file=await options.pickBackup({signal});
+            if(!file)return {cancelled:true};
+            const backup=JSON.parse(await file.text());
+            const result=await cloudClient().uploadRecover({backup,confirm:false,signal});
+            const ttl=runtimePolicyDefaults.controlPlanSeconds*1000;
+            recovery={owner,scope:'full',backup,hash:result.hash,expires:Date.now()+ttl};
+            recoveryTimer=setTimeout(clearRecovery,ttl);
+            recoveryTimer.unref?.();
+            return {...result,next:'storage uploadrecover -Scope full -Confirm'};
+          }
+          if(flags.confirm){
+            const plan=recovery;clearRecovery();
+            if(!plan||plan.expires<Date.now())throw Error('CONFIRM_REQUIRED: select a backup again');
+            if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
+            return await local.uploadrecover(plan.file,{
+              signal,
+              confirm:true,
+              expectedHash:plan.hash,
+              expectedGeneration:plan.generation,
+              authorize:async()=>{if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');}
+            });
+          }
+          clearRecovery();
+          if(!options.pickBackup)throw Error('BACKUP_PICKER_UNAVAILABLE');
+          const file=await options.pickBackup({signal});
+          if(!file)return {cancelled:true};
+          if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
+          const result=await local.uploadrecover(file,{signal});
+          const ttl=runtimePolicyDefaults.controlPlanSeconds*1000;
+          recovery={owner,scope:'local',file,hash:result.hash,generation:result.generation,expires:Date.now()+ttl};
+          recoveryTimer=setTimeout(clearRecovery,ttl);
+          recoveryTimer.unref?.();
+          return {...result,next:'storage uploadrecover -Confirm',scope:'local-retained-history'};
+        }
+
+        if(op==='delete'){
+          const {positional,flags}=parseFlags(words.slice(2));
+          if(!positional.length)throw Error('Usage: storage delete <virtual path> [...] [-Plan <id>] [-Confirm]');
+          if(owner!=='static-preview'){
+            const cloud=cloudClient();
+            if(!flags.confirm){
+              const result=await cloud.previewDelete(positional,{deviceId:options.deviceId??null,signal});
+              deletePlan={owner,plan:result.plan,paths:positional,expires:Date.parse(result.expiresAt)};
+              return {...result,next:'storage delete '+positional.map(p=>'"'+p+'"').join(' ')+' -Plan '+result.plan+' -Confirm'};
+            }
+            const planId=flags.plan??(deletePlan?.owner===owner?deletePlan.plan:null);
+            if(!planId)throw Error('CONFIRM_REQUIRED: preview delete plan first');
+            deletePlan=null;
+            const cloudRes=await cloud.confirmDelete(positional,{plan:planId,deviceId:options.deviceId??null,signal});
+            const localRes=await local.permanentErase(positional,{signal});
+            const sync=await createBlockSync(owner,options);
+            try{await sync.eraseLedger(positional,{signal});}finally{sync.close();}
+            return {cloud:cloudRes,local:localRes,externalBackupsNotice};
+          }
+          if(!flags.confirm){
+            const ttl=runtimePolicyDefaults.controlPlanSeconds*1000;
+            const planId=crypto.randomUUID();
+            deletePlan={owner,plan:planId,paths:positional,expires:Date.now()+ttl};
+            return {confirmRequired:true,plan:planId,paths:positional,scope:'local-only-preview',externalBackupsNotice};
+          }
+          if(!deletePlan||deletePlan.owner!==owner||deletePlan.expires<Date.now()||(flags.plan&&flags.plan!==deletePlan.plan)){
+            throw Error('STALE_DELETE_PLAN');
+          }
+          deletePlan=null;
+          const localRes=await local.permanentErase(positional,{signal});
+          return {local:localRes,status:'completed-local-only',externalBackupsNotice};
+        }
+
+        if(op==='page'&&mode&&args.length<=1){
+          const path=storagePath(mode,{root:true});
+          const page=await local.readPage({prefix:path?path+'/':'',after:args[0]??null,metadataOnly:true,signal});
+          return {generation:page.generation,head:page.head,nextCursor:page.nextCursor,items:page.rows.map(({path:p,hash})=>({path:'virtual path/'+p,hash}))};
+        }
+        if(words.length!==2)throw Error('Invalid storage arguments');
+        if(op==='status')return await local.inspect({signal});
+        if(op==='usage')return await local.usage({signal});
+        if(op==='verify')return await local.verify({signal});
+      }
+
+      if(kind==='version'){
+        if(op==='list'){
+          const limit=mode===undefined?100:Number(mode);
+          if((args.length!==0&&(args.length!==2||args[0]!=='-Before'))||!Number.isInteger(limit)||limit<1||limit>200){
+            throw Error('Usage: version list [limit 1–200] [-Before HASH]');
+          }
+          const rows=await local.list({limit,before:args[1],signal});
+          const columns=['TIME','HASH','TYPE','BRANCH','SIZE','FILES'];
+          const cells=rows.map(row=>columns.map(k=>String(row[k])));
+          const widths=columns.map((c,i)=>Math.max(c.length,...cells.map(row=>row[i].length)));
+          return [columns,...cells].map(row=>row.map((v,i)=>v.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
+        }
+        if(op==='verify'&&words.length===2)return await local.verify({signal});
+        if((op==='files'||op==='show')&&['TIME','HASH'].includes(mode?.toUpperCase())&&args.length===1){
+          const r=await local.files(mode.toUpperCase(),args[0],{signal});
+          return 'HASH: '+r.hash+'\nTIME: '+new Date(r.time).toISOString()+'\n'+renderFileDirectory(r.files)+'\nTOTAL: '+r.files.length;
+        }
+        if(op==='restore'&&['TIME','HASH'].includes(mode?.toUpperCase())&&(args.length===2||args.length===3&&args[2]==='-Confirm')){
+          const key=JSON.stringify([mode.toUpperCase(),args[0],args[1]]);
+          if(args[2]==='-Confirm'){
+            const plan=preview;preview=null;
+            if(!plan||plan.key!==key)throw Error('CONFIRM_REQUIRED: preview the same restore command first');
+            return await local.restore(mode.toUpperCase(),args[1],args[0],{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation,signal});
+          }
+          const result=await local.restore(mode.toUpperCase(),args[1],args[0],{signal});
+          preview={...result,owner,key};
+          return result;
+        }
+        if(op==='branch'&&mode==='list'&&!args.length)return await local.branch('list',undefined,{signal});
+        if(op==='branch'&&['select','archive','recover'].includes(mode)&&args.length===2&&args[1]==='-Confirm'){
+          return await local.branch(mode,args[0],{confirm:true,signal});
+        }
+      }
+      throw Error(usage);
+    }finally{
+      await local.close();
+    }
+  };
 }

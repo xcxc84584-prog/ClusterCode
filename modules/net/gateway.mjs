@@ -32,27 +32,89 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
       const args={visitorToken:jar[names.visitor],userToken:jar[names.user]};
       if(url.pathname.startsWith('/api/storage/')){
         const principal=(await invoke('iam.visitor.ensure',{...args,touch:false,readOnly:true},ctx)).identity;
-        if(!principal||principal.type==='blacklist'||(req.headers.has('X-CC-Identity')&&req.headers.get('X-CC-Identity')!==principal.id))return response(403,{code:'PERMISSION_DENIED'});
-        const sc={...ctx,actor:principal},op=url.pathname.slice('/api/storage/'.length);
+        if(!principal||principal.type==='blacklist'||(req.headers.has('X-CC-Identity')&&req.headers.get('X-CC-Identity')!==principal.id)){
+          return response(403,{code:'PERMISSION_DENIED'});
+        }
+        const sc={...ctx,actor:principal};
+        const op=url.pathname.slice('/api/storage/'.length);
+        const readJson=async(max=65536)=>{
+          let data;
+          try{data=JSON.parse(new TextDecoder().decode(await boundedBody(req,max)));}
+          catch(e){throw storageError(e.code??'INVALID_REQUEST');}
+          if(!data||typeof data!=='object'||Array.isArray(data))throw storageError('INVALID_REQUEST');
+          return data;
+        };
         try{
-          if(op==='usage'&&req.method==='GET')return response(200,await invoke('storage.account.usage',{},sc));
+          if(op==='usage'&&req.method==='GET'){
+            return response(200,await invoke('storage.account.usage',{},sc));
+          }
           if(op==='block'&&req.method==='GET'){
-            const result=await invoke('storage.block.read',{path:url.searchParams.get('path'),revision:url.searchParams.get('revision')},sc);
-            return new Response(result.bytes,{headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-CC-Hash':result.hash,'X-CC-Revision':result.revision}});
+            const result=await invoke('storage.block.read',{
+              path:url.searchParams.get('path'),
+              revision:url.searchParams.get('revision')
+            },sc);
+            return new Response(result.bytes,{headers:{
+              'Content-Type':'application/octet-stream',
+              'Cache-Control':'no-store',
+              'X-Content-Type-Options':'nosniff',
+              'X-CC-Hash':result.hash,
+              'X-CC-Revision':result.revision
+            }});
           }
           if(op==='block'&&req.method==='POST'){
-            let path;try{path=decodeURIComponent(req.headers.get('X-CC-Path')??'');}catch{throw storageError('INVALID_PATH');}
+            let path;
+            try{path=decodeURIComponent(req.headers.get('X-CC-Path')??'');}
+            catch{throw storageError('INVALID_PATH');}
             const bytes=await boundedBody(req,storageProtocol.blockBytes);
-            return response(200,await invoke('storage.block.commit',{path,id:req.headers.get('X-CC-Operation'),expected:req.headers.get('X-CC-Expected')||null,hash:req.headers.get('X-CC-Hash'),bytes},sc));
+            return response(200,await invoke('storage.block.commit',{
+              path,
+              id:req.headers.get('X-CC-Operation'),
+              expected:req.headers.get('X-CC-Expected')||null,
+              hash:req.headers.get('X-CC-Hash'),
+              bytes
+            },sc));
           }
-          if(['index','head','lru'].includes(op)&&req.method==='POST'){
-            let data;try{data=JSON.parse(new TextDecoder().decode(await boundedBody(req,8192)));}catch(e){throw storageError(e.code??'INVALID_REQUEST');}
-            if(!data||typeof data!=='object'||Array.isArray(data))throw storageError('INVALID_REQUEST');
-            return response(200,await invoke(op==='index'?'storage.index.page':op==='lru'?'storage.lru.set':'storage.scope.head',data,sc));
+          if(op==='jobs'&&req.method==='GET'){
+            const limit=url.searchParams.get('limit');
+            const id=url.searchParams.get('id');
+            if(id)return response(200,await invoke('storage.job.status',{id},sc));
+            return response(200,await invoke('storage.job.list',{limit:limit?Number(limit):20},sc));
+          }
+          if(req.method==='POST'){
+            const jsonRoutes={
+              index:['storage.index.page',8192],
+              head:['storage.scope.head',8192],
+              lru:['storage.lru.set',8192],
+              'lru/plan':['storage.lru.plan',8192],
+              'lru/reclaim':['storage.lru.reclaim',8192],
+              'manifest/publish':['storage.manifest.publish',storageProtocol.blockBytes],
+              'manifest/read':['storage.manifest.read',8192],
+              'direct/authorize':['storage.direct.authorize',8192],
+              'direct/finalize':['storage.direct.finalize',8192],
+              'file/download':['storage.file.download',32768],
+              'file/delete':['storage.file.delete',32768],
+              'file/delete/ack':['storage.delete.ack',32768],
+              'file/uploadrecover':['storage.file.uploadrecover',storageProtocol.blockBytes],
+              jobs:['storage.job.list',8192],
+              'jobs/cancel':['storage.job.cancel',8192]
+            };
+            if(Object.hasOwn(jsonRoutes,op)){
+              const [apiId,maxBytes]=jsonRoutes[op];
+              return response(200,await invoke(apiId,await readJson(maxBytes),sc));
+            }
           }
           return response(404,{code:'NOT_FOUND'});
         }catch(e){
-          const codes={INVALID_REQUEST:400,INVALID_PATH:400,BODY_LIMIT:413,PERMISSION_DENIED:403,QUOTA_UNAVAILABLE:403,QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,OPERATION_PENDING:409,OPERATION_EXPIRED:409,NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503};
+          const codes={
+            INVALID_REQUEST:400,INVALID_PATH:400,INVALID_MANIFEST:400,
+            BODY_LIMIT:413,PERMISSION_DENIED:403,QUOTA_UNAVAILABLE:403,
+            QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,
+            OPERATION_PENDING:409,OPERATION_EXPIRED:409,INDEX_SNAPSHOT_EXPIRED:409,
+            STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,UNKNOWN_DELETE_PLAN:404,
+            AMBIGUOUS_PATH:409,MISSING_BLOCK:409,PATH_ERASED:410,
+            NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503,
+            DIRECT_UPLOAD_UNCONFIGURED:503,CORRUPT_BLOCK:500
+          };
           const code=Object.hasOwn(codes,e.code)?e.code:'STORAGE_UNAVAILABLE';
           try{audit({event:'storage.request.failed',outcome:'failed',traceId:ctx.traceId,code});}catch{}
           return response(codes[code]??503,{code},{'X-CC-Trace-ID':ctx.traceId});

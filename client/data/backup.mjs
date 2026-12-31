@@ -25,12 +25,87 @@ export function backupSelection(paths){
  const result=all.filter((key,i)=>!all.slice(0,i).some(p=>p===''||p.endsWith('/')&&key.startsWith(p)));check(result.length<=backupFormat.maxSelections,'INVALID_PATH');return result;
 }
 export const selectBackupPath=(selectors,path)=>selectors.some(p=>p===''||p.endsWith('/')?path.startsWith(p):path===p);
+
+// Exact dependency-closed selection plan (does not silently expand a single chat
+// message/attachment to the entire room). Returns added dependencies with reasons.
+export async function planBackupSelection(paths,{refs=new Map(),readValue=async()=>null,resolver=null,exact=true,signal}={}){
+  check(Array.isArray(paths)&&paths.length>0&&paths.length<=backupFormat.maxSelections,'INVALID_PATH');
+  if(!exact){
+    const selectors=backupSelection(paths);
+    return {selectors,requested:paths,expansions:[],scope:'room-closure'};
+  }
+  const selectors=new Set();
+  const expansions=[];
+  const addExpansion=(path,reason)=>{
+    if(!selectors.has(path)){
+      selectors.add(path);
+      expansions.push({path:'virtual path/'+path,reason});
+    }
+  };
+  for(const raw of paths){
+    cancelled(signal);
+    const resolved=resolver?resolver.resolve(raw,{root:true}):null;
+    const key=resolved?resolved.replace(/\/$/,''):storagePath(raw,{root:true});
+    const trailing=raw.endsWith('/');
+    if(!key){selectors.add('');continue;}
+    const parts=key.split('/');
+    if(parts[0]==='chat'&&parts.length>=2){
+      const room=parts[1];
+      if(trailing||parts.length===2){
+        selectors.add('chat/'+room+'/');
+        if(room!=='~draft')addExpansion('agents/'+room,'owning-agent');
+        continue;
+      }
+      if(parts[2]==='messages'&&parts.length===4){
+        selectors.add(key);
+        if(room!=='~draft')addExpansion('agents/'+room,'owning-agent');
+        const hash=refs.get(key);
+        if(hash){
+          const msg=await readValue(hash,false,signal);
+          for(const fid of msg?.files??[]){
+            addExpansion('chat/'+room+'/files/'+encodeURIComponent(fid),'message-attachment');
+          }
+        }
+        continue;
+      }
+      if(parts[2]==='files'&&parts.length===4){
+        const fid=decodeURIComponent(parts[3]);
+        selectors.add(key);
+        if(room!=='~draft')addExpansion('agents/'+room,'owning-agent');
+        for(const [k,h] of refs){
+          if(!k.startsWith('chat/'+room+'/messages/'))continue;
+          const msg=await readValue(h,false,signal);
+          if(msg?.files?.includes(fid)){
+            addExpansion(k,'owning-message');
+            break;
+          }
+        }
+        continue;
+      }
+      if(parts[2]==='draft'){
+        selectors.add(key);
+        if(room!=='~draft')addExpansion('agents/'+room,'owning-agent');
+        continue;
+      }
+    }
+    if(parts[0]==='agents'&&parts.length===2&&!trailing){
+      selectors.add(key);
+      continue;
+    }
+    selectors.add(key+(trailing?'/':''));
+  }
+  const all=[...selectors].sort();
+  const result=all.filter((key,i)=>!all.slice(0,i).some(p=>p===''||p.endsWith('/')&&key.startsWith(p)));
+  check(result.length<=backupFormat.maxSelections*2,'INVALID_PATH');
+  return {selectors:result,requested:paths,expansions,scope:'exact-closure'};
+}
+
 function verifyCoverage(selectors,keys){
- for(const p of selectors){
-  if(keys.some(k=>selectBackupPath([p],k)))continue;
-  const pair=p==='chat/'?'agents/':p==='agents/'?'chat/':p.startsWith('chat/')&&p.endsWith('/')&&p.split('/').length===3?'agents/'+p.slice(5,-1):p.startsWith('agents/')?'chat/'+p.slice(7)+'/':null;
-  check(pair&&selectors.includes(pair)&&keys.some(k=>selectBackupPath([pair],k)),'FILE_NOT_FOUND');
- }
+  for(const p of selectors){
+    if(keys.some(k=>selectBackupPath([p],k)))continue;
+    const pair=p==='chat/'?'agents/':p==='agents/'?'chat/':p.startsWith('chat/')&&p.endsWith('/')&&p.split('/').length===3?'agents/'+p.slice(5,-1):p.startsWith('agents/')?'chat/'+p.slice(7)+'/':null;
+    check(pair&&selectors.includes(pair)&&keys.some(k=>selectBackupPath([pair],k)),'FILE_NOT_FOUND');
+  }
 }
 const portablePath=(key)=>{check(typeof key==='string'&&storagePath('virtual path/'+key)===key);return key;};
 function validateEncoded(data){
@@ -78,8 +153,10 @@ export async function readBackup(file,{signal,onProgress=()=>{}}={}){
  const raw=new Uint8Array(await file.slice(8,8+length).arrayBuffer()),m=JSON.parse(decoder.decode(raw));
  check(m.format===magic&&Array.isArray(m.selectors)&&Array.isArray(m.nodes)&&Array.isArray(m.branches)&&Array.isArray(m.values)&&Array.isArray(m.blobs));
  check(m.selectors.length>0&&m.selectors.length<=backupFormat.maxSelections*2);
- // Input is already a dependency-closed, normalized selection.
- const normalized=backupSelection(m.selectors.map(p=>'virtual path/'+p));check(JSON.stringify(normalized)===JSON.stringify(m.selectors));
+  // Input is already a dependency-closed, normalized selection (exact or room-closure).
+  check(m.selectors.every(p=>p===''||storagePath('virtual path/'+p,{root:true})===p.replace(/\/$/,'')),'INVALID_PATH');
+  const sortedUnique=[...new Set(m.selectors)].sort();
+  check(JSON.stringify(sortedUnique)===JSON.stringify(m.selectors),'INVALID_BACKUP');
  const values=new Map(),blobs=new Map(),requiredBlobs=new Set(),usedValues=new Set();
  let offset=8+length;
  for(const {hash,size} of m.blobs){cancelled(signal);check(isStorageHash(hash)&&!blobs.has(hash)&&Number.isSafeInteger(size)&&size>=0&&size<=file.size-offset);

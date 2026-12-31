@@ -2,15 +2,35 @@ import {iamPolicyFields,runtimePolicyFields,runtimePolicyDefaults} from '../../c
 import {uuid} from '../../contracts/public/diagnosis-policy.mjs';
 import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
 const runtimeOwners={
- iamConcurrency:'iam',agentTokenDefaultSeconds:'iam',agentTokenMaxSeconds:'iam',agentTokenMaxActive:'iam',adminSessionSeconds:'iam',adminSessionMaxActive:'iam',jwksCacheMs:'iam',
- netConcurrency:'net',networkResponseBytes:'net',databaseConcurrency:'database',identityQueryTimeoutMs:'database',identityNodeMaxActive:'database',identityReplicaHealthMs:'database',identityReplicaMaxLagMs:'database',
- cleanupBatch:'task',cleanupRounds:'task',mcpConcurrency:'mcp',auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',uiProgressDelayMs:'ui',localFlushMs:'storage',localSnapshotEvery:'storage',localStorageWarningPercent:'storage',controlPlanSeconds:'system',providerHealthMaxAgeMs:'net',providerProbeTimeoutMs:'net',observationSamplePermille:'net',observationRetentionDays:'database',observationWriteTimeoutMs:'database',observationWriteConcurrency:'database',identityBreakerFailures:'database',identityBreakerCooldownMs:'database',cleanupLeaseSeconds:'task',supplierMaxActive:'net',supplierBreakerFailures:'net',supplierBreakerCooldownMs:'net'
+ iamConcurrency:'iam',agentTokenDefaultSeconds:'iam',agentTokenMaxSeconds:'iam',agentTokenMaxActive:'iam',
+ adminSessionSeconds:'iam',adminSessionMaxActive:'iam',jwksCacheMs:'iam',
+ netConcurrency:'net',networkResponseBytes:'net',
+ databaseConcurrency:'database',identityQueryTimeoutMs:'database',identityNodeMaxActive:'database',
+ identityReplicaHealthMs:'database',identityReplicaMaxLagMs:'database',
+ cleanupBatch:'task',cleanupRounds:'task',cleanupLeaseSeconds:'task',
+ mcpConcurrency:'mcp',
+ auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',
+ diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',
+ uiProgressDelayMs:'ui',
+ controlPlanSeconds:'system',
+ providerHealthMaxAgeMs:'net',providerProbeTimeoutMs:'net',observationSamplePermille:'net',
+ supplierMaxActive:'net',supplierBreakerFailures:'net',supplierBreakerCooldownMs:'net',
+ observationRetentionDays:'database',observationWriteTimeoutMs:'database',
+ observationWriteConcurrency:'database',identityBreakerFailures:'database',identityBreakerCooldownMs:'database',
+ localFlushMs:'storage',localSnapshotEvery:'storage',localStorageWarningPercent:'storage',
+ localRoomCacheLimit:'storage',storageUserQuotaGB:'storage',storageMember1QuotaGB:'storage',
+ storagePageSize:'storage',storageConcurrency:'storage',chatWindowSize:'storage',
+ storageMaxDirectBytes:'storage',storageOutboxMaxRetries:'storage',storageOutboxBaseMs:'storage',
+ storageReplayHorizonHours:'storage',storagePerPrincipalMaxActive:'storage',
+ storageLruBatchMs:'storage',localCacheWarningMB:'storage'
 };
 const baseResetTargets=[
  ...iamPolicyFields.map(f=>({id:'parameter.iam.policy.'+f.key.toLowerCase(),module:'iam',key:f.key,value:f.value,group:'iam'})),
  ...runtimePolicyFields.map(f=>({id:'parameter.runtime.edge.'+f.key.toLowerCase(),module:runtimeOwners[f.key]??'runtime',key:f.key,value:f.value,group:'runtime'})),
  {id:'system.api.identity',module:'system',group:'identities'},
- {id:'net.provider.google.oauth',module:'net',group:'providers'}
+ {id:'net.provider.google.oauth',module:'net',group:'providers'},
+ {id:'storage.provider.storage.metadata',module:'storage',group:'storageProviders',capability:'storage.metadata'},
+ {id:'storage.provider.storage.objects',module:'storage',group:'storageProviders',capability:'storage.objects'}
 ];
 
 const status=(configured,enabled)=>configured===null?'unknown':!configured?'unconfigured':enabled?'enabled':'disabled';
@@ -23,7 +43,14 @@ export function createGlobalControl({call,registry,providers,probe,networkMetric
  const readProviders=async ctx=>{
   const snap=await state(ctx);
   return {revision:snap.revision,items:providers.list().map(p=>{
-   const password=p.capability==='password.verify',enabled=p.configured===null?null:p.configured&&!snap.disabled[password?'password.verify.'+p.id:p.capability],active=password?enabled&&p.id===(snap.selected?.['password.verify']??'cloudflare'):enabled;
+   const password=p.capability==='password.verify';
+   const storageCap=p.capability==='storage.metadata'||p.capability==='storage.objects';
+   const enabled=p.configured===null?null:p.configured&&!snap.disabled[password?'password.verify.'+p.id:p.capability];
+   const active=password
+     ?enabled&&p.id===(snap.selected?.['password.verify']??'cloudflare')
+     :storageCap
+       ?enabled&&(!snap.selected?.[p.capability]||p.id===snap.selected[p.capability])
+       :enabled;
    return {...p,enabled,active,status:status(p.configured,enabled),health:enabled===true?p.health:'unknown',...(p.id==='google'?{routes:networkMetrics()}: {})};
   })};
  };
@@ -36,7 +63,12 @@ export function createGlobalControl({call,registry,providers,probe,networkMetric
  async function reset(scope,a,ctx){
   admin(ctx);const selected=selectors(scope,a),items=targets(scope,selected);
   if(a.dryrun){const snapshot=await state(ctx),plan={version:1,scope,selectors:selected,targets:items.map(t=>t.id),revision:snapshot.revision,snapshot,runtime:{},iam:{},resetIdentities:false,resetProviders:false,providers:[]};
-   for(const t of items){if(t.group==='identities')plan.resetIdentities=true;else if(t.group==='providers')plan.providers.push(t.id.slice('net.provider.'.length));else plan[t.group][t.key]=t.value;}
+   for(const t of items){
+    if(t.group==='identities')plan.resetIdentities=true;
+    else if(t.group==='providers')plan.providers.push(t.id.slice('net.provider.'.length));
+    else if(t.group==='storageProviders')plan.providers.push(t.capability);
+    else plan[t.group][t.key]=t.value;
+   }
    const {id,expiresAt,revision,targets:ids}=await db('plan',{id:crypto.randomUUID(),owner:ctx.actor.id,plan,seconds:effective().controlPlanSeconds??runtimePolicyDefaults.controlPlanSeconds},ctx);
    return {id,expiresAt,revision,scope,targets:ids,desiredOnly:true,snapshot:{revision:snapshot.revision,runtimeRevision:snapshot.runtimeRevision,iamRevision:snapshot.iamRevision}};
   }
@@ -71,6 +103,15 @@ export function createGlobalControl({call,registry,providers,probe,networkMetric
     if(selected.id===active||!matches.some(p=>p.id!==selected.id&&p.configured&&!disabled['password.verify.'+p.id]))fail('CAPABILITY_UNAVAILABLE','Cannot disable the active or last password verifier.');
     disabled[key]=true;
    }else delete disabled[key];
+   return db('configure',{revision:a.revision,disabled,selected:selection},ctx);
+  }
+  if(a.capability==='storage.metadata'||a.capability==='storage.objects'){
+   if(action==='switch'){
+    selection[a.capability]=selected.id;
+    delete disabled[a.capability];
+    return db('configure',{revision:a.revision,disabled,selected:selection},ctx);
+   }
+   if(action==='disable')disabled[a.capability]=true;else delete disabled[a.capability];
    return db('configure',{revision:a.revision,disabled,selected:selection},ctx);
   }
   if(selected.kind!=='identity'||!a.capability.endsWith('.oauth'))fail('CAPABILITY_UNAVAILABLE','Capability is deployment-managed.');
