@@ -21,6 +21,11 @@ def build():
     for path in sorted((ROOT / "contracts/public").glob("*.mjs")):
         if path.is_file() and not path.is_symlink():
             shutil.copyfile(path, OUT / "contracts/public" / path.name)
+    for path in sorted((ROOT / "client").rglob("*.mjs")):
+        if path.is_file() and not path.is_symlink():
+            target = OUT / path.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
     for name, source in VENDOR.items():
         target = OUT / name
         target.parent.mkdir(parents=True, exist_ok=True)

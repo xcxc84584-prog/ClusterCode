@@ -163,6 +163,10 @@ test('web admin gates execution on a same-origin session, rotates and expires cr
     assert.equal(page.status,200);assert.equal(page.headers.get('www-authenticate'),null);
     const html=await page.text();assert.match(html,/connect-src 'self'/);assert.match(html,/admin\/source.mjs/);
     assert.match(readFileSync(new URL('./diagnosis/index.html',import.meta.url),'utf8'),/connect-src 'none'/);
+    for(const path of ['client/model/version-cli.mjs','client/data/stream.mjs','vendor/marked.mjs','vendor/purify.mjs','vendor/katex.css','vendor/fonts/KaTeX_Main-Regular.woff2']){
+      const asset=await fetch(origin+'/ClusterCode/'+path);assert.equal(asset.status,200,path);await asset.arrayBuffer();
+    }
+    assert.equal((await fetch(origin+'/ClusterCode/backend/admin-web.mjs')).status,404);
     const unauthorized=await execute();assert.equal(unauthorized.status,401);assert.equal((await unauthorized.json()).code,'ADMIN_LOGIN_REQUIRED');
     assert.equal((await login({Origin:'https://other.invalid'})).status,403);
     assert.equal((await login({'Sec-Fetch-Site':'cross-site'})).status,403);

@@ -3,7 +3,10 @@ import {runtimePolicyDefaults as defaults} from '../contracts/public/iam-policy.
 
 const knownCodes=new Set(['SERVICE_UNAVAILABLE','BACKPRESSURE','INVALID_ORIGIN','INVALID_IDENTITY','UNKNOWN_PROVIDER']);
 const failure=(code,trace=null)=>Object.assign(Error(code),{code,trace});
-const validIdentity=value=>!!value?.id&&identityTypes.includes(value.type);
+const validIdentity=value=>typeof value?.id==='string'&&value.id.length>0&&value.id.length<=256&&identityTypes.includes(value.type);
+export const identityRecordKey='cc.identity.v1';
+// This is a non-authoritative scope hint, never a credential. Only verified cookies open a database.
+const deviceStorage=()=>{try{return globalThis.localStorage;}catch{return null;}};
 // AbortSignal.timeout is not supported by all mobile browsers. Bound the entire
 // request including body decoding, and never persist credentials in JS.
 function deadline(ms){
@@ -11,10 +14,10 @@ function deadline(ms){
   return {signal:controller.signal,close:()=>clearTimeout(timer)};
 }
 
-export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>{},onState=()=>{},locks=globalThis.navigator?.locks,timeoutMs=defaults.identityQueryTimeoutMs}){
-  let lastKnown=null,current=null,phase=enabled?'idle':'disabled',problem=null,inflight;
-  const snapshot=()=>({identity:phase==='verified'?current:null,error:phase==='unavailable'});
-  const state=()=>({phase,code:problem?.code??null,trace:problem?.trace??null,blocked:lastKnown?.type==='blacklist'});
+export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>{},onState=()=>{},locks=globalThis.navigator?.locks,timeoutMs=defaults.identityQueryTimeoutMs,storage=deviceStorage(),events=globalThis.window}){
+  let identity=null,phase=enabled?'idle':'disabled',problem=null,inflight,epoch=0;
+  const snapshot=()=>({identity:phase==='verified'?identity:null,error:phase==='unavailable'});
+  const state=()=>({phase,code:problem?.code??null,trace:problem?.trace??null,blocked:identity?.type==='blacklist'});
   const publish=()=>{onState(snapshot(),state());};
   const setPhase=(next,error=null)=>{phase=next;problem=error;publish();};
   async function request(path,method='POST'){
@@ -28,9 +31,13 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
       return data;
     }catch(e){throw limit.signal.aborted?failure('AUTH_TIMEOUT'):typeof e?.code==='string'?e:failure('AUTH_NETWORK');}finally{limit.close();}
   }
-  function update(next){
-    const old=lastKnown;current=next;if(next)lastKnown=next;phase='verified';problem=null;
-    if(old?.id&&next&&(old.id!==next?.id||old.type!==next?.type||old.memberLevel!==next?.memberLevel||old.memberName!==next?.memberName||old.name!==next?.name))onChange(old,next);
+  function remember(next){
+    try{if(next&&next.type!=='blacklist'){const value=JSON.stringify({id:next.id,type:next.type});if(storage?.getItem(identityRecordKey)!==value)storage?.setItem(identityRecordKey,value);}else storage?.removeItem(identityRecordKey);}catch{/* storage may be disabled; cookies remain authoritative */}
+  }
+  function update(next,{persist=true,verified=true}={}){
+    const old=identity;identity=next;if(verified){phase='verified';problem=null;}
+    if(persist)remember(next);
+    if(old&&(!next||old.id!==next.id||old.type!==next.type||old.memberLevel!==next.memberLevel||old.memberName!==next.memberName||old.name!==next.name))onChange(old,next);
     publish();
   }
   async function readSession(){
@@ -38,10 +45,10 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
     if(!result||!Object.hasOwn(result,'identity')||result.identity!==null&&!validIdentity(result.identity))throw failure('AUTH_INVALID_RESPONSE');
     return result.identity;
   }
-  async function touch(){
+  async function touch(version){
     const result=await request('visitor');
     if(!validIdentity(result?.identity))throw failure('AUTH_INVALID_RESPONSE');
-    update(result.identity);
+    if(version===epoch)update(result.identity);
   }
   // Recover a failed/missing read once. Never automatically replay a possibly
   // committed visitor POST or logout. A later explicit/focus check reads first.
@@ -51,58 +58,67 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
       return readSession();
     }
   }
-  async function resolve({refreshOnly=false}={}){
+  async function resolve({refreshOnly=false}={},version){
     let pendingWrite=false,waitingLock=false;
     try{
-      const existing=await initialRead();
+      const existing=await initialRead();if(version!==epoch)return;
       if(existing&&(existing.type!=='visitor'||refreshOnly)){update(existing);return;}
-      if(existing){pendingWrite=true;await touch();return;}
-      // A focus-only probe does not create a new account after expiry; only
-      // explicit/active bootstrap can create a guest.
-      if(refreshOnly){update(null);return;}
+      if(existing){pendingWrite=true;await touch(version);return;}
+      // Only an authoritative null invalidates local identity; network errors never create a guest.
+      if(identity?.type==='blacklist'){remember(null);setPhase('unavailable',failure('INVALID_IDENTITY'));return;}
+      update(null);
       const bootstrap=async()=>{
-        waitingLock=false;
-        const current=await readSession();
+        waitingLock=false;if(version!==epoch)return;
+        const current=await readSession();if(version!==epoch)return;
         if(current&&current.type!=='visitor'){update(current);return;}
-        pendingWrite=true;await touch();
+        pendingWrite=true;await touch(version);
       };
       if(locks?.request){
         const limit=deadline(timeoutMs);
         try{waitingLock=true;await locks.request('cc-visitor-bootstrap',{signal:limit.signal},bootstrap);}finally{limit.close();}
-      }else{pendingWrite=true;await touch();}
+      }else{pendingWrite=true;await touch(version);}
     }catch(e){
-      // A frozen lock or response lost after POST may have installed the cookie.
-      // Distinguish a confirmed session from an unknown outcome; do not create
-      // a second guest outside the lock or retry a rate/security denial.
+      if(version!==epoch)return;
       if((pendingWrite||waitingLock)&&!['BACKPRESSURE','INVALID_ORIGIN','INVALID_IDENTITY','AUTH_HTTP_403','AUTH_HTTP_429'].includes(e.code)){
-        try{const recovered=await readSession();if(recovered){update(recovered);return;}}catch{}
+        try{const recovered=await readSession();if(version===epoch&&recovered){update(recovered);return;}}catch{}
       }
-      setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_LOCK'));
+      if(version===epoch)setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_LOCK'));
     }
   }
   function ensure(options={}){
     if(!enabled)return Promise.resolve();
     if(inflight)return inflight;
     // Give the shared promise its identity before publishing callbacks.
-    const shared=Promise.resolve().then(()=>{setPhase('checking');return resolve(options);}).finally(()=>{if(inflight===shared)inflight=null;});
+    const version=epoch;const shared=Promise.resolve().then(()=>{if(version!==epoch)return;setPhase('checking');return resolve(options,version);}).finally(()=>{if(inflight===shared)inflight=null;});
     inflight=shared;return shared;
   }
-  async function performLogout(){
-    setPhase('checking');
+  async function performLogout(version,previousId){
     try{
       const result=await request('logout');
       if(!validIdentity(result?.identity))throw failure('AUTH_INVALID_RESPONSE');
-      update(result.identity);
+      if(version===epoch)update(result.identity);
     }catch(e){
-      try{const recovered=await readSession();if(recovered&&recovered.id!==lastKnown?.id){update(recovered);return;}}catch{}
-      setPhase('unavailable',e);throw e;
+      try{const recovered=await readSession();if(version===epoch&&recovered&&recovered.id!==previousId){update(recovered);return;}}catch{}
+      if(version===epoch){remember(null);setPhase('unavailable',e);}throw e;
     }
   }
   function logout(){
-    const previous=inflight;
-    const task=Promise.resolve(previous).catch(()=>{}).then(performLogout);
+    const previous=inflight,previousId=identity?.id,version=++epoch;
+    setPhase('checking');update(null,{persist:false,verified:false});
+    const task=Promise.resolve(previous).catch(()=>{}).then(()=>performLogout(version,previousId));
     const shared=task.finally(()=>{if(inflight===shared)inflight=null;});
     inflight=shared;return shared;
   }
-  return {ensure,request,snapshot,state,markError:e=>setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_UNAVAILABLE')),logout};
+  // A storage event is an invalidation signal, not proof of another identity.
+  function changed(e){
+    if(!enabled||e.key!==identityRecordKey&&e.key!==null)return;
+    let next;try{next=JSON.parse(e.newValue??'null');}catch{}
+    if(identity&&next?.id===identity.id){if(next.type!==identity.type)void ensure({refreshOnly:true});return;}
+    if(!identity&&!next)return;
+    const previous=inflight;++epoch;setPhase('checking');update(null,{persist:false,verified:false});
+    void Promise.resolve(previous).catch(()=>{}).then(()=>ensure({refreshOnly:true}));
+  }
+  if(enabled)events?.addEventListener?.('storage',changed);
+
+  return {ensure,request,snapshot,state,markError:e=>setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_UNAVAILABLE')),logout,dispose:()=>events?.removeEventListener?.('storage',changed)};
 }

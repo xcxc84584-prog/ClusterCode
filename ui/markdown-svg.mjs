@@ -1,9 +1,9 @@
 // Adapted from BVnote-v4, main 0602147.
 // SVG is always rendered as an image, never as live document DOM.
 const NS="http://www.w3.org/2000/svg";
-const OPEN=/<svg(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+const OPEN=/<svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
 function endOfSvg(source,start){
- const tags=/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<\/?svg(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>|<(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+ const tags=/<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\?[\s\S]*?(?:\?>|$)|<\/?svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|<(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
  tags.lastIndex=start;let depth=0,m;
  while((m=tags.exec(source))){
   const tag=m[0];if(/^<\/svg\s*>$/i.test(tag)){if(--depth===0)return tags.lastIndex}
@@ -13,7 +13,7 @@ function endOfSvg(source,start){
 }
 export function svgRanges(source){
  const scan=/<!--[\s\S]*?(?:-->|$)|^ {0,3}(?:\x60{3,}|~{3,})[^\n]*|\x60+|<svg(?=[\s/>])/gim;
- const out=[];let m;
+ const out=[];let m,lineStart=0,nextLine=source.indexOf("\n");
  while((m=scan.exec(source))){
   const token=m[0],start=m.index;
   if(token.startsWith("<!--"))continue;
@@ -24,9 +24,9 @@ export function svgRanges(source){
   }
   let escapes=0;for(let i=start-1;i>=0&&source[i]==="\\";i--)escapes++;
   if(escapes%2)continue;
-  const lineStart=source.lastIndexOf("\n",start-1)+1;if(/^(?: {4,}|\t)/.test(source.slice(lineStart,start)))continue;
+  while(nextLine>=0&&nextLine<start){lineStart=nextLine+1;nextLine=source.indexOf("\n",lineStart);}if(/^(?: {4}|\t)/.test(source.slice(lineStart,lineStart+4)))continue;
   OPEN.lastIndex=start;const open=OPEN.exec(source);if(!open||open.index!==start)continue;
-  const end=endOfSvg(source,start);if(end<0)continue;
+  const end=endOfSvg(source,start);if(end<0)break;
   out.push({start,end});scan.lastIndex=end;
  }
  return out;

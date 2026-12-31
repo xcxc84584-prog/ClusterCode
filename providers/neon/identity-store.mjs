@@ -36,7 +36,10 @@ export function createNeonIdentityStore({url,sql:injectedSql}={}){
       // Atomic touch only for still-valid tickets. Read-only/session polling never extends TTL.
       let rows=!create&&touch?await sql`UPDATE cc_iam_principal SET last_active=now(), expires_at=GREATEST(expires_at,now()+${days}*interval '1 day') WHERE visitor_hash=${hash} AND expires_at>now() AND NOT blocked AND (last_active<=now()-${touchMin}*interval '1 minute' OR expires_at<=now()+${touchMin}*interval '1 minute') RETURNING id,kind,blocked,expires_at`:[];
       if(!create&&!rows.length)rows=await sql`SELECT id,kind,blocked,expires_at FROM cc_iam_principal WHERE visitor_hash=${hash} AND expires_at>now()`;
-      if(rows.length||!create)return one(rows);
+      if(rows.length||!create){
+        if(!create&&touch&&!rows.length)await sql`WITH removed AS (DELETE FROM cc_iam_principal WHERE kind='visitor' AND visitor_hash=${hash} AND expires_at<=now() AND NOT blocked RETURNING id), logged AS (INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id) SELECT id,'visitor','iam.visitor.expired','ok',${traceId??crypto.randomUUID()} FROM removed) SELECT id FROM removed`;
+        return one(rows);
+      }
       return one(await sql`WITH person AS (INSERT INTO cc_iam_principal(id,kind,visitor_hash,expires_at) VALUES(${id},'visitor',${hash},now()+${days}*interval '1 day') ON CONFLICT(visitor_hash) DO NOTHING RETURNING id,kind,blocked,expires_at), logged AS (INSERT INTO cc_iam_audit(principal_id,principal_type,event,outcome,trace_id) SELECT id,kind,'iam.visitor.created','ok',${traceId} FROM person) SELECT * FROM person`);
     },
     async putFlow({stateHash,browserHash,provider,verifier,nonce,seconds}){await sql`INSERT INTO cc_iam_oauth(state_hash,browser_hash,provider,verifier,nonce,expires_at) VALUES(${stateHash},${browserHash},${provider},${verifier},${nonce},now()+${seconds}*interval '1 second')`;},

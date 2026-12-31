@@ -40,6 +40,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: python -m pip install playwright==1.62.0
       - run: python -m playwright install --with-deps chromium
+      - run: python local_storage_browser_test.py
       - run: python browser_test.py
       - run: python diagnosis_browser_test.py
       - run: python markdown_browser_test.py

@@ -77,6 +77,14 @@ const executionUnavailable = {
   es: 'Sin ejecutor conectado. Los mensajes se conservan en esta página.',
   hi: 'निष्पादक कनेक्ट नहीं है। संदेश इसी पेज पर रहते हैं।'
 };
+const executionLocalUnavailable={
+ 'zh-TW':'尚未連接執行器。訊息保存於此裝置。',
+ en:'No executor connected. Messages are stored on this device.',
+ fr:'Aucun exécuteur connecté. Les messages sont stockés sur cet appareil.',
+ ja:'実行環境に接続されていません。メッセージはこの端末に保存されます。',
+ es:'Sin ejecutor conectado. Los mensajes se guardan en este dispositivo.',
+ hi:'निष्पादक कनेक्ट नहीं है। संदेश इस डिवाइस में सहेजे जाते हैं।'
+};
 const extraKeys=['copyTable','copySvg','copyImage','copyCode','copiedBlock','progress','loading','markdownLoading','markdownUnavailable','markdownPrevious','markdownNext','markdownOutline','diagCharts','diagTerminal','diagResize','diagTitle','diagCommandFailed','attachmentCollection','attachmentCount','downloadCollection','viewAttachment','zoomOut','zoomIn','zoomReset','imageUnavailable','markdownSource','markdownPreview','findInDocument'];
 const extraWords={
  'zh-TW':['複製表格','複製 SVG','複製圖片','複製程式碼','已複製區塊','進度','載入中','載入 Markdown…','無法預覽，請下載原始文件','上一頁','下一頁','目錄','圖表','命令視窗','調整圖表與命令視窗大小','診斷','命令執行失敗','附件集合','{n} 個檔案','下載全部 ZIP','檢視附件','縮小','放大','重置縮放','無法顯示圖片','原始碼','預覽','搜尋文件'],
@@ -111,7 +119,7 @@ const groups=[
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),
- attachmentLimit:attachmentLimit[locale],executionUnavailable:executionUnavailable[locale],
+ attachmentLimit:attachmentLimit[locale],executionUnavailable:executionUnavailable[locale],executionLocalUnavailable:executionLocalUnavailable[locale],
  removeAttachment:removeAttachment[locale]
 }]));
 // Audit actual locale entries, before the runtime English fallback can mask

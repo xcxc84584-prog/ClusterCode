@@ -27,7 +27,7 @@ const table=(rows,columns)=>{
   return [line(columns),line(widths.map(n=>'-'.repeat(n))),...rendered.map(line)].join('\n');
 };
 
-export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
+export function createDiagnosis({source,onChartChange,dataDefinitions,localExecute,isLocalCommand}={}){
   const registry=createCommandRegistry(),charts=createWindows({source,onChange:onChartChange,dataDefinitions});
   const add=(suffix,description,params,run,example)=>registry.register({path:'diagnosis '+suffix,description,params,run,example:example?'diagnosis '+example:undefined});
   add('chart window create','Create one chart (ID 1–9).',[integer('Id')],p=>charts.create(p.id),'chart window create -Id 1');
@@ -71,6 +71,7 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   remote('system health check','Request a real health check.',[str('Provider')]);
   remote('system resource list','List registered resources.',listParams);
   async function execute(line,context={}){
+    if(localExecute&&isLocalCommand?.(line)){if(source?.mode&&source.mode()!=='user')fail('PERMISSION_DENIED','Switch to User Diagnosis first.');return localExecute(line,context);}
     if(isAdminLogin(line)){
       if(/^\s*\/?admin\s+-\?\s*$/i.test(line))return adminHelp;
       const match=line.trim().match(/^\/?admin(?:\s+(?:"([^"]*)"|'([^']*)'))?$/i);
@@ -91,6 +92,7 @@ export function createDiagnosis({source,onChartChange,dataDefinitions}={}){
   }
   function complete(line){
     const reserved=['/admin','/logout'];
+    if(localExecute&&(!source?.mode||source.mode()==='user')){const words=line.trim().toLowerCase();if(!words.includes(' ')&&words){const local=['version','storage'].filter(n=>n.startsWith(words));if(local.length)return local;}}
     if(/^\s*\/\S*$/i.test(line))return reserved.filter(cmd=>cmd.startsWith(line.trim().toLowerCase()));
     if(isCredentialCommand(line))return [];
     if(source?.remote){const prefix=line.trim().toLowerCase();if(!/\s/.test(prefix))return [...new Set([...source.complete(line),...['user','admin','agent','diagnosis','cls'].filter(x=>x.startsWith(prefix))])];if(!/^\s*(?:diagnosis\s+)?chart\s/i.test(line))return source.complete(line);}

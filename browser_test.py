@@ -308,7 +308,7 @@ def verify_production(browser):
     page.clock.fast_forward(16000)
     assert page.locator(".message-entry.user").count() == 1
     assert page.locator(".message-entry.assistant, .composer.busy").count() == 0
-    assert page.locator(".execution-status").inner_text() == "尚未連接執行器。訊息僅保留於本頁。"
+    assert page.locator(".execution-status").inner_text() == "尚未連接執行器。訊息保存於此裝置。"
     for work in ("editor", "module", "chat"):
         page.locator(f'[data-work="{work}"]').click()
     assert page.locator(".message-entry.user").count() == 1
@@ -856,7 +856,11 @@ def verify_auth_brand(browser):
         else:
             route.fulfill(json={"identity":profile["identity"]})
     page.route("**/api/auth/session",identity_session)
-    page.route("**/api/auth/visitor",lambda route:route.abort())
+    def restore_guest(route):
+        calls.append(route.request.method)
+        profile['identity']={'type':'visitor','id':'recovered-visitor'}
+        route.fulfill(json={'identity':profile['identity']})
+    page.route("**/api/auth/visitor",restore_guest)
     page.goto(url)
     expect(page.locator("#globalLoader")).to_be_hidden()
     page.locator("#draft").fill("Preserve my draft")
@@ -875,7 +879,21 @@ def verify_auth_brand(browser):
     expect(page.locator(".auth-entry p")).to_have_text("Account · plus")
     page.locator(".auth-close").click()
     expect(page.locator("#draft")).to_have_value("Preserve my draft")
-    assert all(method=="GET" for method in calls),calls
+    profile["identity"]=None
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.locator("#draft")).to_have_value("")
+    expect(page.locator("#draft")).to_be_enabled()
+    page.wait_for_function("JSON.parse(localStorage.getItem('cc.identity.v1')||'null')?.id==='recovered-visitor'")
+    profile["identity"]={"type":"user","id":"other-user","name":"Other"}
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.locator("#draft")).to_be_enabled()
+    expect(page.locator("#draft")).to_have_value("")
+    page.locator("#draft").fill("Other scope")
+    profile["identity"]={"type":"blacklist","id":"other-user"}
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.locator("#draft")).to_have_value("")
+    expect(page.locator("#draft")).to_be_disabled()
+    assert calls.count("POST")==1,calls
     context.close()
     print("Brand favicon, responsive sign-in, offline disabled state, visitor identity and loader passed")
 
@@ -907,7 +925,7 @@ def verify_settings_loader_layout(browser):
         expect(detail).to_have_attribute("title", long_name if i%2 else detail.inner_text())
         expect(account.locator("svg path")).to_have_attribute("d",paths["exit" if i%2 else "login"])
         rows=menu.locator(".item")
-        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","account"]
+        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","userDiagnosis","account"]
         expect(menu.locator('[data-act="diagnosisOpen"]')).to_have_count(0)
         assert menu.evaluate("el=>el.offsetWidth")<=252
         pop=menu.evaluate("el=>getComputedStyle(el).animationName")

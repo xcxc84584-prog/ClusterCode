@@ -28,7 +28,7 @@ const passwordStrings={
 };
 
 export const diagnosisLocalizationIssues=()=>[...localePackIssues(strings,12),...localePackIssues(passwordStrings,6)];
-export function mountDiagnosis({source=null,dataDefinitions,root=document.querySelector('#diagnosis')}={}){
+export function mountDiagnosis({source=null,dataDefinitions,localExecute,isLocalCommand,root=document.querySelector('#diagnosis')}={}){
   const $=id=>root.querySelector('#'+id),charts=$('diagCharts'),divider=$('diagDivider'),terminal=$('diagTerminal'),output=$('diagOutput'),input=$('diagInput'),prompt=$('diagPromptLine');
   const lang=get('lang','zh-TW'),t=strings[lang]||strings['zh-TW'];
   const passwordText=passwordStrings[lang]||passwordStrings['zh-TW'];
@@ -52,7 +52,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
     let text;
     try{text=typeof value==='string'?value:JSON.stringify(value,null,2)??'—';}catch{text='[Unserializable response]';}
     if(text.length>120000)text=text.slice(0,119900)+'\n[OUTPUT_LIMIT: request a smaller page using -Limit and -Cursor.]';
-    const node=document.createElement('span');if(kind)node.className=kind;
+    const node=document.createElement('span');if(kind)node.className=kind;else if(/^TIME\s+HASH\s+TYPE\s+BRANCH/.test(text))node.className='diag-version-table';
     node.textContent=text+'\n';output.append(node);entries.push({node,size:text.length+1});total+=text.length+1;
     while(entries.length>MAX_ENTRIES||total>MAX_OUTPUT){const old=entries.shift();old.node.remove();total-=old.size;}
     terminal.scrollTop=terminal.scrollHeight;
@@ -89,7 +89,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
   }
   const config=createPublicConfig({enabled:!!source?.remote});config.start();
   const progress=createInlineProgress($('diagProgress'),{delayMs:()=>config.snapshot().uiProgressDelayMs});
-  const core=createDiagnosis({source,dataDefinitions,onChartChange:updateChart});
+  const core=createDiagnosis({source,dataDefinitions,onChartChange:updateChart,localExecute,isLocalCommand});
   function readPassword(signal){return new Promise(resolve=>{
     if(signal?.aborted){resolve(null);return;}
     const dialog=document.createElement('dialog'),form=document.createElement('form'),heading=document.createElement('h2'),label=document.createElement('label'),field=document.createElement('input'),hint=document.createElement('p'),actions=document.createElement('div'),cancel=document.createElement('button'),submit=document.createElement('button');
@@ -135,7 +135,7 @@ export function mountDiagnosis({source=null,dataDefinitions,root=document.queryS
         try{
           if(isAdminLogin(line)&&!/^\s*\/?admin\s*$/i.test(line)&&!/^\s*\/?admin\s+-\?\s*$/i.test(line)){verifying=true;startProgress(passwordText[5]);}
           const result=await core.execute(line,{signal:controller.signal,readPassword:promptPassword});
-          if(controller.signal.aborted)break;
+          if(controller.signal.aborted){if(result?.committed===true)append(result);break;}
           if(result?.mode&&result?.identity){clear();core.resetChart();history=[];historyIndex=0;draft='';root.querySelector('.diag-prompt').textContent='['+result.mode.toUpperCase()+':'+result.identity.role.toUpperCase()+'] >';append(result);}else if(result?.clear)clear();else if(result!=null)append(result);
         }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:labels('diagCommandFailed')),'diag-error');}finally{job.update(++done);if(verifying){verifying=false;if(done<lines.length&&!controller.signal.aborted)startProgress(t[5]);}}
       }

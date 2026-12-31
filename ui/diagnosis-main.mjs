@@ -1,3 +1,10 @@
-import { mountDiagnosis } from './diagnosis-ui.mjs';
+import {mountDiagnosis} from './diagnosis-ui.mjs';
 import {createDiagnosisClient} from './diagnosis-client.mjs';
-mountDiagnosis({source:document.querySelector('meta[name="cc-auth-enabled"]')?createDiagnosisClient():null});
+import {createPublicConfig} from './global-config.mjs';
+import {createLogger} from './logger.mjs';
+import {createTelemetrySink} from './telemetry-client.mjs';
+import {createVersionCLI,isLocalCommand} from '../client/model/version-cli.mjs';
+const source=document.querySelector('meta[name="cc-auth-enabled"]')?createDiagnosisClient():null;
+const config=createPublicConfig({enabled:!!source});config.start();
+const logger=createLogger();if(source)logger.setSink(createTelemetrySink());
+mountDiagnosis({source,localExecute:createVersionCLI(()=>source?source.localScope():'static-preview',{policy:()=>config.snapshot(),onEvent:(event,details)=>logger.emit(event,{},details)}),isLocalCommand});

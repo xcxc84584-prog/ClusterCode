@@ -11,7 +11,7 @@ const tree=createModuleTree(config);
 const rules=[
  ['dcam/address/','address'],['dcam/data/','storage'],['providers/google/','account'],['providers/cloudflare/','net'],['providers/neon/','storage'],
  ['dcam/control/','parameter'],['dcam/module/','system'],['modules/database/','database'],['modules/iam/','iam'],['modules/diagnosis/','management'],['modules/net/','net'],['modules/task/','task'],
- ['ui/','ui'],['contracts/public/','public-contract'],['contracts/','contract'],
+ ['client/model/','client-model'],['client/data/','client-data'],['ui/','ui'],['contracts/public/','public-contract'],['contracts/','contract'],
  ['fabric/','fabric'],['config/','runtime'],['runtime/','runtime'],['infrastructure/','infrastructure'],
  ['backend/','entry']
 ];
@@ -32,7 +32,9 @@ export function allowed(from,to){
   if(!a||!b)return false;
   if(a==='public-contract')return b==='public-contract';
   if(a==='contract')return b==='contract'||b==='public-contract';
-  if(a==='ui')return b==='ui'||b==='public-contract';
+  if(a==='ui')return b==='ui'||b==='public-contract'||b==='client-model';
+  if(a==='client-model')return ['client-model','client-data','public-contract'].includes(b);
+  if(a==='client-data')return ['client-data','public-contract'].includes(b);
   if(b==='public-contract'||b==='contract')return true;
   if(composition[from]?.has(to))return true;
   if(to.startsWith('providers/')&&!from.startsWith('providers/'))return false;
@@ -54,13 +56,13 @@ export function importReferences(source){
   return {imports,errors};
 }
 function approvedExternal(from,spec){
-  if(['public-contract','ui'].includes(owner(from)))return false;
+  if(['public-contract','ui','client-model','client-data'].includes(owner(from)))return false;
   if(spec.startsWith('node:'))return isBuiltin(spec);
   return from.startsWith('providers/neon/')&&spec==='@neondatabase/serverless';
 }
 export function inspect(){
   const errors=[],graph=new Map();let count=0,edges=0;
-  for(const dir of ['backend','runtime','fabric','dcam','modules','providers','contracts','infrastructure','ui']){
+  for(const dir of ['backend','runtime','fabric','dcam','modules','providers','contracts','infrastructure','ui','client']){
     for(const path of files(resolve(root,dir))){
       count++;const from=relative(root,path).split(sep).join('/'),source=readFileSync(path,'utf8');graph.set(from,[]);
       let refs;try{refs=importReferences(source);}catch(error){errors.push(from+' parse error: '+error.message);continue;}

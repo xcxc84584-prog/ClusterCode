@@ -15,6 +15,7 @@ ASSETS.update({"ui/" + p.name: p for p in (ROOT / "ui").iterdir()
 
 ASSETS.update({"contracts/public/" + p.name: p for p in (ROOT / "contracts/public").glob("*.mjs") if p.is_file() and not p.is_symlink()})
 
+ASSETS.update({p.relative_to(ROOT).as_posix(): p for p in (ROOT / "client").rglob("*.mjs") if p.is_file() and not p.is_symlink()})
 ASSETS.update(VENDOR)
 
 class Handler(BaseHTTPRequestHandler):

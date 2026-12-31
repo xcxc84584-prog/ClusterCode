@@ -103,6 +103,9 @@ test('actual PostgreSQL IAM/runtime policy and task SQL migrations + fenced chec
  const completed=await store.taskSave({id,lease:other,revision:resumed.revision,state:'completed',checkpoint:{batches:3},leaseSeconds:120});assert.equal(completed.state,'completed');
  assert.equal((await store.taskStatus({id})).checkpoint.batches,3);
  const visitor=await store.visitor({hash:'test-digest',id:crypto.randomUUID(),days:7,touchMin:10,create:true,traceId:crypto.randomUUID()});assert.equal(visitor.kind,'visitor');
+ await postgresSql`UPDATE cc_iam_principal SET expires_at=now()-interval '1 minute' WHERE id=${visitor.id}::uuid`;
+ assert.equal(await store.visitor({hash:'test-digest',days:7,touchMin:10,create:false,touch:true,traceId:crypto.randomUUID()}),null);
+ const remaining=await postgresSql`SELECT id FROM cc_iam_principal WHERE id=${visitor.id}::uuid`;assert.equal(remaining.length,0);
 });
 
 test('cookie-free identity checks avoid SQL; concurrent visitor reads coalesce IAM policy reads',async()=>{
