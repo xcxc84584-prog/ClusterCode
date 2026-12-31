@@ -314,6 +314,13 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
         },
         outboxPut:entry=>transact(['metadata'],'readwrite',s=>s('metadata').put(entry,'outbox:'+entry.id)),
         outboxDelete:id=>transact(['metadata'],'readwrite',s=>s('metadata').delete('outbox:'+id)),
+        async recordAcknowledge(entry){
+          return transact(['metadata'],'readwrite',async s=>{
+            const store=s('metadata'),key='outbox:'+entry.id,old=await request(store.get(key));
+            if(old?.token!==entry.token)return false;
+            store.delete(key);return true;
+          });
+        },
 
         async measure({signal}={}){
           signal?.throwIfAborted();
@@ -383,7 +390,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
 
-        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[]}){
+        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[]}){
           return transact(stores,'readwrite',async s=>{
             const old=(await request(s('metadata').get('state')))??initial();
             if(old.generation!==expected){
@@ -419,6 +426,12 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
                 }
               }
             }
+            // Durable record journal and the local revision share one IDB transaction.
+            for(const [key,hash] of recordChanges){
+              const id='record:'+key;
+              metaStore.put({id,kind:'record',path:'virtual path/'+key,hash,token:crypto.randomUUID(),state:'queued',createdAt:Date.now()},'outbox:'+id);
+            }
+            for(const key of eraseRecords)metaStore.delete('outbox:record:'+key);
             for(const node of versions)s('versions').put(node,node.hash);
             for(const key of removeVersions)s('versions').delete(key);
             for(const key of removeValues)s('values').delete(key);

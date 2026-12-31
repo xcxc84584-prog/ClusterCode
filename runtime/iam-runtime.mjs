@@ -246,12 +246,12 @@ export function createIamRuntime({
       if(sharedControl)registry.replaceState(await readControl(ctx));
       return registry.invokeExtension(principal,id,args,{...ctx,actor:ctx.actor??principal});
     },
-    async runScheduled(){
-      await refreshPolicy();
-      const result=await invoke('task.cleanup.run',{});
+    async runScheduled(ctx={}){
+      await refreshPolicy(ctx);
+      const result=await invoke('task.cleanup.run',{},ctx);
       if(cloudStorage.configured){
-        await invoke('storage.cleanup.staging',{});
-        if(typeof primaryMeta?.jobClaim==='function')await invoke('task.storage.run',{maxJobs:4});
+        await invoke('storage.cleanup.staging',{},ctx);
+        if(typeof primaryMeta?.jobClaim==='function')await invoke('task.storage.run',{maxJobs:4},ctx);
       }
       return result;
     },

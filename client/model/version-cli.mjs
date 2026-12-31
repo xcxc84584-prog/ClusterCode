@@ -225,16 +225,18 @@ export function createVersionCLI(scope,options={}){
             const cloud=cloudClient();
             if(!flags.confirm){
               const result=await cloud.previewDelete(positional,{deviceId:options.deviceId??null,signal});
-              deletePlan={owner,plan:result.plan,paths:positional,expires:Date.parse(result.expiresAt)};
+              deletePlan={owner,plan:result.plan,paths:positional,expires:Date.parse(result.expiresAt),generation:(await local.inspect({signal})).generation};
               return {...result,next:'storage delete '+positional.map(p=>'"'+p+'"').join(' ')+' -Plan '+result.plan+' -Confirm'};
             }
             const planId=flags.plan??(deletePlan?.owner===owner?deletePlan.plan:null);
-            if(!planId)throw Error('CONFIRM_REQUIRED: preview delete plan first');
+            if(deletePlan?.plan===planId&&JSON.stringify([...new Set(deletePlan.paths)].sort())!==JSON.stringify([...new Set(positional)].sort()))throw Error('STALE_DELETE_PLAN');
+            if(!planId||!deletePlan||deletePlan.owner!==owner||deletePlan.plan!==planId||deletePlan.expires<Date.now()||deletePlan.generation!==(await local.inspect({signal})).generation)throw Error('CONFIRM_REQUIRED: preview delete plan first');
             deletePlan=null;
             const cloudRes=await cloud.confirmDelete(positional,{plan:planId,deviceId:options.deviceId??null,signal});
             const localRes=await local.permanentErase(positional,{signal});
             const sync=await createBlockSync(owner,options);
             try{await sync.eraseLedger(positional,{signal});}finally{sync.close();}
+            if(options.deviceId){const pending=(await cloud.ackDelete(options.deviceId,[],{signal})).pendingPaths??[];const targets=pending.filter(p=>positional.some(t=>p===t.slice(13)||p===t.slice(13)+'/.parts/'));await cloud.ackDelete(options.deviceId,targets,{signal});}
             return {cloud:cloudRes,local:localRes,externalBackupsNotice};
           }
           if(!flags.confirm){
@@ -243,7 +245,7 @@ export function createVersionCLI(scope,options={}){
             deletePlan={owner,plan:planId,paths:positional,expires:Date.now()+ttl};
             return {confirmRequired:true,plan:planId,paths:positional,scope:'local-only-preview',externalBackupsNotice};
           }
-          if(!deletePlan||deletePlan.owner!==owner||deletePlan.expires<Date.now()||(flags.plan&&flags.plan!==deletePlan.plan)){
+          if(!deletePlan||deletePlan.owner!==owner||deletePlan.expires<Date.now()||(flags.plan&&flags.plan!==deletePlan.plan)||JSON.stringify([...new Set(deletePlan.paths)].sort())!==JSON.stringify([...new Set(positional)].sort())){
             throw Error('STALE_DELETE_PLAN');
           }
           deletePlan=null;

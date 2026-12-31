@@ -93,6 +93,7 @@ BEGIN
     RAISE EXCEPTION 'manifest m2 publish failed: %', res;
   END IF;
 
+  UPDATE cc_storage_manifest SET replica_confirmed=true WHERE principal_id=owner AND manifest_id=m1;
   -- LRU dry-run should pick non-head historical m1, never pinned m3 or current head m2.
   res := cc_storage_lru_reclaim(owner, 100, true);
   IF jsonb_array_length(res->'candidates') <> 1 OR (res->'candidates'->0->>'manifestId') <> m1 THEN
@@ -109,13 +110,13 @@ BEGIN
   END IF;
 
   -- Also verify block-level historical reclaim & account generation tracking.
-  IF cc_storage_reserve(owner, op_a, 'chat/blk/0', repeat('3', 64), NULL, h_shared, 10) <> 'reserved' THEN
+  IF cc_storage_reserve(owner, op_a, 'chat/blk/0', repeat('3', 64), NULL, repeat('e',64), 10) <> 'reserved' THEN
     RAISE EXCEPTION 'block reserve failed';
   END IF;
   IF cc_storage_commit(owner, op_a) <> 'committed' THEN
     RAISE EXCEPTION 'block commit failed';
   END IF;
-  IF cc_storage_reserve(owner, op_b, 'chat/blk/0', repeat('4', 64), repeat('3', 64), h_shared, 12) <> 'reserved' THEN
+  IF cc_storage_reserve(owner, op_b, 'chat/blk/0', repeat('4', 64), repeat('3', 64), repeat('f',64), 12) <> 'reserved' THEN
     RAISE EXCEPTION 'block 2 reserve failed';
   END IF;
   IF cc_storage_commit(owner, op_b) <> 'committed' THEN
@@ -131,7 +132,12 @@ BEGIN
   SELECT * INTO acct FROM cc_storage_account WHERE principal_id = owner;
   INSERT INTO cc_storage_delete_plan(id, principal_id, generation, paths, preview, expires_at)
     VALUES (plan_del, owner, acct.generation, '["chat/room/m1"]'::jsonb, '{}'::jsonb, now() + interval '5 minutes');
-  res := cc_storage_delete_commit(owner, plan_del, job_del, 'dev-1');
+  res := cc_storage_delete_commit(owner, plan_del, job_del, 'dev-1','["chat/other"]'::jsonb);
+  IF res->>'state' <> 'STALE_DELETE_PLAN' THEN RAISE EXCEPTION 'mismatched delete scope accepted'; END IF;
+  IF cc_storage_path_matches('chat/roomA1/x','chat/room_1/') OR cc_storage_path_matches('chat/foo/bar','chat/foo') THEN
+    RAISE EXCEPTION 'nonliteral selector';
+  END IF;
+  res := cc_storage_delete_commit(owner, plan_del, job_del, 'dev-1','["chat/room/m1"]'::jsonb);
   IF res->>'state' <> 'pending_devices' OR NOT (res->'pendingDevices' ? 'dev-2') THEN
     RAISE EXCEPTION 'expected pending_devices with dev-2: %', res;
   END IF;
@@ -147,6 +153,7 @@ BEGIN
   END IF;
 
   -- Offline device dev-2 acknowledges erasure -> tombstone completes.
+  PERFORM cc_storage_delete_ack(owner, 'dev-1', ARRAY['chat/room/m1']);
   res := cc_storage_delete_ack(owner, 'dev-2', ARRAY['chat/room/m1']);
   IF EXISTS (SELECT 1 FROM cc_storage_tombstone WHERE principal_id = owner AND path = 'chat/room/m1' AND state <> 'completed') THEN
     RAISE EXCEPTION 'tombstone did not complete after dev-2 ack';

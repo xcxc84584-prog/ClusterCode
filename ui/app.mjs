@@ -342,15 +342,22 @@ export function mountApp({
     if(!authEnabled||!['user','member'].includes(identity?.type)||globalThis.navigator?.onLine===false)return;
     directoryAbort?.abort();
     const controller=directoryAbort=new AbortController();
-    const cloud=createCloudStorageClient({identityId:identity.id});
+    const cloud=createCloudStorageClient({identityId:identity.id}),progress=inlineProgress.start(t('loading'));
     void model.syncDirectoryFromCloud(cloud,{signal:controller.signal}).then(result=>{
       if(epoch!==storageEpoch||controller.signal.aborted||!result?.rooms?.length)return;
+      if(result.agents){
+        const merged=new Map([...agents.values()].map(a=>[a.id,a]));
+        for(const a of result.agents)if(!merged.has(a.id))merged.set(a.id,a);
+        agents=createAgentIndex([...merged.values()],{onChange:agentChanged});
+        for(const [id,row] of result.roomIndex??[])if(!persistedRooms.has(id))persistedRooms.set(id,row);
+      }
       for(const r of result.rooms){
         if(r.id&&!persistedRooms.has(r.id)&&!loadedRooms.has(r.id)){
           persistedRooms.set(r.id,{messages:0,draft:false,cloudOnly:true});
         }
       }
-    }).catch(()=>{});
+      render();
+    }).catch(error=>{if(epoch===storageEpoch&&!controller.signal.aborted){storageError=error.code??'STORAGE_UNAVAILABLE';storageNotice();}}).finally(()=>progress.finish());
   }
   function noteRoom(id){if(!localStorageModel)return;loadedRooms.delete(id);loadedRooms.add(id);void trimRooms();}
   async function trimRooms(){
@@ -1251,7 +1258,7 @@ export function mountApp({
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
@@ -1259,7 +1266,7 @@ export function mountApp({
       const recovered=await model.hydrateIndex();
       const initialId=recovered.agents[0]?.id??null;
       const limit=globalConfig.snapshot().chatWindowSize;
-      const firstWin=await model.hydrateRoomWindow(initialId,{limit});
+      const firstWin=await model.hydrateRoomWindow(initialId,{limit,localOnly:true});
       if(epoch!==storageEpoch||authEnabled&&(auth.getIdentity()?.id!==scope||auth.isBlocked())){await model.close();return;}
       localStorageModel=model;
       agents=createAgentIndex(recovered.agents,{onChange:agentChanged});

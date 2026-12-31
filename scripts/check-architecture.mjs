@@ -23,7 +23,7 @@ const composition={
  'runtime/iam-runtime.mjs':new Set(['modules/storage/service.mjs','modules/iam/telemetry.mjs','modules/task/cleanup.mjs','modules/task/storage-jobs.mjs','modules/database/identity-capability.mjs','modules/net/transport.mjs','modules/iam/service.mjs','providers/google/oidc.mjs','modules/net/gateway.mjs','modules/iam/diagnosis-identity.mjs','modules/diagnosis/engine.mjs','modules/net/diagnosis-gateway.mjs','modules/diagnosis/control.mjs','dcam/module/manifest-registry.mjs','modules/iam/edge-password.mjs']),
  'runtime/identity-profile.mjs':new Set(['dcam/address/identity-placement.mjs','dcam/address/routing.mjs','dcam/data/identity-router.mjs','providers/neon/identity-store.mjs']),
  'backend/cloudflare-worker.mjs':new Set(['providers/neon/storage-store.mjs','providers/cloudflare/storage.mjs','runtime/iam-runtime.mjs','runtime/identity-profile.mjs','providers/cloudflare/entry.mjs']),
- 'backend/railway-worker.mjs':new Set(['providers/neon/storage-store.mjs','providers/cloudflare/storage.mjs','modules/storage/service.mjs','modules/task/storage-jobs.mjs']),
+ 'backend/railway-worker.mjs':new Set(['providers/neon/storage-store.mjs','providers/cloudflare/storage.mjs','runtime/iam-runtime.mjs','runtime/identity-profile.mjs']),
  'runtime/system.mjs':new Set(['dcam/module/api-registry.mjs','dcam/control/reset-registry.mjs','runtime/ui-catalog.mjs']),
  'backend/admin.mjs':new Set(['modules/iam/admin-password.mjs','modules/iam/management.mjs','runtime/identity-profile.mjs','runtime/system.mjs','dcam/control/parameter-system.mjs','runtime/database-profile.mjs','ui/diagnosis-core.mjs','backend/admin-web.mjs','infrastructure/persistence/state-file.mjs'])
 };

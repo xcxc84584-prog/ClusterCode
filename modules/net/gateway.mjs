@@ -71,6 +71,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
               id:req.headers.get('X-CC-Operation'),
               expected:req.headers.get('X-CC-Expected')||null,
               hash:req.headers.get('X-CC-Hash'),
+              recordOrder:req.headers.has('X-CC-Order')?Number(req.headers.get('X-CC-Order')):null,
               bytes
             },sc));
           }
@@ -94,7 +95,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
               'file/download':['storage.file.download',32768],
               'file/delete':['storage.file.delete',32768],
               'file/delete/ack':['storage.delete.ack',32768],
-              'file/uploadrecover':['storage.file.uploadrecover',storageProtocol.blockBytes],
+              'file/uploadrecover':['storage.file.uploadrecover',storageProtocol.maxBackupJsonBytes],
               jobs:['storage.job.list',8192],
               'jobs/cancel':['storage.job.cancel',8192]
             };
@@ -106,14 +107,14 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
           return response(404,{code:'NOT_FOUND'});
         }catch(e){
           const codes={
-            INVALID_REQUEST:400,INVALID_PATH:400,INVALID_MANIFEST:400,
+            INVALID_REQUEST:400,INVALID_PATH:400,INVALID_MANIFEST:400,INVALID_BACKUP:400,BACKUP_LIMIT:413,
             BODY_LIMIT:413,PERMISSION_DENIED:403,QUOTA_UNAVAILABLE:403,
             QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,
             OPERATION_PENDING:409,OPERATION_EXPIRED:409,INDEX_SNAPSHOT_EXPIRED:409,
             STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,UNKNOWN_DELETE_PLAN:404,
-            AMBIGUOUS_PATH:409,MISSING_BLOCK:409,PATH_ERASED:410,
+            AMBIGUOUS_PATH:409,MISSING_BLOCK:409,REFERENCED_BLOCK:409,PATH_ERASED:410,
             NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503,
-            DIRECT_UPLOAD_UNCONFIGURED:503,CORRUPT_BLOCK:500
+            DIRECT_UPLOAD_UNCONFIGURED:503,DIRECT_VERIFICATION_UNAVAILABLE:503,DUPLICATE_BLOCK:409,CORRUPT_BLOCK:500
           };
           const code=Object.hasOwn(codes,e.code)?e.code:'STORAGE_UNAVAILABLE';
           try{audit({event:'storage.request.failed',outcome:'failed',traceId:ctx.traceId,code});}catch{}

@@ -117,7 +117,7 @@ export async function createBlockSync(identityId,{
     }
   }
 
-  async function push(path,{signal}={}){
+  async function push(path,{signal,recordOrder=null}={}){
     let r=await get(path);
     signal?.throwIfAborted();
     let op=r.pending;
@@ -128,14 +128,14 @@ export async function createBlockSync(identityId,{
         throw fail('REVISION_CONFLICT');
       }
       if(r.baseline?.local===r.local.hash)return {unchanged:true};
-      op={id:crypto.randomUUID(),hash:r.local.hash,bytes:r.local.bytes,expected:head?.revision??null};
+      op={id:crypto.randomUUID(),hash:r.local.hash,bytes:r.local.bytes,expected:head?.revision??null,recordOrder};
       signal?.throwIfAborted();
       await put(path,r,{pending:op});
     }
     if(await sha256(op.bytes)!==op.hash)throw fail('CORRUPT_LOCAL_BLOCK');
     const expectedRevision=await sha256(JSON.stringify([storagePath(path),op.id,op.expected,op.hash,op.bytes.length]));
     try{
-      const result=await cloud.commit(path,op.bytes,{expected:op.expected,id:op.id,signal});
+      const result=await cloud.commit(path,op.bytes,{expected:op.expected,id:op.id,recordOrder:op.recordOrder??null,signal});
       if(result.state!=='committed'||result.revision!==expectedRevision)throw fail('INVALID_COMMIT_ACK');
       await settle(path,op,result.revision);
       return result;
@@ -208,9 +208,14 @@ export async function createBlockSync(identityId,{
     const targets=paths.map(p=>p.startsWith('virtual path/')?p:'virtual path/'+p);
     const matches=p=>targets.some(t=>t.endsWith('/')?p.startsWith(t):p===t);
     if(it.syncList){
-      const rows=await it.syncList({limit:200,signal});
-      for(const row of rows){
-        if(matches(row.path)){await it.syncDelete(row.path);removed++;}
+      for(const target of targets){
+        if(!target.endsWith('/')){if(await it.syncGet(target)){await it.syncDelete(target);removed++;}continue;}
+        for(;;){
+          const rows=await it.syncList({prefix:target,limit:200,signal});
+          if(!rows.length)break;
+          for(const row of rows){if(matches(row.path)){await it.syncDelete(row.path);removed++;}}
+          if(rows.length<200)break;
+        }
       }
     }
     if(it.outboxList&&it.outboxDelete){
@@ -228,14 +233,13 @@ export async function createBlockSync(identityId,{
     const pending=ack?.pendingPaths??[];
     if(!pending.length)return {pendingPaths:[]};
     await eraseLedger(pending,{signal});
-    await cloud.ackDelete(deviceId,pending,{signal});
-    return {pendingPaths:pending,acknowledged:true};
+    return {pendingPaths:pending,acknowledged:false};
   }
 
   async function resumeOutbox({signal,onProgress,concurrency,now=Date.now,wait=ms=>new Promise(r=>setTimeout(r,ms))}={}){
     const start=Date.now();
     await reconcileErasures({signal}).catch(()=>{});
-    const items=(await listOutbox({signal})).sort((a,b)=>a.createdAt-b.createdAt);
+    const items=(await listOutbox({signal})).filter(e=>e.kind!=='record').sort((a,b)=>a.createdAt-b.createdAt);
     const cfg={...runtimePolicyDefaults,...policy()};
     const maxRetries=cfg.storageOutboxMaxRetries;
     const baseMs=cfg.storageOutboxBaseMs;
@@ -260,7 +264,7 @@ export async function createBlockSync(identityId,{
       }catch(e){
         if(e.code==='PATH_ERASED'){
           await eraseLedger([entry.path],{signal});
-          if(deviceId)await cloud.ackDelete(deviceId,[entry.path],{signal}).catch(()=>{});
+          // Local workspace erasure must be verified by the storage coordinator before ACK.
           await it.outboxDelete?.(entry.id);
           return;
         }

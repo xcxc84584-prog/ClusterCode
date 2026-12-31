@@ -1,3 +1,4 @@
+import {createRecordSync} from './record-sync.mjs';
 import {createLocalStorageModel} from './local-storage.mjs';
 import {createVirtualPathResolver} from '../../contracts/public/storage-apis.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
@@ -6,7 +7,9 @@ const part=v=>encodeURIComponent(v===null?'~draft':v);
 const roomPath=id=>'chat/'+part(id);
 
 export async function createChatStorage(scope,options={}){
-  const local=await createLocalStorageModel(scope,options);
+  let recordSync=null;
+  const local=await createLocalStorageModel(scope,{...options,onCloudDirty:()=>recordSync?.schedule()});
+  if(options.cloudEnabled)recordSync=await createRecordSync(scope,local,options);
   const stage=local.stage;
   let cachedAgents=[];
 
@@ -103,9 +106,18 @@ export async function createChatStorage(scope,options={}){
   async function hydrateRoomWindow(id,{
     limit=options.policy?.()?.chatWindowSize??runtimePolicyDefaults.chatWindowSize,
     before=null,
+    localOnly=false,
     signal
   }={}){
     const started=Date.now();
+    let cloudMore=false;
+    if(recordSync&&options.cloudEnabled&&!localOnly){
+      try{cloudMore=(await recordSync.window(id,{limit,before})).hasMore;}
+      catch(error){
+        options.onEvent?.('storage.window.load',{outcome:'failed',durationMs:Date.now()-started});
+        if(!(await local.readIndex({prefix:roomPath(id)+'/',signal})).size&&globalThis.navigator?.onLine!==false)throw error;
+      }
+    }
     const roomKey=part(id);
     const prefix='idx:msg:'+roomKey+':';
     let page=await local.indexPage({prefix,before,direction:'prev',limit,signal});
@@ -135,8 +147,8 @@ export async function createChatStorage(scope,options={}){
     return {
       messages,
       drafts:decoded.drafts,
-      oldestCursor:page.hasMore?page.nextCursor:null,
-      hasMore:page.hasMore,
+      oldestCursor:page.hasMore?page.nextCursor:cloudMore?page.rows.at(-1)?.key??null:null,
+      hasMore:page.hasMore||cloudMore,
       generation:page.generation
     };
   }
@@ -238,6 +250,12 @@ export async function createChatStorage(scope,options={}){
   // pages without downloading any message bodies or attachment payloads.
   async function syncDirectoryFromCloud(cloudClient,{signal,onProgress}={}){
     const start=Date.now();
+    if(recordSync){
+      const {pages}=await recordSync.directory({onProgress});
+      const recovered=await hydrateIndex({signal});
+      options.onEvent?.('storage.index.sync',{outcome:'ok',durationMs:Date.now()-start});
+      return {...recovered,pages,rooms:recovered.agents.map(a=>({id:a.id,cloudOnly:!recovered.roomIndex.has(a.id)}))};
+    }
     const rooms=new Map();
     let cursor=null,pages=0;
     do{
@@ -257,7 +275,7 @@ export async function createChatStorage(scope,options={}){
       onProgress?.(pages);
     }while(cursor&&pages<20);
     options.onEvent?.('storage.index.sync',{outcome:'ok',durationMs:Date.now()-start});
-    return {rooms:[...rooms.values()],pages};
+    return {rooms:[...rooms.values()],pages,nextCursor:cursor};
   }
 
   function resolver(){
@@ -279,6 +297,7 @@ export async function createChatStorage(scope,options={}){
 
   return {
     ...local,
+    close:async()=>{await recordSync?.close();await local.close();},
     agent,
     room,
     hydrate,

@@ -19,6 +19,16 @@ async function sha256Hex(value){
   return Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,'0')).join('');
 }
 
+function encodeBackupBytes(bytes){
+  let value='';
+  for(let i=0;i<bytes.length;i+=32768)value+=String.fromCharCode(...bytes.subarray(i,i+32768));
+  return btoa(value);
+}
+function decodeBackupBytes(value){
+  try{return Uint8Array.from(atob(value),c=>c.charCodeAt(0));}
+  catch{fail('INVALID_BACKUP','Invalid base64 material');}
+}
+
 function requireActor(ctx){
   const a=ctx.actor;
   if(!a||!uuidPattern.test(a.id)||a.type==='blacklist'){
@@ -44,6 +54,9 @@ function normalizeBulkPaths(paths){
     const rel=storagePath(raw,{root:false});
     const trailing=String(raw).endsWith('/')?'/':'';
     seen.add(rel+trailing);
+    // Record-owned immutable chunks are part of a file, not unrelated siblings.
+    if(!trailing&&/^(agents\/[^/]+|chat\/[^/]+\/(draft|(?:files|messages)\/[^/]+))$/.test(rel))seen.add(rel+'/.parts/');
+
   }
   return [...seen].sort();
 }
@@ -263,6 +276,7 @@ export function createStorageService({
     },
 
     'storage.cleanup.staging':async(_args,ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
       if(!configured)return {configured:false,processed:0,failed:0,directCleaned:0,prunedAborted:0};
       const limit=getPolicy().storagePageSize??storageProtocol.defaultPage;
       const rows=await db(s=>s.expired(limit,ctx),ctx);
@@ -287,7 +301,7 @@ export function createStorageService({
         for(const d of directs){
           try{
             await objectStore(o=>o.delete(d.objectKey),ctx);
-            await db(s=>s.releaseDirectQuota(d.owner,Number(d.size),ctx),ctx);
+            await db(s=>s.releaseDirectQuota(d.owner,d.id,ctx),ctx);
             directCleaned++;
           }catch{
             failed++;
@@ -303,6 +317,7 @@ export function createStorageService({
     },
 
     'storage.reconcile.orphans':async({prefix='accounts/',cursor=null,limit=100},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
       if(!configured)return {configured:false,scanned:0,orphansRemoved:0,nextCursor:null};
       const bounded=Math.max(1,Math.min(200,Number.isInteger(limit)?limit:100));
       const listing=await objectStore(o=>o.list?o.list(prefix,{cursor,limit:bounded}):{keys:[],nextCursor:null},ctx);
@@ -315,7 +330,7 @@ export function createStorageService({
       for(const item of candidates){
         if(referenced.has(item.key))continue;
         const ts=item.uploaded?Date.parse(item.uploaded):NaN;
-        if(Number.isFinite(ts)&&ts>cutoff)continue;
+        if(!Number.isFinite(ts)||ts>cutoff)continue;
         try{
           await objectStore(o=>o.delete(item.key),ctx);
           orphansRemoved++;
@@ -332,7 +347,7 @@ export function createStorageService({
       };
     },
 
-    'storage.index.page':async({prefix,after=null,limit,generation=null},ctx)=>{
+    'storage.index.page':async({prefix,after=null,limit,generation=null,chronological=false},ctx)=>{
       const {owner}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         const pageSize=limit??(getPolicy().storagePageSize??storageProtocol.defaultPage);
@@ -347,7 +362,7 @@ export function createStorageService({
         if(generation!==null&&(!Number.isSafeInteger(generation)||generation<0)){
           fail('INVALID_REQUEST','Invalid snapshot generation');
         }
-        return db(s=>s.page(owner,{prefix:p,after,limit:pageSize,generation},ctx),ctx);
+        return db(s=>s.page(owner,{prefix:p,after,limit:pageSize,generation,chronological:chronological===true},ctx),ctx);
       },ctx);
     },
 
@@ -356,7 +371,7 @@ export function createStorageService({
       return withFairness(owner,async()=>{
         const rel=storagePath(path);
         const r=await db(s=>s.find(owner,rel,null,ctx),ctx);
-        return {head:r?{revision:r.revision,hash:r.hash,size:r.size}:null};
+        return {head:r?{revision:r.revision,hash:r.hash,size:r.size,...(r.recordOrder==null?{}:{recordOrder:Number(r.recordOrder)})}:null};
       },ctx);
     },
 
@@ -376,7 +391,7 @@ export function createStorageService({
       },ctx);
     },
 
-    'storage.block.commit':async({path,id,expected=null,hash,bytes},ctx)=>{
+    'storage.block.commit':async({path,id,expected=null,hash,bytes,recordOrder=null},ctx)=>{
       const {owner,usage}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         const rel=storagePath(path);
@@ -384,6 +399,7 @@ export function createStorageService({
           typeof id!=='string'||!uuidPattern.test(id)||
           expected!==null&&!isStorageHash(expected)||
           !isStorageHash(hash)||
+          recordOrder!==null&&(!Number.isSafeInteger(recordOrder)||recordOrder<0)||
           !(bytes instanceof Uint8Array)||
           !bytes.length||
           bytes.length>storageProtocol.blockBytes||
@@ -392,7 +408,7 @@ export function createStorageService({
           fail('INVALID_REQUEST','Invalid block commit');
         }
         const revision=await sha256Hex(JSON.stringify([rel,id,expected,hash,bytes.length]));
-        const row={path:rel,id,expected,hash,revision,size:bytes.length};
+        const row={path:rel,id,expected,hash,revision,size:bytes.length,recordOrder};
         let state=await db(s=>s.reserve(owner,row,ctx),ctx);
         if(state==='QUOTA_EXCEEDED'){
           await handleQuotaWithLru(owner,usage,bytes.length,ctx);
@@ -476,6 +492,7 @@ export function createStorageService({
         if(!isStorageHash(hash)||!Number.isSafeInteger(size)||size<1||size>maxDirect){
           fail('INVALID_REQUEST','Direct upload exceeds limits or has invalid hash');
         }
+        if(size>16*storageProtocol.blockBytes)fail('DIRECT_VERIFICATION_UNAVAILABLE','Provider has no streaming checksum verification');
         const uploadId=crypto.randomUUID();
         const key=directKey(owner,uploadId);
         const ttl=storageProtocol.directUploadTtlSeconds;
@@ -490,7 +507,7 @@ export function createStorageService({
           const grant=await objectStore(o=>o.authorizeDirectUpload({key,size,hash,expiresAt}),ctx);
           return {uploadId,objectKey:key,hash,size,expiresAt,grant};
         }catch(error){
-          try{await db(s=>s.releaseDirectQuota(owner,size,{...ctx,signal:undefined}),{...ctx,signal:undefined});}catch{}
+          try{await db(s=>s.releaseDirectQuota(owner,uploadId,{...ctx,signal:undefined}),{...ctx,signal:undefined});}catch{}
           throw error;
         }
       },ctx);
@@ -509,7 +526,9 @@ export function createStorageService({
           fail('CORRUPT_BLOCK','Direct uploaded object missing or size mismatch');
         }
         // Stream/verify digest when within Worker memory limit (<=16 MiB)
-        if(expectedSize<=16*storageProtocol.blockBytes){
+        if(expectedSize>16*storageProtocol.blockBytes){
+          fail('DIRECT_VERIFICATION_UNAVAILABLE','Provider has no streaming checksum verification');
+        }else{
           const body=await objectStore(o=>o.get(row.objectKey,expectedSize),ctx);
           if(!body||await sha256Hex(body)!==row.hash){
             await objectStore(o=>o.delete(row.objectKey),ctx).catch(()=>{});
@@ -523,80 +542,124 @@ export function createStorageService({
     },
 
     'storage.file.download':async({paths},ctx)=>{
-      const {owner}=await requireAccess(ctx);
+      const {owner,usage}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         const normalized=normalizeBulkPaths(paths);
-        const store=await resolveMetadata(ctx);
-        const manifests=typeof store?.listManifestHistory==='function'
-          ?await db(s=>s.listManifestHistory(owner,normalized,ctx),ctx)
-          :[];
-        const blockRows=[];
-        for(const p of normalized){
-          const prefix=p.endsWith('/')?p:p;
-          let cursor=null;
-          do{
-            const page=await db(s=>s.page(owner,{prefix,after:cursor,limit:storageProtocol.maxPage},ctx),ctx);
-            for(const item of page.items){
-              if(p.endsWith('/')||item.path===p)blockRows.push(item);
-            }
-            cursor=page.nextCursor;
-          }while(cursor);
+        const blocks=await db(s=>s.listBlockHistory(owner,normalized,ctx),ctx);
+        const manifests=await db(s=>s.listManifestHistory(owner,normalized,ctx),ctx);
+        if(blocks.length+manifests.length>storageProtocol.maxBackupRecords)fail('BACKUP_LIMIT','Select a smaller batch');
+        let total=0;
+        async function material(key,size,hash){
+          total+=Number(size);
+          if(total>storageProtocol.maxBackupBytes)fail('BACKUP_LIMIT','Select a smaller batch');
+          const bytes=await objectStore(o=>o.get(key,Number(size)),ctx);
+          if(!bytes||bytes.length!==Number(size)||await sha256Hex(bytes)!==hash)fail('CORRUPT_BLOCK','Backup material missing or corrupt');
+          return encodeBackupBytes(bytes);
         }
-        return {
-          scope:'cloud-retained-history',
-          paths:normalized.map(p=>'virtual path/'+p),
-          manifests:manifests.map(m=>({...m,logicalBytes:Number(m.logicalBytes)})),
-          blocks:blockRows,
-          externalBackupsNotice
-        };
+        const exported=[];
+        for(const b of blocks){
+          const {operation,...row}=b;
+          exported.push({...row,recordOrder:b.recordOrder==null?null:Number(b.recordOrder),size:Number(b.size),data:await material(blockKey(owner,operation),b.size,b.hash)});
+        }
+        const blobs=[];
+        for(const hash of new Set(manifests.flatMap(m=>m.entries.map(e=>e.hash)))){
+          const b=await db(s=>s.findBackupMaterial(owner,hash,ctx),ctx);
+          if(!b)fail('MISSING_BLOCK','Referenced backup material missing');
+          blobs.push({hash,size:Number(b.size),data:await material(b.objectKey,b.size,hash)});
+        }
+        if((await db(s=>s.usage(owner,ctx),ctx)).generation!==usage.generation)fail('INDEX_SNAPSHOT_EXPIRED','Backup changed during export');
+        if(blocks.length+manifests.length+blobs.length>storageProtocol.maxBackupRecords)fail('BACKUP_LIMIT','Select a smaller batch');
+        const archive={format:'cc-cloud-backup-v2',scope:'cloud-retained-history',paths:normalized.map(p=>'virtual path/'+p),
+          manifests:manifests.map(m=>({...m,logicalBytes:Number(m.logicalBytes)})),blocks:exported,blobs,externalBackupsNotice};
+        if(encoder.encode(JSON.stringify(archive)).length>storageProtocol.maxBackupJsonBytes)fail('BACKUP_LIMIT','Select a smaller batch');
+        return archive;
       },ctx);
     },
 
     'storage.file.uploadrecover':async({target='virtual path/',backup,plan=null,confirm=false},ctx)=>{
-      const {owner}=await requireAccess(ctx);
+      const {owner,usage}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
-        storagePath(target,{root:true});
-        if(!backup||typeof backup!=='object'||!Array.isArray(backup.manifests)&&!Array.isArray(backup.blocks)){
-          fail('INVALID_REQUEST','Valid backup payload required');
+        // Relocation is not yet a supported restore operation. Never ignore target.
+        if(target!=='virtual path/')fail('INVALID_REQUEST','Restore requires original virtual paths');
+        if(backup?.format!=='cc-cloud-backup-v2'||!Array.isArray(backup.blocks)||!Array.isArray(backup.manifests)||!Array.isArray(backup.blobs)
+          ||!backup.blocks.length&&!backup.manifests.length||backup.blocks.length+backup.manifests.length+backup.blobs.length>storageProtocol.maxBackupRecords
+          ||encoder.encode(JSON.stringify(backup)).length>storageProtocol.maxBackupJsonBytes)fail('INVALID_BACKUP','Complete bounded archive required');
+        const paths=normalizeBulkPaths(backup.paths);
+        const matches=p=>paths.some(t=>p===t||t.endsWith('/')&&p.startsWith(t));
+        const digest=await sha256Hex(JSON.stringify({owner,target,backup}));
+        const binary=new Map();let total=0;
+        for(const row of [...backup.blocks,...backup.blobs]){
+          if(!isStorageHash(row.hash)||!Number.isSafeInteger(row.size)||row.size<1||typeof row.data!=='string')fail('INVALID_BACKUP','Malformed material');
+          total+=row.size;
+          if(total>storageProtocol.maxBackupBytes)fail('BACKUP_LIMIT','Select a smaller batch');
+          const bytes=decodeBackupBytes(row.data);
+          if(bytes.length!==row.size||await sha256Hex(bytes)!==row.hash)fail('CORRUPT_BLOCK','Backup checksum mismatch');
+          binary.set(row,bytes);
         }
-        const usage=await db(s=>s.usage(owner,ctx),ctx);
-        const digest=await sha256Hex(JSON.stringify({
-          manifests:backup.manifests??[],
-          blocks:backup.blocks??[]
-        }));
-        const previewPlan={
-          hash:digest,
-          generation:usage.generation??0,
-          manifests:(backup.manifests??[]).length,
-          blocks:(backup.blocks??[]).length,
-          target
-        };
+        const blobHashes=new Map(backup.blobs.map(b=>[b.hash,b.size]));
+        if(blobHashes.size!==backup.blobs.length)fail('INVALID_BACKUP','Duplicate blob');
+        const ids=new Set(),heads=new Set();
+        function validateRow(row,id){
+          if(!isStorageHash(id)||ids.has(id)||!matches(storagePath('virtual path/'+row.path))
+            ||typeof row.head!=='boolean'||!Number.isFinite(Date.parse(row.committedAt)))fail('INVALID_BACKUP','Invalid version row');
+          if(row.head&&heads.has(row.path))fail('INVALID_BACKUP','Duplicate head');
+          ids.add(id);if(row.head)heads.add(row.path);
+        }
+        for(const b of backup.blocks){validateRow(b,b.revision);if(b.size>storageProtocol.blockBytes||b.recordOrder!=null&&(!Number.isSafeInteger(b.recordOrder)||b.recordOrder<0))fail('INVALID_BACKUP','Invalid block metadata');}
+        ids.clear();heads.clear();
+        for(const m of backup.manifests){
+          validateRow(m,m.manifestId);validateManifest(m);
+          if(m.dependencies?.some(p=>!matches(String(p).replace(/^virtual path\//,''))))fail('INVALID_BACKUP','External manifest dependency');
+          if(m.entries.some(e=>blobHashes.get(e.hash)!==e.size))fail('MISSING_BLOCK','Manifest material missing');
+        }
         if(!confirm){
-          return {...previewPlan,confirmRequired:true,scope:'cloud-retained-history'};
+          const id=crypto.randomUUID();
+          await db(s=>s.createRestorePlan(owner,{id,digest,generation:usage.generation,ttlSeconds:getPolicy().controlPlanSeconds},ctx),ctx);
+          return {hash:id,generation:usage.generation,manifests:backup.manifests.length,blocks:backup.blocks.length,target,confirmRequired:true};
         }
-        if(plan!==digest){
-          fail('STALE_RESTORE_PLAN','Backup restore confirmation plan mismatch');
-        }
-        let restoredManifests=0,restoredBlocks=0;
-        const errors=[];
-        for(const m of backup.manifests??[]){
-          try{
-            const opId=crypto.randomUUID();
-            await handlers['storage.manifest.publish']({
-              manifest:m,id:opId,expected:m.parent??null,branch:m.branch??'recover'
-            },ctx);
-            restoredManifests++;
-          }catch(e){
-            errors.push({path:m?.path??null,code:e.code??'RESTORE_FAILED'});
+        if(!uuidPattern.test(plan??''))fail('STALE_RESTORE_PLAN','Invalid restore plan');
+        const stored=await db(s=>s.readRestorePlan(owner,plan,ctx),ctx);
+        if(!stored||stored.digest!==digest)fail('STALE_RESTORE_PLAN','Restore confirmation mismatch');
+        if(stored.result)return stored.result;
+        if(Number(stored.generation)!==usage.generation||Date.parse(stored.expiresAt)<=Date.now())fail('STALE_RESTORE_PLAN','Restore generation or expiry changed');
+        // Map retained ancestry into new immutable IDs. Missing older ancestors
+        // (already reclaimed in the source) start a retained-history root.
+        const archive={blocks:[],manifests:[],blobs:[]},staged=[];
+        async function mapVersions(rows,key,build){
+          const byId=new Map(rows.map(r=>[r[key],r])),mapped=new Map(),visiting=new Set();
+          async function visit(row){
+            if(mapped.has(row[key]))return mapped.get(row[key]);
+            if(visiting.has(row[key]))fail('INVALID_BACKUP','Cyclic version chain');
+            visiting.add(row[key]);
+            const parentRow=byId.get(row.parent);
+            if(parentRow&&parentRow.path!==row.path)fail('INVALID_BACKUP','Cross-path parent');
+            const parent=parentRow?await visit(parentRow):null;
+            const newId=await build(row,parent);
+            visiting.delete(row[key]);mapped.set(row[key],newId);return newId;
           }
+          for(const row of rows)await visit(row);
         }
-        return {
-          committed:errors.length===0,
-          restoredManifests,
-          restoredBlocks,
-          failed:errors,
-          scope:'cloud-retained-history'
-        };
+        await mapVersions(backup.blocks,'revision',async(b,parent)=>{
+          const operation=crypto.randomUUID(),revision=await sha256Hex(JSON.stringify([b.path,operation,parent,b.hash,b.size]));
+          const {data,...row}=b;archive.blocks.push({...row,operation,revision,parent});
+          staged.push([blockKey(owner,operation),binary.get(b)]);return revision;
+        });
+        for(const b of backup.blobs){
+          const objectKey='accounts/'+owner+'/restore/'+crypto.randomUUID();
+          archive.blobs.push({hash:b.hash,size:b.size,objectKey});staged.push([objectKey,binary.get(b)]);
+        }
+        await mapVersions(backup.manifests,'manifestId',async(m,parent)=>{
+          const operation=crypto.randomUUID(),valid=validateManifest(m);
+          const manifestId=await sha256Hex(JSON.stringify([valid.domain,valid.path,parent,operation,valid.entries,valid.dependencies,valid.logicalBytes]));
+          archive.manifests.push({...valid,parent,operation,manifestId,branch:m.branch??'main',head:m.head,pinned:Boolean(m.pinned),committedAt:m.committedAt});
+          return manifestId;
+        });
+        // Stage new immutable keys, then atomically publish metadata. Unknown DB
+        // outcomes must not delete potentially committed keys; orphan sweep owns them.
+        for(const [key,bytes] of staged){ctx.signal?.throwIfAborted();await objectStore(o=>o.put(key,bytes),ctx);}
+        const outcome=await db(s=>s.restoreArchive(owner,plan,digest,archive,ctx),ctx);
+        if(outcome?.state!=='committed')fail(outcome?.state??'STORAGE_UNAVAILABLE','Restore rejected');
+        return outcome;
       },ctx);
     },
 
@@ -632,14 +695,14 @@ export function createStorageService({
           fail('INVALID_REQUEST','Confirmed delete requires a valid plan UUID');
         }
         const jobId=crypto.randomUUID();
-        const result=await db(s=>s.commitDelete(owner,plan,jobId,dev,ctx),ctx);
-        if(!result||['UNKNOWN_DELETE_PLAN','STALE_DELETE_PLAN'].includes(result.state)){
+        const result=await db(s=>s.commitDelete(owner,plan,jobId,dev,normalized,ctx),ctx);
+        if(!result||!['completed','pending_devices','already_committed'].includes(result.state)){
           fail(result?.state??'STORAGE_UNAVAILABLE','Delete confirmation rejected');
         }
         const sweep=await deleteUnreferencedKeys(result.deleteKeys??[],ctx);
         return {
-          jobId,
-          status:result.state,
+          jobId:result.jobId??jobId,
+          status:result.state==='already_committed'?'pending_verification':sweep.failed?'pending_objects':result.state,
           erasedManifests:result.erasedManifests??0,
           erasedBlocks:result.erasedBlocks??0,
           deletedObjects:sweep.deleted,
@@ -686,13 +749,23 @@ export function createStorageService({
       return job;
     },
 
+    'storage.job.delete.objects':async({owner,keys},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
+      if(!uuidPattern.test(owner??'')||!Array.isArray(keys)||keys.length>200||keys.some(k=>typeof k!=='string'||!k.startsWith('accounts/'+owner+'/')))fail('INVALID_REQUEST','Invalid delete checkpoint');
+      const sweep=await deleteUnreferencedKeys(keys,ctx);
+      if(sweep.failed)fail('STORAGE_UNAVAILABLE','Pending object removal');
+      return sweep;
+    },
+
     'storage.job.claim':async({lease,leaseSeconds=120},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
       if(typeof lease!=='string'||!uuidPattern.test(lease))fail('INVALID_REQUEST','Invalid lease ID');
       if(!configured)return null;
       return db(s=>s.jobClaim(lease,leaseSeconds,ctx),ctx);
     },
 
     'storage.job.save':async({id,lease,revision,state,checkpoint,result,errorCode,leaseSeconds=120},ctx)=>{
+      if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
       if(typeof id!=='string'||!uuidPattern.test(id)||typeof lease!=='string'||!uuidPattern.test(lease)){
         fail('INVALID_REQUEST','Invalid job lease');
       }

@@ -7,6 +7,9 @@ export const storageProtocol=Object.freeze({
   maxManifestBlocks:16384,
   directUploadTtlSeconds:900,
   maxBulkPaths:256,
+  maxBackupRecords:256,
+  maxBackupBytes:4*1048576,
+  maxBackupJsonBytes:8*1048576,
   maxPathLength:2048
 });
 
@@ -267,9 +270,9 @@ const sm={allowedIdentities:['sapi','mapi'],defaultIdentity:'sapi'};
 
 export const storageContracts=[
   c('storage.account.usage','Read authoritative account cloud quota and byte breakdown.',{},'usage',{},{transport:'http',...sm}),
-  c('storage.index.page','Read a bounded cloud virtual path index page with snapshot generation.',{prefix:'virtual path/...',after:'string?',limit:'integer?',generation:'integer?'},{items:'head[]',nextCursor:'string|null',generation:'integer'},{prefix:'virtual path/chat/',limit:50},{transport:'http',...sm}),
+  c('storage.index.page','Read a bounded cloud virtual path index page with snapshot generation.',{prefix:'virtual path/...',after:'string?',limit:'integer?',generation:'integer?',chronological:'boolean?'},{items:'head[]',nextCursor:'string|null',generation:'integer'},{prefix:'virtual path/chat/',limit:50},{transport:'http',...sm}),
   c('storage.scope.head','Read a current cloud block head without reading payload.',{path:'virtual path/...'},{head:'revision|null'},{path:'virtual path/chat/id/block/1'},{transport:'http',...sm}),
-  c('storage.block.commit','Commit a verified bounded data block using expected cloud head.',{path:'virtual path/...',expected:'revision|null',id:'uuid',hash:'SHA256',bytes:'binary'},{revision:'hash',state:'committed'},{path:'virtual path/chat/id/block/1',expected:null},{transport:'stream'}),
+  c('storage.block.commit','Commit a verified bounded data block using expected cloud head.',{path:'virtual path/...',expected:'revision|null',id:'uuid',hash:'SHA256',bytes:'binary',recordOrder:'integer?'},{revision:'hash',state:'committed'},{path:'virtual path/chat/id/block/1',expected:null},{transport:'stream'}),
   c('storage.block.read','Download a verified current or historical owned block.',{path:'virtual path/...',revision:'hash?'},'binary',{path:'virtual path/chat/id/block/1'},{transport:'stream'}),
   c('storage.manifest.publish','Atomically publish a domain manifest with CAS, blob refcounting, and quota checks.',{manifest:'manifest',id:'uuid',expected:'manifestId|null',pinned:'boolean?'},{manifestId:'hash',generation:'integer',state:'committed'},{id:'<uuid>',expected:null},{transport:'http'}),
   c('storage.manifest.read','Read a current or historical manifest without downloading block payloads.',{path:'virtual path/...',manifestId:'hash?'},'manifest',{path:'virtual path/chat/room/'},{transport:'http',...sm}),
@@ -289,6 +292,7 @@ export const storageContracts=[
   c('storage.job.status','Read status and checkpoint of an owned durable storage job.',{id:'uuid'},'job status',{id:'<uuid>'},{transport:'http',...sm}),
   c('storage.job.list','List recent owned durable storage jobs.',{limit:'integer?'},'job list',{limit:20},{transport:'http',...sm}),
   c('storage.job.cancel','Cancel a queued or running owned durable storage job.',{id:'uuid'},'job status',{id:'<uuid>'},{transport:'http'}),
+  c('storage.job.delete.objects','Remove account-scoped keys from a durable delete checkpoint.',{owner:'uuid',keys:'array'},'delete counters',{}),
   c('storage.job.claim','Claim a lease-protected durable storage job for background execution.',{lease:'uuid',leaseSeconds:'integer?'},'job or null',{lease:'<uuid>'}),
   c('storage.job.save','Commit a checkpoint or terminal status for a claimed storage job.',{id:'uuid',lease:'uuid',revision:'integer',state:'string',checkpoint:'object?',result:'object?',errorCode:'string?'},'job or null',{id:'<uuid>',lease:'<uuid>',revision:1,state:'running'}),
   localApi('storage.sync.observe','observe','Compare persisted local and remote baselines for one block or manifest without loading cloud bytes.',{path:'virtual path/...'},'sync state',{path:'virtual path/chat/id/block/1'},null),

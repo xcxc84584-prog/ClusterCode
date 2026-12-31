@@ -30,9 +30,9 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
   return {
     usage:({signal}={})=>json('usage',undefined,signal),
 
-    page:(prefix='virtual path/',{after=null,limit=storageProtocol.defaultPage,generation=null,signal}={})=>{
+    page:(prefix='virtual path/',{after=null,limit=storageProtocol.defaultPage,generation=null,chronological=false,signal}={})=>{
       storagePath(prefix,{root:true});
-      return json('index',{prefix,after,limit,generation},signal);
+      return json('index',{prefix,after,limit,generation,chronological},signal);
     },
 
     head:(path,{signal}={})=>{
@@ -77,7 +77,7 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
     jobList:(limit=20,{signal}={})=>json('jobs?limit='+encodeURIComponent(String(limit)),undefined,signal),
     jobCancel:(id,{signal}={})=>json('jobs/cancel',{id},signal),
 
-    async commit(path,bytes,{expected=null,id=crypto.randomUUID(),signal}={}){
+    async commit(path,bytes,{expected=null,id=crypto.randomUUID(),recordOrder=null,signal}={}){
       storagePath(path);
       if(!(bytes instanceof Uint8Array)||bytes.byteLength>storageProtocol.blockBytes||!bytes.byteLength){
         throw Error('Invalid block');
@@ -89,7 +89,8 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
         'X-CC-Path':encodeURIComponent(path),
         'X-CC-Expected':expected??'',
         'X-CC-Operation':id,
-        'X-CC-Hash':hash
+        'X-CC-Hash':hash,
+        ...(recordOrder===null?{}:{'X-CC-Order':String(recordOrder)})
       };
       const response=await fetcher('/api/storage/block',{
         method:'POST',

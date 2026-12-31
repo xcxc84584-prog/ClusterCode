@@ -42,7 +42,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       };
     },
 
-    async page(owner,{prefix,after,limit,generation=null},ctx){
+    async page(owner,{prefix,after,limit,generation=null,chronological=false},ctx){
       const sql=sqlFor(ctx);
       const acct=first(await sql`
         SELECT COALESCE(generation,0)::text AS generation
@@ -53,7 +53,16 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
         throw Object.assign(Error('Storage index snapshot expired'),{code:'INDEX_SNAPSHOT_EXPIRED'});
       }
       const upper=prefix===''?'':prefix.slice(0,-1)+'0';
-      const rows=await sql`
+      const rows=chronological?await sql`
+        SELECT h.path,h.revision,b.hash,b.size,b.record_order AS "recordOrder"
+        FROM cc_storage_head h JOIN cc_storage_block b ON b.principal_id=h.principal_id AND b.revision=h.revision
+        WHERE h.principal_id=${owner}::uuid AND starts_with(h.path,${prefix}) AND b.record_order IS NOT NULL
+          AND (${after}::text IS NULL OR (b.record_order,h.path)<(
+            SELECT cb.record_order,ch.path FROM cc_storage_head ch JOIN cc_storage_block cb
+              ON cb.principal_id=ch.principal_id AND cb.revision=ch.revision WHERE ch.principal_id=${owner}::uuid AND ch.path=${after}
+          ))
+        ORDER BY b.record_order DESC,h.path DESC LIMIT ${limit+1}
+      `:await sql`
         SELECT h.path,h.revision,b.hash,b.size
         FROM cc_storage_head h
         JOIN cc_storage_block b ON b.principal_id=h.principal_id AND b.revision=h.revision
@@ -75,7 +84,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
     async find(owner,path,revision,ctx){
       const sql=sqlFor(ctx);
       return first(await sql`
-        SELECT b.operation,b.revision,b.hash,b.size
+        SELECT b.operation,b.revision,b.hash,b.size,b.record_order::text AS "recordOrder"
         FROM cc_storage_block b
         WHERE b.principal_id=${owner}::uuid
           AND b.path=${path}
@@ -111,7 +120,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
     async reserve(owner,b,ctx){
       const sql=sqlFor(ctx);
       return status(await sql`
-        SELECT cc_storage_reserve(${owner}::uuid,${b.id}::uuid,${b.path},${b.revision},${b.expected},${b.hash},${b.size}) AS state
+        SELECT cc_storage_reserve(${owner}::uuid,${b.id}::uuid,${b.path},${b.revision},${b.expected},${b.hash},${b.size},${b.recordOrder??null}::bigint) AS state
       `);
     },
 
@@ -160,19 +169,53 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       `);
     },
 
+    async listBlockHistory(owner,paths,ctx){
+      const sql=sqlFor(ctx);
+      return sql`
+        SELECT b.path,b.revision,b.parent,b.hash,b.size,b.operation,b.record_order::text AS "recordOrder",b.committed_at AS "committedAt",
+               EXISTS(SELECT 1 FROM cc_storage_head h WHERE h.principal_id=b.principal_id AND h.revision=b.revision) AS head
+        FROM cc_storage_block b WHERE b.principal_id=${owner}::uuid AND b.state='committed'
+          AND EXISTS(SELECT 1 FROM unnest(${paths}::text[]) t(target) WHERE cc_storage_path_matches(b.path,t.target))
+        ORDER BY b.committed_at,b.revision LIMIT 257
+      `;
+    },
+    async findBackupMaterial(owner,hash,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`
+        SELECT object_key AS "objectKey",size FROM cc_storage_blob
+        WHERE principal_id=${owner}::uuid AND hash=${hash} AND state='committed'
+        UNION ALL SELECT 'accounts/'||principal_id::text||'/blocks/'||operation::text,size
+        FROM cc_storage_block WHERE principal_id=${owner}::uuid AND hash=${hash} AND state='committed' LIMIT 1
+      `);
+    },
+    async createRestorePlan(owner,{id,digest,generation,ttlSeconds},ctx){
+      const sql=sqlFor(ctx);
+      await sql`INSERT INTO cc_storage_restore_plan(id,principal_id,digest,generation,expires_at)
+        VALUES(${id}::uuid,${owner}::uuid,${digest},${generation},now()+${ttlSeconds}*interval '1 second')`;
+    },
+    async readRestorePlan(owner,id,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT digest,generation::text AS generation,expires_at AS "expiresAt",result
+        FROM cc_storage_restore_plan WHERE principal_id=${owner}::uuid AND id=${id}::uuid`);
+    },
+    async restoreArchive(owner,id,digest,archive,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_restore_archive(${owner}::uuid,${id}::uuid,${digest},${JSON.stringify(archive)}::jsonb) AS result`)?.result;
+    },
     async listManifestHistory(owner,paths,ctx){
       const sql=sqlFor(ctx);
       return sql`
         SELECT manifest_id AS "manifestId",path,domain,parent,branch,display_name AS "displayName",
-               entries,dependencies,logical_bytes::text AS "logicalBytes",committed_at AS "committedAt"
+               entries,dependencies,logical_bytes::text AS "logicalBytes",committed_at AS "committedAt",pinned,
+               EXISTS(SELECT 1 FROM cc_storage_manifest_head h WHERE h.principal_id=cc_storage_manifest.principal_id AND h.manifest_id=cc_storage_manifest.manifest_id) AS head
         FROM cc_storage_manifest
         WHERE principal_id=${owner}::uuid
           AND state='committed'
           AND EXISTS (
             SELECT 1 FROM unnest(${paths}::text[]) AS t(target)
-            WHERE path=t.target OR (t.target LIKE '%/' AND path LIKE t.target||'%') OR path LIKE t.target||'/%'
+            WHERE cc_storage_path_matches(path,t.target)
           )
-        ORDER BY committed_at ASC
+        ORDER BY committed_at ASC,manifest_id LIMIT 257
       `;
     },
 
@@ -193,6 +236,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
 
     async registerDevice(owner,deviceId,ctx){
       const sql=sqlFor(ctx);
+      await sql`INSERT INTO cc_storage_account(principal_id) VALUES(${owner}::uuid) ON CONFLICT DO NOTHING`;
       await sql`
         INSERT INTO cc_storage_device(principal_id,device_id,last_seen_at)
         VALUES(${owner}::uuid,${deviceId},now())
@@ -202,6 +246,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
 
     async createDeletePlan(owner,plan,ctx){
       const sql=sqlFor(ctx);
+      await sql`INSERT INTO cc_storage_account(principal_id) VALUES(${owner}::uuid) ON CONFLICT DO NOTHING`;
       const acct=first(await sql`
         SELECT COALESCE(generation,0)::text AS generation
         FROM cc_storage_account WHERE principal_id=${owner}::uuid
@@ -215,11 +260,11 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
         SELECT
           (SELECT count(*)::int FROM cc_storage_manifest WHERE principal_id=${owner}::uuid AND EXISTS(
             SELECT 1 FROM unnest(${plan.paths}::text[]) AS t(target)
-            WHERE path=t.target OR (t.target LIKE '%/' AND path LIKE t.target||'%') OR path LIKE t.target||'/%'
+            WHERE cc_storage_path_matches(path,t.target)
           )) AS manifests,
           (SELECT count(*)::int FROM cc_storage_block WHERE principal_id=${owner}::uuid AND EXISTS(
             SELECT 1 FROM unnest(${plan.paths}::text[]) AS t(target)
-            WHERE path=t.target OR (t.target LIKE '%/' AND path LIKE t.target||'%') OR path LIKE t.target||'/%'
+            WHERE cc_storage_path_matches(path,t.target)
           )) AS blocks
       `);
       const preview={...plan.preview,counts,devices};
@@ -232,10 +277,10 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       return {id:plan.id,generation,preview};
     },
 
-    async commitDelete(owner,planId,jobId,actorDevice,ctx){
+    async commitDelete(owner,planId,jobId,actorDevice,paths,ctx){
       const sql=sqlFor(ctx);
       return first(await sql`
-        SELECT cc_storage_delete_commit(${owner}::uuid,${planId}::uuid,${jobId}::uuid,${actorDevice??null}) AS result
+        SELECT cc_storage_delete_commit(${owner}::uuid,${planId}::uuid,${jobId}::uuid,${actorDevice??null},${JSON.stringify(paths)}::jsonb) AS result
       `)?.result;
     },
 
@@ -273,23 +318,23 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
     async expiredDirectUploads(limit,ctx){
       const sql=sqlFor(ctx);
       return sql`
-        UPDATE cc_storage_direct_upload
-        SET state='aborted'
-        WHERE id IN (
-          SELECT id FROM cc_storage_direct_upload
-          WHERE state='reserved' AND expires_at<=now()
-          ORDER BY expires_at LIMIT ${limit}
-        )
-        RETURNING principal_id AS owner,id,object_key AS "objectKey",size::text AS size
+        SELECT principal_id AS owner,id,object_key AS "objectKey",size::text AS size
+        FROM cc_storage_direct_upload WHERE state='reserved' AND expires_at<=now()
+        ORDER BY expires_at LIMIT ${limit}
       `;
     },
 
-    async releaseDirectQuota(owner,size,ctx){
+    async releaseDirectQuota(owner,id,ctx){
       const sql=sqlFor(ctx);
       await sql`
+        WITH released AS (
+          UPDATE cc_storage_direct_upload SET state='aborted'
+          WHERE principal_id=${owner}::uuid AND id=${id}::uuid AND state='reserved'
+          RETURNING size
+        )
         UPDATE cc_storage_account
-        SET reserved_bytes=GREATEST(0,reserved_bytes-${size}::bigint)
-        WHERE principal_id=${owner}::uuid
+        SET reserved_bytes=GREATEST(0,reserved_bytes-(SELECT size FROM released))
+        WHERE principal_id=${owner}::uuid AND EXISTS(SELECT 1 FROM released)
       `;
     },
 
@@ -366,7 +411,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       return first(await sql`
         UPDATE cc_storage_job
         SET state='cancelled',lease_id=NULL,lease_until=NULL,updated_at=now()
-        WHERE id=${id}::uuid AND principal_id=${owner}::uuid AND state IN ('queued','paused','running')
+        WHERE id=${id}::uuid AND principal_id=${owner}::uuid AND kind<>'bulk_delete' AND state IN ('queued','paused','running')
         RETURNING id,kind,state,revision,updated_at AS "updatedAt"
       `);
     },
@@ -409,7 +454,7 @@ export function createShardedStorageStore(shards){
   };
   const ownerOps=[
     'usage','page','find','lru','reserve','commit','cancel','release',
-    'publishManifest','readManifest','listManifestHistory','touchLru','planLru','reclaimLru',
+    'publishManifest','readManifest','listManifestHistory','listBlockHistory','findBackupMaterial','createRestorePlan','readRestorePlan','restoreArchive','touchLru','planLru','reclaimLru',
     'registerDevice','createDeletePlan','commitDelete','ackDelete',
     'authorizeDirect','getDirect','finalizeDirect','releaseDirectQuota',
     'jobCreate','jobStatus','jobList','jobCancel'
@@ -434,6 +479,10 @@ export function createShardedStorageStore(shards){
         if(job)return job;
       }
       return null;
+    },
+    async jobSave(args,ctx){
+      const rows=await Promise.all(shards.map(s=>s.jobSave(args,ctx)));
+      return rows.find(Boolean)??null;
     },
     async listReferencedObjectKeys(keys,ctx){
       const sets=await Promise.all(shards.map(s=>s.listReferencedObjectKeys(keys,ctx)));

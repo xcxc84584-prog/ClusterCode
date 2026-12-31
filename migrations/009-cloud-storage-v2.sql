@@ -132,6 +132,17 @@ CREATE INDEX IF NOT EXISTS cc_storage_job_claim_idx
   ON cc_storage_job(state, lease_until, created_at)
   WHERE state IN ('queued', 'paused', 'running');
 
+-- One literal selector for every storage operation. A trailing slash is
+-- explicitly a directory; %, _ and other characters remain literal.
+CREATE OR REPLACE FUNCTION cc_storage_path_matches(p_path text, p_target text)
+RETURNS boolean LANGUAGE sql IMMUTABLE STRICT AS $$
+ SELECT p_path = p_target OR (right(p_target,1) = '/' AND starts_with(p_path,p_target))
+$$;
+
+ALTER TABLE cc_storage_block ADD COLUMN IF NOT EXISTS record_order bigint CHECK(record_order>=0);
+CREATE INDEX IF NOT EXISTS cc_storage_block_record_order_idx ON cc_storage_block(principal_id,record_order DESC,path) WHERE record_order IS NOT NULL;
+DROP FUNCTION IF EXISTS cc_storage_reserve(uuid,uuid,text,text,text,text,integer);
+
 -- Update block reserve/commit to respect erasure tombstones and update v2 accounting.
 CREATE OR REPLACE FUNCTION cc_storage_reserve(
   p_owner uuid,
@@ -140,7 +151,8 @@ CREATE OR REPLACE FUNCTION cc_storage_reserve(
   p_rev text,
   p_parent text,
   p_hash text,
-  p_size integer
+  p_size integer,
+  p_order bigint DEFAULT NULL
 ) RETURNS text LANGUAGE plpgsql AS $$
 DECLARE
   a cc_storage_account%ROWTYPE;
@@ -155,15 +167,14 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM cc_storage_tombstone t
     WHERE t.principal_id = p_owner
-      AND (p_path = t.path OR (t.path LIKE '%/' AND p_path LIKE t.path || '%') OR p_path LIKE t.path || '/%')
+      AND cc_storage_path_matches(p_path,t.path)
       AND p_parent IS NULL
-      AND t.state = 'pending_devices'
   ) THEN
     RETURN 'PATH_ERASED';
   END IF;
   SELECT * INTO b FROM cc_storage_block WHERE principal_id = p_owner AND operation = p_op;
   IF FOUND THEN
-    IF b.revision <> p_rev OR b.path <> p_path OR b.hash <> p_hash OR b.size <> p_size OR b.parent IS DISTINCT FROM p_parent THEN
+    IF b.revision <> p_rev OR b.path <> p_path OR b.hash <> p_hash OR b.size <> p_size OR b.parent IS DISTINCT FROM p_parent OR b.record_order IS DISTINCT FROM p_order THEN
       RETURN 'OPERATION_CONFLICT';
     END IF;
     IF b.state = 'committed' THEN RETURN 'committed'; END IF;
@@ -172,8 +183,8 @@ BEGIN
   SELECT revision INTO h FROM cc_storage_head WHERE principal_id = p_owner AND path = p_path;
   IF h IS DISTINCT FROM p_parent THEN RETURN 'REVISION_CONFLICT'; END IF;
   IF a.used_bytes + a.reserved_bytes + p_size > q THEN RETURN 'QUOTA_EXCEEDED'; END IF;
-  INSERT INTO cc_storage_block(principal_id, operation, path, revision, parent, hash, size, state)
-  VALUES (p_owner, p_op, p_path, p_rev, p_parent, p_hash, p_size, 'reserved');
+  INSERT INTO cc_storage_block(principal_id, operation, path, revision, parent, hash, size, state, record_order)
+  VALUES (p_owner, p_op, p_path, p_rev, p_parent, p_hash, p_size, 'reserved', p_order);
   UPDATE cc_storage_account SET reserved_bytes = reserved_bytes + p_size WHERE principal_id = p_owner;
   RETURN 'reserved';
 END $$;
@@ -251,9 +262,8 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM cc_storage_tombstone t
     WHERE t.principal_id = p_owner
-      AND (p_path = t.path OR (t.path LIKE '%/' AND p_path LIKE t.path || '%') OR p_path LIKE t.path || '/%')
+      AND cc_storage_path_matches(p_path,t.path)
       AND p_parent IS NULL
-      AND t.state = 'pending_devices'
   ) THEN
     RETURN jsonb_build_object('state', 'PATH_ERASED');
   END IF;
@@ -280,9 +290,9 @@ BEGIN
     blob_hash := entry->>'hash';
     blob_size := COALESCE((entry->>'size')::bigint, 0);
     IF NOT EXISTS (
-      SELECT 1 FROM cc_storage_blob WHERE principal_id = p_owner AND hash = blob_hash AND state = 'committed'
+      SELECT 1 FROM cc_storage_blob WHERE principal_id = p_owner AND hash = blob_hash AND size=blob_size AND state = 'committed'
     ) AND NOT EXISTS (
-      SELECT 1 FROM cc_storage_block WHERE principal_id = p_owner AND hash = blob_hash AND state = 'committed'
+      SELECT 1 FROM cc_storage_block WHERE principal_id = p_owner AND hash = blob_hash AND size=blob_size AND state = 'committed'
     ) THEN
       RETURN jsonb_build_object('state', 'MISSING_BLOCK', 'hash', blob_hash);
     END IF;
@@ -356,19 +366,26 @@ DECLARE
 BEGIN
   INSERT INTO cc_storage_account(principal_id) VALUES (p_owner) ON CONFLICT DO NOTHING;
   SELECT * INTO a FROM cc_storage_account WHERE principal_id = p_owner FOR UPDATE;
+  IF NOT p_dry_run AND NOT a.lru_enabled THEN
+    RETURN jsonb_build_object('reclaimedBytes',0,'candidates','[]'::jsonb,'deleteKeys','[]'::jsonb);
+  END IF;
 
   FOR cand IN
-    SELECT m.manifest_id, m.path, m.logical_bytes, m.last_accessed_at, m.entries
+    SELECT m.manifest_id, m.path, m.logical_bytes, m.last_accessed_at, m.entries,
+      (SELECT COALESCE(sum(b.size),0) FROM cc_storage_blob b WHERE b.principal_id=m.principal_id AND b.ref_count=1 AND NOT b.pinned AND m.entries @> jsonb_build_array(jsonb_build_object('hash',b.hash))) AS physical_bytes
     FROM cc_storage_manifest m
     LEFT JOIN cc_storage_manifest_head h
       ON h.principal_id = m.principal_id AND h.manifest_id = m.manifest_id
     WHERE m.principal_id = p_owner
       AND m.state = 'committed'
       AND m.pinned = false
-      AND (h.manifest_id IS NULL OR m.replica_confirmed = true)
+      AND m.replica_confirmed = true
+      AND h.manifest_id IS NULL
     ORDER BY m.last_accessed_at ASC, m.committed_at ASC
+    LIMIT 200
   LOOP
     EXIT WHEN p_needed_bytes > 0 AND reclaimed >= p_needed_bytes;
+    CONTINUE WHEN cand.physical_bytes=0;
     candidates := candidates || jsonb_build_array(jsonb_build_object(
       'kind', 'manifest',
       'manifestId', cand.manifest_id,
@@ -376,7 +393,7 @@ BEGIN
       'logicalBytes', cand.logical_bytes,
       'lastAccessedAt', cand.last_accessed_at
     ));
-    reclaimed := reclaimed + cand.logical_bytes;
+    reclaimed := reclaimed + cand.physical_bytes;
     IF NOT p_dry_run THEN
       UPDATE cc_storage_manifest SET state = 'reclaimed'
         WHERE principal_id = p_owner AND manifest_id = cand.manifest_id;
@@ -415,7 +432,13 @@ BEGIN
       WHERE b.principal_id = p_owner
         AND b.state = 'committed'
         AND h.revision IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM cc_storage_manifest m
+          WHERE m.principal_id=b.principal_id AND m.state='committed'
+            AND m.entries @> jsonb_build_array(jsonb_build_object('hash',b.hash))
+        )
       ORDER BY b.committed_at ASC
+      LIMIT 200
     LOOP
       EXIT WHEN p_needed_bytes > 0 AND reclaimed >= p_needed_bytes;
       candidates := candidates || jsonb_build_array(jsonb_build_object(
@@ -453,7 +476,8 @@ CREATE OR REPLACE FUNCTION cc_storage_delete_commit(
   p_owner uuid,
   p_plan_id uuid,
   p_job_id uuid,
-  p_actor_device text DEFAULT NULL
+  p_actor_device text,
+  p_paths jsonb
 ) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   a cc_storage_account%ROWTYPE;
@@ -472,6 +496,7 @@ BEGIN
   SELECT * INTO a FROM cc_storage_account WHERE principal_id = p_owner FOR UPDATE;
   SELECT * INTO plan FROM cc_storage_delete_plan WHERE id = p_plan_id AND principal_id = p_owner FOR UPDATE;
   IF NOT FOUND THEN RETURN jsonb_build_object('state', 'UNKNOWN_DELETE_PLAN'); END IF;
+  IF plan.paths IS DISTINCT FROM p_paths THEN RETURN jsonb_build_object('state', 'STALE_DELETE_PLAN'); END IF;
   IF plan.committed_at IS NOT NULL THEN
     RETURN jsonb_build_object('state', 'already_committed', 'jobId', plan.job_id);
   END IF;
@@ -479,10 +504,19 @@ BEGIN
     RETURN jsonb_build_object('state', 'STALE_DELETE_PLAN');
   END IF;
 
+  IF EXISTS (
+    SELECT 1 FROM cc_storage_block b JOIN cc_storage_manifest m ON m.principal_id=b.principal_id
+      AND m.state='committed' AND m.entries @> jsonb_build_array(jsonb_build_object('hash',b.hash))
+    WHERE b.principal_id=p_owner AND b.state='committed'
+      AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(plan.paths) t(path) WHERE cc_storage_path_matches(b.path,t.path))
+      AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(plan.paths) t(path) WHERE cc_storage_path_matches(m.path,t.path))
+      AND NOT EXISTS(SELECT 1 FROM cc_storage_blob z WHERE z.principal_id=p_owner AND z.hash=b.hash AND z.state='committed')
+  ) THEN RETURN jsonb_build_object('state','REFERENCED_BLOCK'); END IF;
+
   SELECT COALESCE(jsonb_agg(device_id), '[]'::jsonb) INTO pending_devs
     FROM cc_storage_device
     WHERE principal_id = p_owner
-      AND (p_actor_device IS NULL OR device_id <> p_actor_device);
+;
 
   -- 1. Write durable tombstones FIRST to fence resurrection from stale/offline writes.
   FOR target IN SELECT jsonb_array_elements_text(plan.paths) LOOP
@@ -492,7 +526,7 @@ BEGIN
     ) VALUES (
       p_owner, target, a.generation + 1, p_job_id, now(),
       pending_devs,
-      CASE WHEN p_actor_device IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(p_actor_device) END,
+      '[]'::jsonb,
       CASE WHEN jsonb_array_length(pending_devs) = 0 THEN 'completed' ELSE 'pending_devices' END
     )
     ON CONFLICT (principal_id, path) DO UPDATE
@@ -506,12 +540,12 @@ BEGIN
     -- 2. Remove manifest heads and manifests matching target (prefix if trailing slash).
     DELETE FROM cc_storage_manifest_head
       WHERE principal_id = p_owner
-        AND (path = target OR (target LIKE '%/' AND path LIKE target || '%') OR path LIKE target || '/%');
+        AND cc_storage_path_matches(path,target);
 
     FOR m IN
       DELETE FROM cc_storage_manifest
         WHERE principal_id = p_owner
-          AND (path = target OR (target LIKE '%/' AND path LIKE target || '%') OR path LIKE target || '/%')
+          AND cc_storage_path_matches(path,target)
         RETURNING entries, logical_bytes, state
     LOOP
       erased_manifests := erased_manifests + 1;
@@ -533,15 +567,34 @@ BEGIN
       END IF;
     END LOOP;
 
+    -- Revoke all direct reservations in the selected paths. A late PUT
+    -- cannot finalize across the tombstone and is collected by orphan sweep.
+    FOR b IN DELETE FROM cc_storage_direct_upload
+      WHERE principal_id=p_owner AND cc_storage_path_matches(path,target)
+      RETURNING object_key,hash,size,state
+    LOOP
+      IF b.state='reserved' THEN
+        UPDATE cc_storage_account SET reserved_bytes=GREATEST(0,reserved_bytes-b.size) WHERE principal_id=p_owner;
+        unreferenced_keys:=unreferenced_keys||jsonb_build_array(b.object_key);
+      ELSIF b.state='committed' THEN
+        DELETE FROM cc_storage_blob WHERE principal_id=p_owner AND hash=b.hash AND ref_count=0
+          RETURNING object_key,size INTO removed_key,removed_size;
+        IF FOUND THEN
+          unreferenced_keys:=unreferenced_keys||jsonb_build_array(removed_key);
+          UPDATE cc_storage_account SET used_bytes=GREATEST(0,used_bytes-removed_size),physical_bytes=GREATEST(0,physical_bytes-removed_size) WHERE principal_id=p_owner;
+        END IF;
+      END IF;
+    END LOOP;
+
     -- 3. Remove block heads and immutable block history matching target.
     DELETE FROM cc_storage_head
       WHERE principal_id = p_owner
-        AND (path = target OR (target LIKE '%/' AND path LIKE target || '%') OR path LIKE target || '/%');
+        AND cc_storage_path_matches(path,target);
 
     FOR b IN
       DELETE FROM cc_storage_block
         WHERE principal_id = p_owner
-          AND (path = target OR (target LIKE '%/' AND path LIKE target || '%') OR path LIKE target || '/%')
+          AND cc_storage_path_matches(path,target)
         RETURNING operation, size, state
     LOOP
       erased_blocks := erased_blocks + 1;
@@ -562,6 +615,8 @@ BEGIN
 
   UPDATE cc_storage_account SET generation = generation + 1 WHERE principal_id = p_owner;
   UPDATE cc_storage_delete_plan SET committed_at = now(), job_id = p_job_id WHERE id = p_plan_id;
+  INSERT INTO cc_storage_job(id,principal_id,kind,state,checkpoint)
+  VALUES(p_job_id,p_owner,'bulk_delete','queued',jsonb_build_object('deleteKeys',unreferenced_keys,'pendingDevices',pending_devs));
 
   RETURN jsonb_build_object(
     'state', CASE WHEN jsonb_array_length(pending_devs) = 0 THEN 'completed' ELSE 'pending_devices' END,
@@ -609,6 +664,9 @@ BEGIN
     END LOOP;
   END IF;
 
+  UPDATE cc_storage_job j SET state='completed',updated_at=now()
+    WHERE j.principal_id=p_owner AND j.kind='bulk_delete' AND j.state='pending_devices'
+      AND NOT EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.job_id=j.id AND t.state='pending_devices');
   SELECT COALESCE(jsonb_agg(path), '[]'::jsonb) INTO remaining
     FROM cc_storage_tombstone
     WHERE principal_id = p_owner AND pending_devices ? p_device_id;
@@ -633,6 +691,12 @@ BEGIN
   IF q IS NULL OR q <= 0 THEN RETURN 'QUOTA_UNAVAILABLE'; END IF;
   INSERT INTO cc_storage_account(principal_id) VALUES (p_owner) ON CONFLICT DO NOTHING;
   SELECT * INTO a FROM cc_storage_account WHERE principal_id = p_owner FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM cc_storage_tombstone t WHERE t.principal_id=p_owner AND cc_storage_path_matches(p_path,t.path)) THEN
+    RETURN 'PATH_ERASED';
+  END IF;
+  IF EXISTS (SELECT 1 FROM cc_storage_blob b WHERE b.principal_id=p_owner AND b.hash=p_hash AND b.state='committed') THEN
+    RETURN 'DUPLICATE_BLOCK';
+  END IF;
   IF a.used_bytes + a.reserved_bytes + p_size > q THEN RETURN 'QUOTA_EXCEEDED'; END IF;
   INSERT INTO cc_storage_direct_upload(id, principal_id, path, hash, size, object_key, state, expires_at)
   VALUES (p_id, p_owner, p_path, p_hash, p_size, p_object_key, 'reserved', now() + p_ttl_seconds * interval '1 second');
@@ -654,6 +718,12 @@ BEGIN
   IF NOT FOUND THEN RETURN 'NOT_FOUND'; END IF;
   IF u.state = 'committed' THEN RETURN 'committed'; END IF;
   IF u.state <> 'reserved' OR u.expires_at <= now() THEN RETURN 'OPERATION_EXPIRED'; END IF;
+  IF EXISTS (SELECT 1 FROM cc_storage_tombstone t WHERE t.principal_id=p_owner AND cc_storage_path_matches(u.path,t.path)) THEN
+    RETURN 'PATH_ERASED';
+  END IF;
+  IF EXISTS (SELECT 1 FROM cc_storage_blob b WHERE b.principal_id=p_owner AND b.hash=u.hash AND b.state='committed') THEN
+    RETURN 'DUPLICATE_BLOCK';
+  END IF;
   q := cc_storage_quota(p_owner);
   IF q IS NULL OR q <= 0 OR a.used_bytes + a.reserved_bytes > q THEN RETURN 'QUOTA_EXCEEDED'; END IF;
   INSERT INTO cc_storage_blob(principal_id, hash, object_key, size, ref_count, state)
@@ -669,10 +739,78 @@ BEGIN
   RETURN 'committed';
 END $$;
 
+-- A bounded portable archive is staged in unique object keys, then made visible
+-- in one account-locked transaction. Confirmation cannot change the generation.
+CREATE TABLE IF NOT EXISTS cc_storage_restore_plan (
+ id uuid PRIMARY KEY, principal_id uuid NOT NULL REFERENCES cc_iam_principal(id),
+ digest text NOT NULL, generation bigint NOT NULL, expires_at timestamptz NOT NULL, result jsonb
+);
+CREATE OR REPLACE FUNCTION cc_storage_restore_archive(p_owner uuid,p_id uuid,p_digest text,p_archive jsonb)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE a cc_storage_account%ROWTYPE; plan cc_storage_restore_plan%ROWTYPE;
+ r jsonb; physical bigint := 0; logical bigint := 0; current_size bigint := 0;
+ outcome jsonb; q bigint;
+BEGIN
+ INSERT INTO cc_storage_account(principal_id) VALUES(p_owner) ON CONFLICT DO NOTHING;
+ SELECT * INTO a FROM cc_storage_account WHERE principal_id=p_owner FOR UPDATE;
+ SELECT * INTO plan FROM cc_storage_restore_plan WHERE id=p_id AND principal_id=p_owner FOR UPDATE;
+ IF NOT FOUND OR plan.digest<>p_digest THEN RETURN jsonb_build_object('state','STALE_RESTORE_PLAN'); END IF;
+ IF plan.result IS NOT NULL THEN RETURN plan.result; END IF;
+ IF plan.expires_at<=now() OR plan.generation<>a.generation THEN RETURN jsonb_build_object('state','STALE_RESTORE_PLAN'); END IF;
+ -- Restore only into unused paths; existing destinations must be backed up and
+ -- intentionally moved/deleted first. No hidden overwrite or partial replay.
+ FOR r IN SELECT * FROM jsonb_array_elements((p_archive->'blocks')||(p_archive->'manifests')) LOOP
+   IF EXISTS(SELECT 1 FROM cc_storage_block WHERE principal_id=p_owner AND path=r->>'path')
+      OR EXISTS(SELECT 1 FROM cc_storage_manifest WHERE principal_id=p_owner AND path=r->>'path')
+      OR EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.principal_id=p_owner AND cc_storage_path_matches(r->>'path',t.path))
+   THEN RETURN jsonb_build_object('state','REVISION_CONFLICT'); END IF;
+ END LOOP;
+ SELECT COALESCE(sum((x->>'size')::bigint),0) INTO physical FROM jsonb_array_elements(p_archive->'blocks') x;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'blobs') LOOP
+   IF EXISTS(SELECT 1 FROM cc_storage_blob WHERE principal_id=p_owner AND hash=r->>'hash') THEN
+     RETURN jsonb_build_object('state','REVISION_CONFLICT');
+   END IF;
+   physical:=physical+(r->>'size')::bigint;
+ END LOOP;
+ q:=cc_storage_quota(p_owner);
+ IF q IS NULL OR q<=0 OR a.used_bytes+a.reserved_bytes+physical>q THEN RETURN jsonb_build_object('state','QUOTA_EXCEEDED'); END IF;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'blocks') LOOP
+   INSERT INTO cc_storage_block(principal_id,operation,path,revision,parent,hash,size,state,committed_at,record_order)
+   VALUES(p_owner,(r->>'operation')::uuid,r->>'path',r->>'revision',r->>'parent',r->>'hash',(r->>'size')::integer,'committed',(r->>'committedAt')::timestamptz,(r->>'recordOrder')::bigint);
+   logical:=logical+(r->>'size')::bigint;
+   IF (r->>'head')::boolean THEN
+     INSERT INTO cc_storage_head(principal_id,path,revision) VALUES(p_owner,r->>'path',r->>'revision');
+     current_size:=current_size+(r->>'size')::bigint;
+   END IF;
+ END LOOP;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'blobs') LOOP
+   INSERT INTO cc_storage_blob(principal_id,hash,object_key,size,ref_count)
+   VALUES(p_owner,r->>'hash',r->>'objectKey',(r->>'size')::bigint,0);
+ END LOOP;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'manifests') LOOP
+   INSERT INTO cc_storage_manifest(principal_id,manifest_id,path,domain,parent,branch,operation,display_name,entries,dependencies,logical_bytes,pinned,committed_at)
+   VALUES(p_owner,r->>'manifestId',r->>'path',r->>'domain',r->>'parent',r->>'branch',(r->>'operation')::uuid,r->>'displayName',r->'entries',r->'dependencies',(r->>'logicalBytes')::bigint,(r->>'pinned')::boolean,(r->>'committedAt')::timestamptz);
+   UPDATE cc_storage_blob SET ref_count=ref_count+1,pinned=pinned OR (r->>'pinned')::boolean
+   WHERE principal_id=p_owner AND hash IN (SELECT e->>'hash' FROM jsonb_array_elements(r->'entries') e);
+   logical:=logical+(r->>'logicalBytes')::bigint;
+   IF (r->>'head')::boolean THEN
+     INSERT INTO cc_storage_manifest_head(principal_id,path,domain,manifest_id) VALUES(p_owner,r->>'path',r->>'domain',r->>'manifestId');
+     current_size:=current_size+(r->>'logicalBytes')::bigint;
+   END IF;
+ END LOOP;
+ UPDATE cc_storage_account SET used_bytes=used_bytes+physical,physical_bytes=physical_bytes+physical,
+ logical_bytes=logical_bytes+logical,current_bytes=current_bytes+current_size,history_bytes=history_bytes+logical-current_size,generation=generation+1
+ WHERE principal_id=p_owner;
+ outcome:=jsonb_build_object('state','committed','committed',true,'restoredManifests',jsonb_array_length(p_archive->'manifests'),'restoredBlocks',jsonb_array_length(p_archive->'blocks'));
+ UPDATE cc_storage_restore_plan SET result=outcome WHERE id=p_id;
+ RETURN outcome;
+END $$;
+
 CREATE OR REPLACE FUNCTION cc_storage_prune_aborted(p_horizon_hours integer)
 RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE removed integer := 0;
 BEGIN
+  DELETE FROM cc_storage_restore_plan WHERE expires_at < now() - make_interval(hours => p_horizon_hours);
   DELETE FROM cc_storage_block
     WHERE state = 'aborted'
       AND expires_at < now() - make_interval(hours => p_horizon_hours);

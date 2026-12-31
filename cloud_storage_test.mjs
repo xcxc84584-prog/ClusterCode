@@ -141,14 +141,16 @@ function fixture(options={}){
       deletePlans.set(plan.id,{...plan,owner,generation:gen,committed:false});
       return {id:plan.id,generation:gen,preview:plan.preview};
     },
-    async commitDelete(owner,planId,jobId,actorDev){
+    async listBlockHistory(owner,paths){return [...new Set(rows.values())].filter(r=>r.owner===owner&&r.state==='committed'&&paths.some(p=>pathMatches(p,r.path))).map(r=>({...r,head:heads.get(ownerKey(owner,r.path))===r.revision,committedAt:new Date().toISOString()}));},
+    async findBackupMaterial(owner,hash){return blobs.get(ownerKey(owner,hash))??null;},
+    async commitDelete(owner,planId,jobId,actorDev,paths){
       const p=deletePlans.get(planId);
       if(!p||p.owner!==owner)return {state:'UNKNOWN_DELETE_PLAN'};
-      if(p.generation!==getGen(owner))return {state:'STALE_DELETE_PLAN'};
-      const pending=[...devices.values()].filter(d=>d.owner===owner&&d.deviceId!==actorDev).map(d=>d.deviceId);
+      if(p.generation!==getGen(owner)||JSON.stringify(p.paths)!==JSON.stringify(paths))return {state:'STALE_DELETE_PLAN'};
+      const pending=[...devices.values()].filter(d=>d.owner===owner).map(d=>d.deviceId);
       const deleteKeys=[];let erasedManifests=0,erasedBlocks=0;
       for(const target of p.paths){
-        tombstones.set(ownerKey(owner,target),{owner,path:target,pending:[...pending],confirmed:actorDev?[actorDev]:[],state:pending.length?'pending_devices':'completed',jobId});
+        tombstones.set(ownerKey(owner,target),{owner,path:target,pending:[...pending],confirmed:[],state:pending.length?'pending_devices':'completed',jobId});
         for(const [k,m] of [...manifests]){
           if(m.owner===owner&&pathMatches(target,m.path)){
             manifests.delete(k);erasedManifests++;
@@ -299,6 +301,7 @@ test('manifests, dedup refcounts, direct upload, full download/delete/tombstone 
 
   const dl=await h['storage.file.download']({paths:['virtual path/chat/r1/']},ctx);
   assert.equal(dl.manifests.length,1);
+  assert.equal(dl.blobs[0].data,btoa(String.fromCharCode(...bytes)));
   assert.equal(dl.externalBackupsNotice,externalBackupsNotice);
 
   // Register offline device and preview + confirm delete of chat/r1/.
@@ -307,7 +310,8 @@ test('manifests, dedup refcounts, direct upload, full download/delete/tombstone 
   assert.equal(preview.confirmRequired,true);
   const delRes=await h['storage.file.delete']({paths:['virtual path/chat/r1/'],plan:preview.plan,confirm:true,deviceId:'online-dev'},ctx);
   assert.equal(delRes.status,'pending_devices');
-  assert.deepEqual(delRes.pendingDevices,['offline-dev']);
+  assert.deepEqual(new Set(delRes.pendingDevices),new Set(['online-dev','offline-dev']));
+  await h['storage.delete.ack']({deviceId:'online-dev',paths:['virtual path/chat/r1/']},ctx);
   // Shared blob h1 MUST survive because files/keep still references it.
   assert.equal(f.blobs.size,1);
   // Tombstone fences resurrection!
@@ -471,4 +475,46 @@ test('durable storage job runner checkpoints progress and survives lease loss',a
   assert.equal(res.processed,1);
   assert.equal(res.results[0].state,'completed');
   assert.equal((await f.metadata.jobStatus(user.id,job.id)).state,'completed');
+});
+
+test('portable archive carries verified bytes, rejects stale plans and actually restores records',async()=>{
+  const payload=new Uint8Array([7,8,9]),hash=await sha(payload),revision='a'.repeat(64);
+  let generation=3,committed=0;
+  const plans=new Map(),staged=new Map(),owner=user.id;
+  const metadata={
+    async usage(){return {generation,lruEnabled:false};},
+    async listBlockHistory(){return [{operation:'33333333-3333-4333-8333-333333333333',path:'files/a',revision,parent:null,hash,size:3,head:true,committedAt:new Date(0).toISOString()}];},
+    async listManifestHistory(){return [];},
+    async createRestorePlan(o,p){plans.set(p.id,{...p,expiresAt:new Date(Date.now()+10000)});},
+    async readRestorePlan(o,id){return plans.get(id);},
+    async restoreArchive(o,id,digest,archive){
+      assert.equal(o,owner);assert.equal(plans.get(id).digest,digest);
+      const row=archive.blocks[0];
+      assert.deepEqual(staged.get('accounts/'+owner+'/blocks/'+row.operation),payload);
+      assert.equal(row.hash,hash);assert.notEqual(row.revision,revision);
+      committed++;return {state:'committed',committed:true,restoredBlocks:1,restoredManifests:0};
+    }
+  };
+  const {handlers:h}=createStorageService({metadata,objects:{async get(){return payload;},async put(key,b){staged.set(key,b);}}});
+  const ctx={actor:user};
+  const backup=await h['storage.file.download']({paths:['virtual path/files/a']},ctx);
+  assert.equal(backup.blocks[0].data,'BwgJ');
+  const preview=await h['storage.file.uploadrecover']({backup},ctx);
+  generation++;
+  await assert.rejects(h['storage.file.uploadrecover']({backup,plan:preview.hash,confirm:true},ctx),e=>e.code==='STALE_RESTORE_PLAN');
+  assert.equal(staged.size,0);
+  const second=await h['storage.file.uploadrecover']({backup},ctx);
+  await assert.rejects(h['storage.file.uploadrecover']({backup,target:'virtual path/files/b',plan:second.hash,confirm:true},ctx),e=>e.code==='INVALID_REQUEST');
+  const result=await h['storage.file.uploadrecover']({backup,plan:second.hash,confirm:true},ctx);
+  assert.equal(result.restoredBlocks,1);assert.equal(committed,1);
+  const damaged=structuredClone(backup);damaged.blocks[0].data='AAAA';
+  await assert.rejects(h['storage.file.uploadrecover']({backup:damaged},ctx),e=>e.code==='CORRUPT_BLOCK');
+  await assert.rejects(h['storage.file.uploadrecover']({backup:{blocks:[{path:'files/a'}],manifests:[]}},ctx),e=>e.code==='INVALID_BACKUP');
+});
+
+test('delete preview is bound to the precise path set and internal cleanup is not a user API',async()=>{
+  const f=fixture(),h=f.handlers,ctx={actor:user};
+  const preview=await h['storage.file.delete']({paths:['virtual path/files/a']},ctx);
+  await assert.rejects(h['storage.file.delete']({paths:['virtual path/files/b'],plan:preview.plan,confirm:true},ctx),e=>e.code==='STALE_DELETE_PLAN');
+  await assert.rejects(h['storage.job.delete.objects']({owner:user.id,keys:['accounts/'+user.id+'/a']},ctx),e=>e.code==='PERMISSION_DENIED');
 });

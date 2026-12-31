@@ -58,8 +58,20 @@ export function createStorageJobRunner({
           }
         }else if(job.kind==='lru_reclaim'){
           outcome=await call('storage.lru.reclaim',{neededBytes:cp.neededBytes??0},{...ctx,actor:{id:job.principalId,type:'user'}});
-        }else if(job.kind==='bulk_delete'||job.kind==='bulk_recover'){
-          outcome={status:'noop',note:'Job managed by storage service'};
+        }else if(job.kind==='bulk_delete'){
+          const keys=cp.deleteKeys??[];
+          const batch=keys.slice(0,200);
+          outcome=await call('storage.job.delete.objects',{owner:job.principalId,keys:batch},ctx);
+          if(keys.length>batch.length){
+            await save('paused',{...cp,deleteKeys:keys.slice(batch.length)},outcome);
+            results.push({id:job.id,kind:job.kind,state:'paused'});continue;
+          }
+          if(cp.pendingDevices?.length){
+            await save('pending_devices',{...cp,deleteKeys:[]},outcome);
+            results.push({id:job.id,kind:job.kind,state:'pending_devices'});continue;
+          }
+        }else if(job.kind==='bulk_recover'){
+          fail('UNSUPPORTED_JOB','Recovery requires verified backup material');
         }else{
           fail('UNKNOWN_JOB_KIND','Unsupported storage job kind: '+job.kind);
         }
@@ -73,7 +85,7 @@ export function createStorageJobRunner({
           continue;
         }
         try{
-          await save('failed',job.checkpoint??{},null,code);
+          await save(job.kind==='bulk_delete'&&code==='STORAGE_UNAVAILABLE'?'paused':'failed',job.checkpoint??{},null,code);
         }catch{}
         try{audit({event:'storage.job.failed',outcome:'failed',kind:job.kind,jobId:job.id,code});}catch{}
         results.push({id:job.id,kind:job.kind,state:'failed',errorCode:code});
