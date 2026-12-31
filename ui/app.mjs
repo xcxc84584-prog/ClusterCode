@@ -640,7 +640,7 @@ export function mountApp({
     if (newShell) {
       messageList?.dispose();
       $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas>' +
-        '<div class="messages"><div class="chatinner"><p class="small execution-status" id="chatStatus"></p>' +
+        '<div class="messages"><div class="chatinner">' +
         '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
         composerMarkup({t,L})+'<div id="messageControls"></div></div>';
       messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onUnmount:node=>{if(previewObserver)for(const img of node.querySelectorAll('[data-preview]'))previewObserver.unobserve(img)},onMount:node=>{observePreviews(node);void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})}});
@@ -649,9 +649,6 @@ export function mountApp({
     const changedRoom = newShell || chatRoom !== id;
     const changedView = newShell || chatView !== view;
     const viewport = $('.messages');
-    const status = $('#chatStatus');
-    status.hidden = !!execution || view !== 'chat';
-    status.textContent = status.hidden ? '' : t(persist?'executionLocalUnavailable':'executionUnavailable');
     const controls = $('#messageControls');
     const controlsMarkup = selectionBar();
     if (controls.innerHTML !== controlsMarkup) controls.innerHTML = controlsMarkup;
@@ -945,11 +942,10 @@ export function mountApp({
   },onState:()=>{attachTelemetry();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
-      UI.item('palette', L(7), 'palette') + (persist?UI.item('code',t('diagTitle'),'userDiagnosis'):'') + auth.markup(), true,'settings-menu');
+      UI.item('palette', L(7), 'palette') + auth.markup(), true,'settings-menu');
   }
   const actions = {
     retryStorage:()=>{void retryRetired();if(localStorageModel)void localStorageModel.retry().catch(()=>{});else void initializeStorage();},
-    userDiagnosis:()=>{void (localStorageModel?.flush()??Promise.resolve()).then(()=>location.assign(new URL('diagnosis/',location.href).href),()=>toast('Local storage write failed'));},
     account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),
     close: UI.close,
     agentCard: cardUI.action,
