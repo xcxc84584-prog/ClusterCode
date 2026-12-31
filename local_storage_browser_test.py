@@ -50,10 +50,14 @@ with sync_playwright() as pw:
     page.locator('[data-act="submit"]').click()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
     # Wait for actual IndexedDB commit, not merely a timer.
-    page.wait_for_function("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const db=await openIndexTrans('static-preview');const state=await db.state();db.close();return [...state.refs.keys()].some(k=>k.includes('/messages/'));}""")
-    hydrated=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const r=await m.hydrate();await m.close();return {agents:r.agents,messages:[...r.messages.entries()]};}""")
-    print("HYDRATED",hydrated,flush=True)
-    assert hydrated["agents"] and hydrated["messages"]
+    # Await the asynchronous IDB read itself: Playwright's polling predicate
+    # may treat a pending Promise as truthy before the transaction finishes.
+    for _ in range(200):
+        hydrated=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const r=await m.hydrate();await m.close();return {agents:r.agents.length,messages:[...r.messages.values()].flat().filter(x=>x.text==='durable browser chat').length};}""")
+        if hydrated["agents"] and hydrated["messages"]:
+            break
+        page.wait_for_timeout(25)
+    assert hydrated["agents"] and hydrated["messages"], hydrated
     page.reload()
     expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
