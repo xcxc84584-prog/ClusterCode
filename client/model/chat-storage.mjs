@@ -8,8 +8,13 @@ const roomPath=id=>'chat/'+part(id);
 
 export async function createChatStorage(scope,options={}){
   let recordSync=null;
-  const local=await createLocalStorageModel(scope,{...options,onCloudDirty:()=>recordSync?.schedule()});
-  if(options.cloudEnabled)recordSync=await createRecordSync(scope,local,options);
+  const cloudEnabled=options.cloudEnabled===true&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(scope);
+  const local=await createLocalStorageModel(scope,{...options,cloudEnabled,onCloudDirty:()=>recordSync?.schedule()});
+  // Failure to initialize the cloud ledger must not disable local editing.
+  if(cloudEnabled){
+    try{recordSync=await createRecordSync(scope,local,options);}
+    catch{options.onEvent?.('storage.index.sync',{outcome:'failed',durationMs:0});}
+  }
   const stage=local.stage;
   let cachedAgents=[];
 

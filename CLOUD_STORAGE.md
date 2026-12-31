@@ -1,6 +1,6 @@
 # Cloud Storage and Three-Bit Sync (PR #44 — M0–M5)
 
-Status: **Draft PR #44 (`feature/cloud-storage-sync-foundation`)** — implementation complete through M5 (code, tests, SQL migration 009, stress/fault-injection harness, real PostgreSQL 16 + Chromium verification). **M6 (PR merge, live DB02 migration, live R2/Worker/Railway deployment) is strictly gated on explicit user authorization.**
+Status: **Draft PR #44 (`feature/cloud-storage-sync-foundation`)** — M0–M5 foundation implemented; second-review remediation and renewed CI verification are in progress. Not approved for merge. **M6 (PR merge, live DB02 migration, live R2/Worker/Railway deployment) is strictly gated on explicit user authorization.**
 
 ## Implemented Architecture (UI–MODEL–DCMA)
 

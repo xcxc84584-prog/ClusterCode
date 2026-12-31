@@ -339,7 +339,7 @@ export function mountApp({
       '<span class="window-scope-note">'+esc(t('loadedScopeNotice'))+'</span>';
   }
   function syncCloudDirectory(model,identity,epoch){
-    if(!authEnabled||!['user','member'].includes(identity?.type)||globalThis.navigator?.onLine===false)return;
+    if(!authEnabled||!['user','member'].includes(identity?.type)||!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(identity.id))||globalThis.navigator?.onLine===false)return;
     directoryAbort?.abort();
     const controller=directoryAbort=new AbortController();
     const cloud=createCloudStorageClient({identityId:identity.id}),progress=inlineProgress.start(t('loading'));

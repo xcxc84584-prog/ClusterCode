@@ -508,12 +508,12 @@ BEGIN
   END IF;
 
   IF EXISTS (
-    SELECT 1 FROM cc_storage_block b JOIN cc_storage_manifest m ON m.principal_id=b.principal_id
-      AND m.state='committed' AND m.entries @> jsonb_build_array(jsonb_build_object('hash',b.hash))
-    WHERE b.principal_id=p_owner AND b.state='committed'
-      AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(plan.paths) t(path) WHERE cc_storage_path_matches(b.path,t.path))
-      AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(plan.paths) t(path) WHERE cc_storage_path_matches(m.path,t.path))
-      AND NOT EXISTS(SELECT 1 FROM cc_storage_blob z WHERE z.principal_id=p_owner AND z.hash=b.hash AND z.state='committed')
+    SELECT 1 FROM cc_storage_block selected_block JOIN cc_storage_manifest dependent_manifest ON dependent_manifest.principal_id=selected_block.principal_id
+      AND dependent_manifest.state='committed' AND dependent_manifest.entries @> jsonb_build_array(jsonb_build_object('hash',selected_block.hash))
+    WHERE selected_block.principal_id=p_owner AND selected_block.state='committed'
+      AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(plan.paths) t(path) WHERE cc_storage_path_matches(selected_block.path,t.path))
+      AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(plan.paths) t(path) WHERE cc_storage_path_matches(dependent_manifest.path,t.path))
+      AND NOT EXISTS(SELECT 1 FROM cc_storage_blob z WHERE z.principal_id=p_owner AND z.hash=selected_block.hash AND z.state='committed')
   ) THEN RETURN jsonb_build_object('state','REFERENCED_BLOCK'); END IF;
 
   SELECT COALESCE(jsonb_agg(device_id), '[]'::jsonb) INTO pending_devs
