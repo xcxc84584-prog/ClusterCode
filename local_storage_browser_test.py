@@ -12,7 +12,11 @@ url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"),args=["--no-sandbox"])
     page=browser.new_page()
+    page.on("pageerror", lambda err: print("PAGEERROR", err, flush=True))
     page.goto(url)
+    # A modal startup loader makes the workspace inert until its closing animation.
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    expect(page.locator("#draft")).to_be_enabled()
     result=page.evaluate("""async()=>{
       const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
       const {pipeData}=await import('./client/data/stream.mjs');
@@ -41,11 +45,13 @@ with sync_playwright() as pw:
     }""")
     assert result
     page.locator("#draft").fill("durable browser chat")
+    expect(page.locator('[data-act="submit"]')).to_be_enabled(timeout=5000)
     page.locator('[data-act="submit"]').click()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
     # Wait for actual IndexedDB commit, not merely a timer.
     page.wait_for_function("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const db=await openIndexTrans('static-preview');const state=await db.state();db.close();return [...state.refs.keys()].some(k=>k.includes('/messages/'));}""")
     page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
