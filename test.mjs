@@ -3,6 +3,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {locales,translations,localizationIssues} from './ui/locale.mjs';
 import {balancedRows} from './ui/message-ui.mjs';
+import {selectTokenRecords,tokenTotals,tokenCsv} from './ui/account-data.mjs';
 import {authLocalizationIssues} from './ui/auth.mjs';
 import {diagnosisLocalizationIssues} from './ui/diagnosis-ui.mjs';
 import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting,projectWork,flattenWork} from './ui/work-mode.mjs';
@@ -47,6 +48,21 @@ test('self-contained UI with no network transport',()=>{
   }
 });
 
+test('account bill uses one inclusive calendar selection for totals and safe CSV export',()=>{
+  const records=[
+    {time:'2026-12-01T12:00:00',model:'Alpha',input:100,output:20,cached:70},
+    {time:'2026-12-02T12:00:00',model:'=SUM(1,2)',input:50,output:10,cached:10}
+  ];
+  const rows=selectTokenRecords(records,'2026-12-02','2026-12-02');
+  assert.deepEqual(tokenTotals(rows),[50,10,10,.2]);
+  assert.deepEqual(tokenTotals(selectTokenRecords(records)),[150,30,80,80/150]);
+  assert.deepEqual(tokenTotals(selectTokenRecords(records,'2026-12-03')),[0,0,0,null]);
+  assert.equal(selectTokenRecords(records,'2026-12-03','2026-12-02'),null);
+  assert.equal(selectTokenRecords(undefined),null);
+  assert.equal(selectTokenRecords([{...records[0],cached:101}]),null);
+  assert.match(tokenCsv(rows),/"'=SUM\(1,2\)"/);
+  assert.doesNotMatch(tokenCsv(rows),/Alpha/);
+});
 test('new agent names use first input before New Agent and respect the name limit',()=>{
   assert.equal(defaultAgentName(),'New Agent');
   assert.equal(defaultAgentName(' first input\nnext '),'first input next : New Agent');

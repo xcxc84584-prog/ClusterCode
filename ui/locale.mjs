@@ -104,10 +104,19 @@ const viewerWords={
  es:['Desliza para cambiar · Pellizca para ampliar','Pellizca para ampliar · Arrastra para mover','Sin encabezados','Expandir','Contraer','Coincidencia anterior','Coincidencia siguiente','Borrar búsqueda'],
  hi:['बदलने के लिए स्वाइप करें · ज़ूम के लिए पिंच करें','ज़ूम के लिए पिंच करें · हिलाने के लिए खींचें','कोई शीर्षक नहीं','विस्तार करें','समेटें','पिछला परिणाम','अगला परिणाम','खोज साफ़ करें']
 };
+const accountKeys=["accountData","accountPermission","accountUsage","accountBilling","accountName","accountVisitor","accountUser","accountMember","accountBlocked","accountUnverified","accountCloud","accountNotOpen","accountNoData","accountTokens","accountTokenBill","accountInput","accountOutput","accountCache","accountCacheRate","accountStart","accountEnd","accountAllDates","accountHistory","accountBadDates","accountRecordCount","accountLocalDates","accountStorageUsed"];
+const accountWords={
+ "zh-TW":["帳號數據","權限","用量","帳單","帳號","訪客","普通用戶","會員","已停用","身份尚未驗證","雲端存儲空間","未開放","尚無可用資料","剩餘 Token 額度","Token使用量帳單","累計輸入 TOKEN","累計輸出 TOKEN","累計快取 TOKEN","平均快取命中率","起始日期","結束日期","全部時間","歷史帳單","起始日期不得晚於結束日期","{n} 筆紀錄","日期依裝置時區","已使用 {used} / {total}"],
+ "en":["Account data","Access","Usage","Bills","Account","Visitor","Registered user","Member","Blocked","Identity not verified","Cloud storage","Not available","No data available","Remaining tokens","Token usage bill","Input tokens","Output tokens","Cached tokens","Cache hit rate","Start date","End date","All time","Billing records","Start date must not be after end date","{n} records","Dates use device time zone","Used {used} / {total}"],
+ "fr":["Données du compte","Accès","Usage","Factures","Compte","Visiteur","Utilisateur inscrit","Membre","Bloqué","Identité non vérifiée","Stockage cloud","Non disponible","Aucune donnée disponible","Jetons restants","Facture d’utilisation des jetons","Jetons entrants","Jetons sortants","Jetons en cache","Taux de cache","Date de début","Date de fin","Toute la période","Historique de facturation","La date de début doit précéder la date de fin","{n} entrées","Dates selon le fuseau de l’appareil","Utilisé : {used} / {total}"],
+ "ja":["アカウントデータ","権限","使用量","明細","アカウント","ゲスト","一般ユーザー","メンバー","利用停止","認証未確認","クラウドストレージ","利用不可","データなし","残りトークン数","トークン使用量明細","入力トークン","出力トークン","キャッシュトークン","キャッシュヒット率","開始日","終了日","全期間","利用明細","開始日は終了日以前に設定してください","{n} 件","端末のタイムゾーンを使用","使用量 {used} / {total}"],
+ "es":["Datos de cuenta","Acceso","Uso","Facturas","Cuenta","Visitante","Usuario registrado","Miembro","Bloqueado","Identidad sin verificar","Almacenamiento en la nube","No disponible","Sin datos disponibles","Tokens restantes","Factura de uso de tokens","Tokens de entrada","Tokens de salida","Tokens en caché","Tasa de aciertos de caché","Fecha inicial","Fecha final","Todo el período","Historial de facturación","La fecha inicial no puede ser posterior a la final","{n} registros","Fechas según la zona horaria del dispositivo","Usado {used} / {total}"],
+ "hi":["खाता डेटा","अनुमति","उपयोग","बिल","खाता","अतिथि","पंजीकृत उपयोगकर्ता","सदस्य","अवरुद्ध","पहचान सत्यापित नहीं","क्लाउड स्टोरेज","उपलब्ध नहीं","डेटा उपलब्ध नहीं","शेष टोकन","टोकन उपयोग बिल","इनपुट टोकन","आउटपुट टोकन","कैश टोकन","कैश हिट दर","आरंभ तिथि","समाप्ति तिथि","पूरा समय","बिलिंग इतिहास","आरंभ तिथि समाप्ति तिथि के बाद नहीं हो सकती","{n} रिकॉर्ड","तिथियाँ डिवाइस के समय क्षेत्र में हैं","उपयोग {used} / {total}"]
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

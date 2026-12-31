@@ -1,0 +1,53 @@
+/* Independent account view; keeps the underlying workspace mounted and inert. */
+#accountDataPage[hidden]{display:none}
+#accountDataPage{position:fixed;inset:var(--visible-top,0px) 0 auto;height:var(--visible-height,100dvh);z-index:8;display:flex;flex-direction:column;min-height:0;background:var(--bg)}
+.account-data-header{height:calc(var(--top) + env(safe-area-inset-top));flex:none;display:flex;align-items:center;gap:6px;padding:env(safe-area-inset-top) max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left));border-bottom:1px solid var(--line);background:var(--bg)}
+.account-data-header h1{font-size:15px;font-weight:650;margin:0;flex:1;min-width:0}
+.account-data-back{width:40px;height:40px}
+.account-data-back .icon{color:var(--text)}
+.account-data-back .icon svg{width:23px;height:23px}
+.account-data-header .account-data-back:hover,.account-data-header .account-data-back:active{background:transparent;transform:none}
+.account-data-header .account-tabs{width:min(390px,64%);flex:none;padding:3px;border:0;border-radius:100px;background:transparent;background-image:none;gap:2px;min-width:0}
+.account-tabs button{min-height:36px;padding:6px 10px;font-size:13px;overflow:hidden}
+.account-tabs button .icon{width:17px;height:17px}
+.account-tabs button .icon svg{width:17px;height:17px}
+.account-tabs::before{background:var(--raised)}
+.star .account-data-header .account-tabs::before{background:var(--pressed)}
+.account-tabs button .ellipsis{min-width:0}
+.star #accountDataPage{background:radial-gradient(ellipse at 78% 16%,var(--sky-a) 0%,transparent 62%),radial-gradient(ellipse at 14% 75%,var(--sky-b),transparent 64%),var(--sky-edge)}
+.account-data-scroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.account-data-content{max-width:780px;margin:0 auto;padding:20px max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+.account-card{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+.star .account-card{background-image:linear-gradient(220deg,var(--surface-hi),var(--surface-lo))}
+.account-card h2{font-size:13px;font-weight:600;color:var(--muted);margin:0 0 14px;overflow-wrap:anywhere}
+.account-text{display:block;max-width:100%;line-height:1.55}
+.account-role{max-width:36%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-usage{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.account-usage[hidden],.account-card[hidden]{display:none}
+.account-number{font-size:clamp(22px,4vw,28px);font-weight:650;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#account-storage{color:var(--muted);font-size:12px}
+.account-storage-track{appearance:none;display:block;width:100%;height:6px;border:0;border-radius:999px;overflow:hidden;background:var(--raised);accent-color:var(--accent)}
+.account-storage-track::-webkit-progress-bar{background:var(--raised)}
+.account-storage-track::-webkit-progress-value{background:var(--accent);border-radius:999px}
+.account-storage-track::-moz-progress-bar{background:var(--accent);border-radius:999px}
+.account-storage-label{margin-top:8px;justify-content:space-between;align-items:start;font-variant-numeric:tabular-nums}
+.account-storage-label span:last-child{text-align:right;overflow-wrap:anywhere}
+#account-bill summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;cursor:pointer;min-height:32px;outline-offset:3px}
+#account-bill summary::-webkit-details-marker{display:none}
+#account-bill summary h2{margin:0;color:var(--text);font-size:15px}
+#account-bill summary .icon{transition:transform var(--motion-normal) var(--motion-ease)}
+#account-bill[open] summary .icon{transform:rotate(180deg)}
+#account-bill[open] .account-bill-body{animation:account-bill-in var(--motion-normal) var(--motion-ease) both}
+@keyframes account-bill-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+.account-metrics,.account-date-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+.account-metric{min-width:0;border-radius:9px;background:var(--bg);padding:12px;display:flex;flex-direction:column;justify-content:space-between;gap:8px}
+.account-metric strong{font-size:clamp(18px,4vw,25px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.account-date-row label{display:grid;gap:6px;min-width:0;color:var(--muted);font-size:12px}
+.account-date-row input{width:100%;min-width:0;height:40px;background:var(--bg);border:1px solid var(--line);border-radius:7px;color:var(--text);padding:6px}
+.account-date-meta{margin-top:8px}
+.account-date-meta .choice{width:auto;max-width:48%;padding:6px 10px;min-height:32px;border-radius:7px}
+#account-record-status{margin-top:8px;overflow-wrap:anywhere}
+.account-download{border-top:1px solid var(--line);padding-top:10px;margin-top:14px}
+@media(max-width:640px){.account-usage{grid-template-columns:1fr}.account-data-header{gap:4px;padding-inline:max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-right))}.account-data-back{width:32px}.account-tabs button{gap:4px;padding:5px 4px;font-size:12px}.account-data-content{padding-top:14px}}
+@media(max-width:360px){.account-data-header h1{font-size:13px}.account-data-header .account-tabs{width:65%}.account-tabs button .icon,.account-tabs button .icon svg{width:14px;height:14px}.account-card{padding:12px}.account-metric{padding:9px}}
+@media(prefers-reduced-motion:reduce){#account-bill[open] .account-bill-body{animation:none}}

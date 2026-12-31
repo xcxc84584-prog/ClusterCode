@@ -62,7 +62,9 @@ Object.entries({
   'trash-check': 'M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M9 13l2 2 4-4',
   up: 'm6 15 6-6 6 6',
   down: 'm6 9 6 6 6-6',
-  back: 'M20 12H4m6-6-6 6 6 6'
+  back: 'M20 12H4m6-6-6 6 6 6',
+  usage: 'M3 20V4m0 16h18M7 16v-4m5 4V8m5 8V5m4 11V3',
+  receipt: 'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8 8h8m-8 4h8'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');
 let modalOrigin = null, modalStage = null, modalCloseLabel = 'Close', modalDispose = null;
 function disposeModal(){const dispose=modalDispose;modalDispose=null;dispose?.();}

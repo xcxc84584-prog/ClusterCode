@@ -15,6 +15,7 @@ import { createVirtualList } from './virtual-list.mjs';
 import { createRoomStore } from './room-store.mjs';
 import { createAgentIndex } from './agent-index.mjs';
 import {createAuthUI} from './auth.mjs';
+import {createAccountDataUI} from './account-data.mjs';
 import {createLoader} from './loader.mjs';
 import {createPublicConfig} from './global-config.mjs';
 import {createInlineProgress} from './progress.mjs';
@@ -27,7 +28,7 @@ import {createChatStorage} from '../client/model/chat-storage.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 export function mountApp({
   agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger({intervalMs:5000,timeoutMs:10000}),
-  attachmentLimits = {count:64, bytes:100 * 1024 * 1024}, authEnabled = false, persist = false
+  attachmentLimits = {count:64, bytes:100 * 1024 * 1024}, authEnabled = false, persist = false, readAccountData
 } = {}) {
   const store=createPreferenceStore();
   let lang = store.get('lang', 'zh-TW');
@@ -920,7 +921,7 @@ export function mountApp({
   function setLocale(locale){
     if(!locales.includes(locale))return false;
     remember();lang=locale;logger.emit('ui.language.changed',{language:lang});
-    copy=translations(lang);apply();render();UI.close();return true;
+    copy=translations(lang);apply();render();accountData.localize();UI.close();return true;
   }
   const loader=createLoader();
   const globalConfig=createPublicConfig({enabled:authEnabled});globalConfig.start();
@@ -939,13 +940,15 @@ export function mountApp({
       UI.close();$('#settingsDialog').replaceChildren();$('#agentCardPopup').replaceChildren();$('#agentCardPopup').hidden=true;releasePreviews();destroyLibrary();messageList?.dispose();messageList=null;
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
-  },onState:()=>{attachTelemetry();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
+  },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
-      UI.item('palette', L(7), 'palette') + auth.markup(), true,'settings-menu');
+      UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');
   }
   const actions = {
     retryStorage:()=>{void retryRetired();if(localStorageModel)void localStorageModel.retry().catch(()=>{});else void initializeStorage();},
+    accountData:()=>{UI.close();cardUI.close();accountData.open();},
     account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),
     close: UI.close,
     agentCard: cardUI.action,
@@ -1036,7 +1039,7 @@ export function mountApp({
     }
   });
   document.addEventListener('pointerdown', e => {
-    if (work === 'chat' && viewOf(agentId)==='chat' && toolsOpen && !e.target.closest('.composer-dock')) {
+    if (!accountData.isOpen() && work === 'chat' && viewOf(agentId)==='chat' && toolsOpen && !e.target.closest('.composer-dock')) {
       toolsOpen = false;
       composer();
     }
@@ -1060,6 +1063,7 @@ export function mountApp({
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       if ($('#overlay').classList.contains('show')) UI.close();
+      else if(accountData.isOpen()) accountData.back();
       else if(selection) actions.cancelMessages();
       else if(work==='chat'&& viewOf(agentId)!=='chat'){actions.chatBack()}
       else if (toolsOpen && work === 'chat') { toolsOpen = false; composer(); $('[data-act=tools]').focus(); }
@@ -1068,7 +1072,7 @@ export function mountApp({
   document.querySelector('#settings .icon').outerHTML = icon('⚙');
   document.querySelector('#sideToggle .icon').outerHTML = icon('▥');
   const boot=loader.start(t('loading'), authEnabled?2:1);
-  try{apply();render();boot.update(1);}catch(error){boot.finish();throw error;}
+  try{apply();render();accountData.syncRoute();boot.update(1);}catch(error){boot.finish();throw error;}
   let sinkErrors=-1,sinkPrincipal=null;
   const attachTelemetry=()=>{
     if(!authEnabled)return;

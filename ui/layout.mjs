@@ -178,7 +178,7 @@ export function createLayout({
   }
   $('#backdrop').onclick = hide;
   listen(document,'keydown', event => {
-    if (event.key === 'Escape' && !$('#overlay').classList.contains('show') && !$('#tools')?.classList.contains('open') && compact.matches && !sideHidden) {
+    if (event.key === 'Escape' && !document.body.classList.contains('account-data-open') && !$('#overlay').classList.contains('show') && !$('#tools')?.classList.contains('open') && compact.matches && !sideHidden) {
       hide();
       $('#sideToggle').focus();
     }
