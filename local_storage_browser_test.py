@@ -13,6 +13,7 @@ with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"),args=["--no-sandbox"])
     page=browser.new_page()
     page.on("pageerror", lambda err: print("PAGEERROR", err, flush=True))
+    page.on("console", lambda msg: print("BROWSER", msg.type, msg.text, flush=True) if msg.type in ("error", "warning") else None)
     page.goto(url)
     # A modal startup loader makes the workspace inert until its closing animation.
     expect(page.locator("#globalLoader")).not_to_be_visible()
@@ -50,6 +51,9 @@ with sync_playwright() as pw:
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
     # Wait for actual IndexedDB commit, not merely a timer.
     page.wait_for_function("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const db=await openIndexTrans('static-preview');const state=await db.state();db.close();return [...state.refs.keys()].some(k=>k.includes('/messages/'));}""")
+    hydrated=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const r=await m.hydrate();await m.close();return {agents:r.agents,messages:[...r.messages.entries()]};}""")
+    print("HYDRATED",hydrated,flush=True)
+    assert hydrated["agents"] and hydrated["messages"]
     page.reload()
     expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")

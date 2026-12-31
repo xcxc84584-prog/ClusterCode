@@ -1048,7 +1048,7 @@ export function mountApp({
       for(const [id,draft] of recovered.drafts){rooms.updateState(id,{draft:draft.draft??''});rooms.addAttachments(id,draft.attachments??[]);}
       agentId=agents.values().next().value?.id??null;
       storageReady=true;render();
-    }catch{storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;logger.emit('storage.read',{}, {outcome:'failed'});toast('Local storage unavailable');}
+    }catch(error){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;logger.emit('storage.read',{}, {outcome:'failed'});toast('Local storage unavailable');}
     finally{hydrating=false;}
   }
   void auth.ensure().finally(async()=>{try{await initializeStorage();}finally{boot.update(authEnabled?2:1);boot.finish();bootSettled=true;attachTelemetry();if(authEnabled)logger.emit('ui.init');if(auth.callbackFailed())auth.show();}});
