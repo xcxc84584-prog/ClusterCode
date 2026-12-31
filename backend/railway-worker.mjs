@@ -15,7 +15,9 @@ function createWorker({metadata=databaseUrl?createNeonStorageStore({url:database
   runtime=null}={}){
   const configured=Boolean(metadata&&objects);
   const audit=event=>console.info(JSON.stringify({ts:new Date().toISOString(),worker:'railway',...event}));
-  const service=runtime??(configured?createIamRuntime({store:createIdentityProfile({url:databaseUrl}),storageMetadata:metadata,storageObjects:objects,audit}):null);
+  // Shared runtime constructs browser gateways, but this standalone host exposes
+  // only /health. Use a reserved HTTPS origin; no external route is registered.
+  const service=runtime??(configured?createIamRuntime({origin:'https://storage-worker.invalid',store:createIdentityProfile({url:databaseUrl}),storageMetadata:metadata,storageObjects:objects,audit}):null);
   let stopping=false,timer=null,active=null,ready=false;
   const controller=new AbortController();
 

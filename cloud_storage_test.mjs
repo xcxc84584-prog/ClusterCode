@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {
   storagePath,
   storageProtocol,
@@ -562,4 +563,18 @@ test('record coordinator transfers large attachment chunks and cold-loads only t
     assert.equal((await b.window('r',{limit:1,before:'older'})).hasMore,false);
     assert.equal(dst.values.get('chat/r/messages/m1').value.text,'older');
   }finally{await b.close();}
+});
+
+
+test('configured Railway entry constructs the real shared runtime before opening its health listener',()=>{
+  // Fake deployment settings intentionally never open a provider connection.
+  // Import and construct the actual entry without an injected runtime.
+  const result=spawnSync(process.execPath,['--input-type=module','-e',
+    "import {createWorker} from './backend/railway-worker.mjs'; const worker=createWorker(); if(typeof worker.start!=='function')process.exit(1);"
+  ],{encoding:'utf8',cwd:new URL('.',import.meta.url),env:{
+    ...process.env,DATABASE_URL_2:'postgresql://worker:fixture@db.invalid/neondb',
+    R2_ENDPOINT:'https://r2.invalid',R2_BUCKET:'fixture',
+    R2_ACCESS_KEY_ID:'fixture',R2_SECRET_ACCESS_KEY:'fixture'
+  }});
+  assert.equal(result.status,0,result.stderr);
 });
