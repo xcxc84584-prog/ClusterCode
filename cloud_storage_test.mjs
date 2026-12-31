@@ -13,6 +13,8 @@ import {
 import {createStorageService} from './modules/storage/service.mjs';
 import {createGateway} from './modules/net/gateway.mjs';
 import {createCloudStorageClient} from './client/model/cloud-storage.mjs';
+import {createRecordSync} from './client/model/record-sync.mjs';
+import {prepareValue} from './client/data/version.mjs';
 import {createBlockSync} from './client/model/block-sync.mjs';
 import {createStorageJobRunner} from './modules/task/storage-jobs.mjs';
 import {createIamRuntime} from './runtime/iam-runtime.mjs';
@@ -50,14 +52,15 @@ function fixture(options={}){
       };
     },
     async lru(owner,enabled){lruPrefs.set(owner,enabled);return {enabled};},
-    async page(owner,{prefix,after,limit,generation=null}){
+    async page(owner,{prefix,after,limit,generation=null,chronological=false}){
       const cur=getGen(owner);
       if(generation!==null&&generation!==cur)throw Object.assign(Error('expired'),{code:'INDEX_SNAPSHOT_EXPIRED'});
       const items=[...heads].filter(([k])=>k.startsWith(owner+':')).map(([k,rev])=>({path:k.slice(owner.length+1),row:rows.get(ownerKey(owner,rev))}))
-        .filter(({path:p})=>p.startsWith(prefix)&&(!after||p>after))
-        .sort((a,b)=>a.path.localeCompare(b.path))
+        .filter(({path:p,row})=>p.startsWith(prefix)&&(chronological?row.recordOrder!=null:!after||p>after))
+        .sort((a,b)=>chronological?b.row.recordOrder-a.row.recordOrder||b.path.localeCompare(a.path):a.path.localeCompare(b.path))
         .map(({path:p,row})=>({path:p,revision:row.revision,hash:row.hash,size:row.size}));
-      return {items:items.slice(0,limit),nextCursor:items.length>limit?items[limit-1].path:null,generation:cur};
+      const selected=chronological&&after?items.slice(items.findIndex(i=>i.path===after)+1):items;
+      return {items:selected.slice(0,limit),nextCursor:selected.length>limit?selected[limit-1].path:null,generation:cur};
     },
     async find(owner,p,revision){
       const rev=revision??heads.get(ownerKey(owner,p));
@@ -517,4 +520,46 @@ test('delete preview is bound to the precise path set and internal cleanup is no
   const preview=await h['storage.file.delete']({paths:['virtual path/files/a']},ctx);
   await assert.rejects(h['storage.file.delete']({paths:['virtual path/files/b'],plan:preview.plan,confirm:true},ctx),e=>e.code==='STALE_DELETE_PLAN');
   await assert.rejects(h['storage.job.delete.objects']({owner:user.id,keys:['accounts/'+user.id+'/a']},ctx),e=>e.code==='PERMISSION_DENIED');
+});
+
+test('record coordinator transfers large attachment chunks and cold-loads only the requested room window',async()=>{
+  const f=fixture(),origin='https://cluster.example';
+  const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:user}:f.handlers[id](args,ctx)});
+  const reads=[];
+  const fetcher=async(url,init)=>{
+    if(init.method==='GET'&&url.startsWith('/api/storage/block?'))reads.push(new URL(origin+url).searchParams.get('path'));
+    return gateway(new Request(origin+url,{...init,headers:{...init.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  };
+  function makeLocal(){
+    const values=new Map(),journal=new Map(),ledger=new Map();
+    return {
+      values,journal,
+      async stage(key,value){const hash=(await prepareValue(value)).hash;values.set(key,{hash,value});const id='record:'+key;journal.set(id,{id,path:'virtual path/'+key,hash,token:key,kind:'record'});},
+      async readRecord(key){return values.get(key)??{hash:null,value:null};},
+      async recordOutbox(){return [...journal.values()];},
+      async acknowledgeRecord(entry){journal.delete(entry.id);},
+      async importRecord(key,value){if(values.has(key))return false;values.set(key,{hash:(await prepareValue(value)).hash,value});return true;},
+      openTrans:async()=>({close(){},async syncGet(key){return structuredClone(ledger.get(key));},async syncCAS(key,g,row){if((ledger.get(key)?.generation??0)!==g)throw Object.assign(Error('race'),{code:'REVISION_CONFLICT'});ledger.set(key,{...structuredClone(row),generation:g+1});}})
+    };
+  }
+  const src=makeLocal(),dst=makeLocal(),payload=new Uint8Array(storageProtocol.blockBytes+7).fill(17);
+  await src.stage('agents/r',{id:'r',name:'Restored room'});
+  await src.stage('chat/r/files/f',{id:'f',file:new Blob([payload])});
+  await src.stage('chat/r/messages/m1',{id:'m1',persistOrder:1,text:'older',files:[]});
+  await src.stage('chat/r/messages/m2',{id:'m2',persistOrder:2,text:'newer',files:['f']});
+  const a=await createRecordSync(user.id,src,{openTrans:src.openTrans,fetcher,deviceId:null});
+  try{assert.equal((await a.flush()).pending,0);}finally{await a.close();}
+  const b=await createRecordSync(user.id,dst,{openTrans:dst.openTrans,fetcher,deviceId:null});
+  try{
+    await b.directory();
+    assert.deepEqual([...dst.values.keys()],['agents/r']);
+    assert.equal(reads.some(p=>p.startsWith('virtual path/chat/')),false);
+    assert.equal((await b.window('r',{limit:1})).hasMore,true);
+    assert.equal(dst.values.has('chat/r/messages/m1'),false);
+    const recovered=dst.values.get('chat/r/files/f').value.file;
+    assert.deepEqual(new Uint8Array(await recovered.arrayBuffer()),payload);
+    assert.equal(dst.values.get('chat/r/messages/m2').value.text,'newer');
+    assert.equal((await b.window('r',{limit:1,before:'older'})).hasMore,false);
+    assert.equal(dst.values.get('chat/r/messages/m1').value.text,'older');
+  }finally{await b.close();}
 });

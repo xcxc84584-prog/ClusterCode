@@ -312,6 +312,7 @@ export function createStorageService({
       if(typeof store?.pruneAborted==='function'){
         const hours=getPolicy().storageReplayHorizonHours??defaults.storageReplayHorizonHours;
         prunedAborted=await db(s=>s.pruneAborted(hours,ctx),ctx);
+        if(typeof store.ensureOrphanJob==='function')await db(s=>s.ensureOrphanJob(hours,ctx),ctx);
       }
       return {configured:true,processed,failed,directCleaned,prunedAborted};
     },

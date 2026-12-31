@@ -132,6 +132,9 @@ CREATE INDEX IF NOT EXISTS cc_storage_job_claim_idx
   ON cc_storage_job(state, lease_until, created_at)
   WHERE state IN ('queued', 'paused', 'running');
 
+CREATE UNIQUE INDEX IF NOT EXISTS cc_storage_orphan_active_idx
+ ON cc_storage_job(kind) WHERE principal_id IS NULL AND kind='orphan_reconcile' AND state IN ('queued','running','paused');
+
 -- One literal selector for every storage operation. A trailing slash is
 -- explicitly a directory; %, _ and other characters remain literal.
 CREATE OR REPLACE FUNCTION cc_storage_path_matches(p_path text, p_target text)
@@ -739,6 +742,19 @@ BEGIN
   RETURN 'committed';
 END $$;
 
+-- Single-use release under the same account lock order as finalize.
+CREATE OR REPLACE FUNCTION cc_storage_direct_abort(p_owner uuid,p_id uuid)
+RETURNS boolean LANGUAGE plpgsql AS $$
+DECLARE released bigint;
+BEGIN
+ PERFORM 1 FROM cc_storage_account WHERE principal_id=p_owner FOR UPDATE;
+ UPDATE cc_storage_direct_upload SET state='aborted'
+ WHERE principal_id=p_owner AND id=p_id AND state='reserved' RETURNING size INTO released;
+ IF NOT FOUND THEN RETURN false; END IF;
+ UPDATE cc_storage_account SET reserved_bytes=GREATEST(0,reserved_bytes-released) WHERE principal_id=p_owner;
+ RETURN true;
+END $$;
+
 -- A bounded portable archive is staged in unique object keys, then made visible
 -- in one account-locked transaction. Confirmation cannot change the generation.
 CREATE TABLE IF NOT EXISTS cc_storage_restore_plan (
@@ -762,7 +778,7 @@ BEGIN
  FOR r IN SELECT * FROM jsonb_array_elements((p_archive->'blocks')||(p_archive->'manifests')) LOOP
    IF EXISTS(SELECT 1 FROM cc_storage_block WHERE principal_id=p_owner AND path=r->>'path')
       OR EXISTS(SELECT 1 FROM cc_storage_manifest WHERE principal_id=p_owner AND path=r->>'path')
-      OR EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.principal_id=p_owner AND cc_storage_path_matches(r->>'path',t.path))
+      OR EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.principal_id=p_owner AND t.state='pending_devices' AND cc_storage_path_matches(r->>'path',t.path))
    THEN RETURN jsonb_build_object('state','REVISION_CONFLICT'); END IF;
  END LOOP;
  SELECT COALESCE(sum((x->>'size')::bigint),0) INTO physical FROM jsonb_array_elements(p_archive->'blocks') x;
@@ -811,6 +827,7 @@ RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE removed integer := 0;
 BEGIN
   DELETE FROM cc_storage_restore_plan WHERE expires_at < now() - make_interval(hours => p_horizon_hours);
+  DELETE FROM cc_storage_delete_plan WHERE expires_at < now() - make_interval(hours => p_horizon_hours);
   DELETE FROM cc_storage_block
     WHERE state = 'aborted'
       AND expires_at < now() - make_interval(hours => p_horizon_hours);

@@ -159,6 +159,24 @@ BEGIN
     RAISE EXCEPTION 'tombstone did not complete after dev-2 ack';
   END IF;
 
+  IF cc_storage_reserve(owner,gen_random_uuid(),'chat/room/m1',repeat('7',64),NULL,h_shared,5)<>'PATH_ERASED' THEN
+    RAISE EXCEPTION 'completed tombstone allowed stale recreation';
+  END IF;
+  -- Confirmed, generation-bound restore publishes a complete new block once.
+  INSERT INTO cc_storage_account(principal_id) VALUES(other) ON CONFLICT DO NOTHING;
+  INSERT INTO cc_storage_restore_plan(id,principal_id,digest,generation,expires_at)
+    VALUES('99999999-9999-4999-8999-999999999992',other,repeat('8',64),0,now()+interval '5 minutes');
+  res:=cc_storage_restore_archive(other,'99999999-9999-4999-8999-999999999992',repeat('8',64),
+    jsonb_build_object('blocks',jsonb_build_array(jsonb_build_object(
+      'path','files/recovered','operation','99999999-9999-4999-8999-999999999993',
+      'revision',repeat('8',64),'parent',NULL,'hash',h_shared,'size',4,'head',true,'recordOrder',12,
+      'committedAt','2026-12-01T00:00:00Z')),'blobs','[]'::jsonb,'manifests','[]'::jsonb));
+  IF res->>'state'<>'committed' OR NOT EXISTS(SELECT 1 FROM cc_storage_block WHERE principal_id=other AND path='files/recovered' AND record_order=12) THEN
+    RAISE EXCEPTION 'archive restore did not publish %',res;
+  END IF;
+  res:=cc_storage_restore_archive(other,'99999999-9999-4999-8999-999999999992',repeat('8',64),'{}'::jsonb);
+  IF res->>'restoredBlocks'<>'1' THEN RAISE EXCEPTION 'restore idempotency failed %',res; END IF;
+
   -- Direct upload authorize and finalize.
   IF cc_storage_direct_authorize(owner, up_id, 'files/big.bin', h_direct, 2048, 'accounts/' || owner || '/direct/' || up_id, 900) <> 'reserved' THEN
     RAISE EXCEPTION 'direct authorize failed';

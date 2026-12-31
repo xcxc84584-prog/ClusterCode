@@ -326,16 +326,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
 
     async releaseDirectQuota(owner,id,ctx){
       const sql=sqlFor(ctx);
-      await sql`
-        WITH released AS (
-          UPDATE cc_storage_direct_upload SET state='aborted'
-          WHERE principal_id=${owner}::uuid AND id=${id}::uuid AND state='reserved'
-          RETURNING size
-        )
-        UPDATE cc_storage_account
-        SET reserved_bytes=GREATEST(0,reserved_bytes-(SELECT size FROM released))
-        WHERE principal_id=${owner}::uuid AND EXISTS(SELECT 1 FROM released)
-      `;
+      return first(await sql`SELECT cc_storage_direct_abort(${owner}::uuid,${id}::uuid) AS changed`)?.changed===true;
     },
 
     async pruneAborted(horizonHours,ctx){
@@ -343,6 +334,14 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       return first(await sql`SELECT cc_storage_prune_aborted(${horizonHours}) AS removed`)?.removed??0;
     },
 
+    async ensureOrphanJob(horizonHours,ctx){
+      const sql=sqlFor(ctx);
+      await sql`INSERT INTO cc_storage_job(id,kind,state,checkpoint)
+        SELECT ${crypto.randomUUID()}::uuid,'orphan_reconcile','queued','{}'::jsonb
+        WHERE NOT EXISTS(SELECT 1 FROM cc_storage_job WHERE principal_id IS NULL AND kind='orphan_reconcile'
+          AND (state IN ('queued','running','paused') OR updated_at>now()-make_interval(hours=>${horizonHours})))
+        ON CONFLICT DO NOTHING`;
+    },
     async jobCreate(owner,kind,checkpoint,ctx){
       const sql=sqlFor(ctx);
       const id=crypto.randomUUID();
@@ -461,6 +460,7 @@ export function createShardedStorageStore(shards){
   ];
   const store={
     shardCount:shards.length,
+    ensureOrphanJob:(hours,ctx)=>shards[0].ensureOrphanJob(hours,ctx),
     async expired(limit,ctx){
       const rows=await Promise.all(shards.map(s=>s.expired(limit,ctx)));
       return rows.flat().slice(0,limit);

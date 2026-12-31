@@ -517,7 +517,7 @@ export function mountApp({
   }
   function historyRooms(ref) {
     return [...agents.values()].filter(a => (!a.parent || messageCount(a.id) || !a.workMode || a.manualName) &&
-      (!ref || a.id !== agentId) && (!a.id.startsWith('room') || messageCount(a.id) || a.manualName || a.workMode) &&
+      (!ref || a.id !== agentId) && (!a.id.startsWith('room') || messageCount(a.id) || persistedRooms.get(a.id)?.cloudOnly || a.manualName || a.workMode) &&
       (!clearedHistory.has(a.id) || messageCount(a.id)))
       .sort((a,b)=>(b.at||0)-(a.at||0)||(b.order||0)-(a.order||0));
   }
