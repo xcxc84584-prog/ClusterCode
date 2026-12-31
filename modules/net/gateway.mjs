@@ -1,7 +1,17 @@
+import {storageProtocol} from '../../contracts/public/storage-apis.mjs';
 import {readTelemetry} from './telemetry.mjs';
 const names={visitor:'__Host-cc_visitor',user:'__Host-cc_user',oauth:'__Host-cc_oauth'};
 const cookies=req=>Object.fromEntries((req.headers.get('cookie')||'').split(';').map(s=>s.trim().split('=')).filter(([k,v])=>Object.values(names).includes(k)&&/^[A-Za-z0-9_-]{43}$/.test(v??'')));
 const set=(name,value,age)=>name+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+Math.max(0,Math.floor(age));
+const storageError=(code)=>Object.assign(Error(code),{code});
+async function boundedBody(req,max){
+ const length=req.headers.get('content-length');if(length!==null&&(!/^\d+$/.test(length)||Number(length)>max))throw storageError('BODY_LIMIT');
+ const reader=req.body?.getReader();if(!reader)throw storageError('INVALID_REQUEST');
+ const chunks=[];let size=0;
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw storageError('BODY_LIMIT');}chunks.push(value);}}
+ finally{reader.releaseLock();}
+ const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}return bytes;
+}
 export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
   const base=new URL(origin);
   if(base.protocol!=='https:'||base.origin!==origin)throw Error('Canonical HTTPS origin required.');
@@ -20,6 +30,34 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
       await prepare(ctx);
       stage='DISPATCH';
       const args={visitorToken:jar[names.visitor],userToken:jar[names.user]};
+      if(url.pathname.startsWith('/api/storage/')){
+        const principal=(await invoke('iam.visitor.ensure',{...args,touch:false,readOnly:true},ctx)).identity;
+        if(!principal||principal.type==='blacklist')return response(403,{code:'PERMISSION_DENIED'});
+        const sc={...ctx,actor:principal},op=url.pathname.slice('/api/storage/'.length);
+        try{
+          if(op==='usage'&&req.method==='GET')return response(200,await invoke('storage.account.usage',{},sc));
+          if(op==='block'&&req.method==='GET'){
+            const result=await invoke('storage.block.read',{path:url.searchParams.get('path'),revision:url.searchParams.get('revision')},sc);
+            return new Response(result.bytes,{headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-CC-Hash':result.hash,'X-CC-Revision':result.revision}});
+          }
+          if(op==='block'&&req.method==='POST'){
+            let path;try{path=decodeURIComponent(req.headers.get('X-CC-Path')??'');}catch{throw storageError('INVALID_PATH');}
+            const bytes=await boundedBody(req,storageProtocol.blockBytes);
+            return response(200,await invoke('storage.block.commit',{path,id:req.headers.get('X-CC-Operation'),expected:req.headers.get('X-CC-Expected')||null,hash:req.headers.get('X-CC-Hash'),bytes},sc));
+          }
+          if(['index','head','lru'].includes(op)&&req.method==='POST'){
+            let data;try{data=JSON.parse(new TextDecoder().decode(await boundedBody(req,8192)));}catch(e){throw storageError(e.code??'INVALID_REQUEST');}
+            if(!data||typeof data!=='object'||Array.isArray(data))throw storageError('INVALID_REQUEST');
+            return response(200,await invoke(op==='index'?'storage.index.page':op==='lru'?'storage.lru.set':'storage.scope.head',data,sc));
+          }
+          return response(404,{code:'NOT_FOUND'});
+        }catch(e){
+          const codes={INVALID_REQUEST:400,INVALID_PATH:400,BODY_LIMIT:413,PERMISSION_DENIED:403,QUOTA_UNAVAILABLE:403,QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,OPERATION_PENDING:409,OPERATION_EXPIRED:409,NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503};
+          const code=Object.hasOwn(codes,e.code)?e.code:'STORAGE_UNAVAILABLE';
+          try{audit({event:'storage.request.failed',outcome:'failed',traceId:ctx.traceId,code});}catch{}
+          return response(codes[code]??503,{code},{'X-CC-Trace-ID':ctx.traceId});
+        }
+      }
       if(url.pathname==='/api/auth/telemetry'&&req.method==='POST'){
         const rows=await readTelemetry(req);if(!rows)return response(400,{code:'INVALID_REQUEST'});
         return response(200,await invoke('iam.telemetry.accept',{...args,rows},ctx));

@@ -51,7 +51,8 @@
     "iam": "iam",
     "net": "net",
     "mcp": "services",
-    "task": "task"
+    "task": "task",
+    "storage": "storage"
   },
   "trustedRegistrationOwner": "extension"
 }

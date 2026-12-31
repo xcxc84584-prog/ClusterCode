@@ -35,6 +35,18 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     signal?.throwIfAborted();return {meta,refs,...(includeSnapshot?{snapshot}:{})};
    });
   },
+  async page({prefix='',after=null,limit=50,generation,metadataOnly=false,signal}={}){
+   if(typeof prefix!=='string'||after!==null&&(typeof after!=='string'||!after.startsWith(prefix))||!Number.isInteger(limit)||limit<1||limit>200)throw Error('Invalid page arguments');
+   signal?.throwIfAborted();return transact(['objects','metadata','values'],'readonly',async s=>{
+    const meta=(await request(s('metadata').get('state')))??initial();
+    if(generation!==undefined&&generation!==meta.generation)throw Object.assign(Error('Local page changed'),{code:'REVISION_CONFLICT'});
+    const range=IDBKeyRange.bound(after??prefix,prefix+'\uffff',after!==null);
+    const rows=await new Promise((resolve,reject)=>{const items=[],r=s('objects').openCursor(range);r.onerror=()=>reject(r.error);r.onsuccess=()=>{if(signal?.aborted){reject(signal.reason);return;}const c=r.result;if(!c||items.length>=limit+1){resolve(items);return;}items.push([c.key,c.value]);c.continue();};});
+    const selected=rows.slice(0,limit),values=metadataOnly?null:await Promise.all(selected.map(([,hash])=>request(s('values').get(hash))));
+    if(values?.some(v=>v===undefined))throw Error('CORRUPT_VALUE');
+    return {generation:meta.generation,head:meta.head,rows:selected.map(([path,hash],i)=>({path,hash,...(values?{value:values[i]}:{})})),nextCursor:rows.length>limit?selected.at(-1)[0]:null};
+   });
+  },
   async measure({signal}={}){
    signal?.throwIfAborted();return transact(['blobs','values'],'readonly',async s=>{
     const sum=(name,size)=>new Promise((resolve,reject)=>{let bytes=0,count=0;const r=s(name).openCursor();r.onerror=()=>reject(r.error);r.onsuccess=()=>{if(signal?.aborted){reject(signal.reason);return;}const c=r.result;if(!c){resolve({bytes,count});return;}try{bytes+=size(c.value);count++;c.continue();}catch(e){reject(e);}};});

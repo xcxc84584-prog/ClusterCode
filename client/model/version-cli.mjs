@@ -1,6 +1,7 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
-const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify';
+import {storagePath} from '../../contracts/public/storage-apis.mjs';
+const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify | storage page <virtual path> [cursor]';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -30,6 +31,7 @@ export function createVersionCLI(scope,options={}){
   try{
    signal?.throwIfAborted();
    if(kind==='storage'){
+    if(op==='page'&&mode&&args.length<=1){const path=storagePath(mode,{root:true});const page=await local.readPage({prefix:path?path+'/':'',after:args[0]??null,metadataOnly:true,signal});return {generation:page.generation,head:page.head,nextCursor:page.nextCursor,items:page.rows.map(({path,hash})=>({path:'virtual path/'+path,hash}))};}
     if(words.length!==2)throw Error('Invalid storage arguments');
     if(op==='status')return await local.inspect({signal});if(op==='usage')return await local.usage({signal});if(op==='verify')return await local.verify({signal});
    }

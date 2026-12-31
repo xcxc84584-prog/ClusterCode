@@ -25,6 +25,7 @@ import {attachmentKind,attachmentContent,attachmentRow,attachmentSize,totalBytes
 import {openImageViewer,validateImage} from './image-viewer.mjs';
 import {canPreviewMarkdown,openMarkdownFile} from './markdown-viewer.mjs';
 import {createChatStorage} from '../client/model/chat-storage.mjs';
+import {createCloudStorageClient} from '../client/model/cloud-storage.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 export function mountApp({
   agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger({intervalMs:5000,timeoutMs:10000}),
@@ -941,7 +942,7 @@ export function mountApp({
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
-  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,loadData:authEnabled?createCloudStorageClient().usage:undefined});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');

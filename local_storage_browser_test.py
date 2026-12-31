@@ -57,6 +57,17 @@ with sync_playwright() as pw:
       const page1=await paging.versions({limit:2}),page2=await paging.versions({limit:2,before:{time:page1.at(-1).time,hash:page1.at(-1).hash}}),page3=await paging.versions({limit:2,before:{time:page2.at(-1).time,hash:page2.at(-1).hash}});
       if(new Set([...page1,...page2,...page3].map(n=>n.hash)).size!==5||page3.length!==1)throw Error('same-time paging lost rows');
       paging.close();
+      const pageModel=await createLocalStorageModel(scope+'-block-page',{policy});
+      for(let i=0;i<7;i++)pageModel.stage('chat/room/messages/'+i,{i});
+      pageModel.stage('chat/other/messages/0',{i:99});await pageModel.flush();
+      const block1=await pageModel.readPage({prefix:'chat/room/',limit:3});
+      const block2=await pageModel.readPage({prefix:'chat/room/',limit:3,after:block1.nextCursor,generation:block1.generation});
+      const block3=await pageModel.readPage({prefix:'chat/room/',limit:3,after:block2.nextCursor,generation:block1.generation});
+      if([...block1.rows,...block2.rows,...block3.rows].map(r=>r.value.i).join(',')!=='0,1,2,3,4,5,6')throw Error('block paging mismatch');
+      pageModel.stage('chat/room/messages/7',{i:7});await pageModel.flush();
+      try{await pageModel.readPage({prefix:'chat/room/',after:block1.nextCursor,generation:block1.generation});throw Error('stale page accepted');}catch(e){if(e.code!=='REVISION_CONFLICT')throw e;}
+      await pageModel.close();
+
       const splitScope=scope+'-split';let historyReads=0;
       const split=await createLocalStorageModel(splitScope,{policy:()=>({...policy(),localSnapshotEvery:2}),openTrans:async id=>{const tx=await openIndexTrans(id);return {...tx,get:(name,key)=>{if(name==='versions')historyReads++;return tx.get(name,key);}}}});
       split.stage('a',{blob:new Blob(['same'])});await split.flush();

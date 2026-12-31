@@ -11,7 +11,8 @@ import {apiContracts as theme} from '../contracts/public/theme-apis.mjs';
 import {apiContracts as locale} from '../contracts/public/app-apis.mjs';
 import {apiContracts as markdown} from '../contracts/public/markdown-apis.mjs';
 import {apiContracts as storage} from '../contracts/public/local-storage-apis.mjs';
-export const uiContracts=[...storage,...markdown,...agent,...chat,...logger,...diagnosis,...preferences,...bindings,...layout,...theme,...locale];
+import {storageContracts} from '../contracts/public/storage-apis.mjs';
+export const uiContracts=[...storageContracts,...storage,...markdown,...agent,...chat,...logger,...diagnosis,...preferences,...bindings,...layout,...theme,...locale];
 export const uiResetContracts=[
   {id:'logger.buffer',module:'logger',description:'Drop waiting records in a connected browser logger; preserves audit and in-flight records.',scopes:['precise','partial','global']},
   {id:'diagnosis.chart',module:'diagnosis',description:'Reset local chart windows in a connected browser instance.',scopes:['precise','partial','global']},

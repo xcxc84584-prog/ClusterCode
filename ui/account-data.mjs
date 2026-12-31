@@ -38,10 +38,16 @@ export function tokenCsv(rows){
 // currently supplies no snapshot; missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
 // tokenRecords?:[{time: ISO string,model,input,output,cached}]}.
-export function createAccountDataUI({t,locale,identity,authState,readData=()=>null}){
+export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,loadData}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
   let visible=false,active='permission',start='',end='',billOpen=false,principal=null,snapshot=null;
-  let previousFocus=null,rows=null;
+  let previousFocus=null,rows=null,remote=null,request=null,attempted=null;
+  function resetRemote(){request?.controller.abort();request=null;remote=null;attempted=null;}
+  function loadUsage(id){
+    if(!loadData||!id||active!=='usage'||!visible||attempted===id||request?.id===id)return;
+    const controller=new AbortController(),job={id,controller};request=job;attempted=id;
+    Promise.resolve().then(()=>loadData({signal:controller.signal})).then(value=>{if(request===job&&visible&&identity()?.id===id&&value?.identityId===id)remote=value;}).catch(()=>{}).finally(()=>{if(request===job){request=null;if(visible)refresh();}});
+  }
   const el=id=>host.querySelector('#'+id);
   const number=n=>new Intl.NumberFormat(locale()).format(n);
   const percent=n=>new Intl.NumberFormat(locale(),{style:'percent',maximumFractionDigits:2}).format(n);
@@ -81,22 +87,24 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     if(!visible)return;
     const current=identity(),id=current?.id??null;
     if(authState().phase!=='checking'&&principal!==id){
-      principal=id;start=end='';el('account-start').value=el('account-end').value='';
+      resetRemote();principal=id;start=end='';el('account-start').value=el('account-end').value='';
       billOpen=false;el('account-bill').open=false;
     }
     try{snapshot=current&&current.type!=='blacklist'?readData(id):null;}catch{snapshot=null;}
     if(snapshot?.identityId!==id)snapshot=null;
+    if(remote?.identityId===id)snapshot={...snapshot,...remote};
+    if(current?.type==='user'||current?.type==='member')loadUsage(id);
     const role=current?t(roleKey[current.type]??'accountUnverified'):t('accountUnverified');
     const name=current?.name||role;
     const detail=[current?.id,current?.memberName].filter(Boolean).join(' · ');
     el('account-identity').innerHTML='<div class="row">'+icon('visitor')+'<div class="grow"><strong class="ellipsis account-text" title="'+esc(name)+'">'+esc(name)+'</strong>'+(detail?'<span class="small ellipsis account-text" title="'+esc(detail)+'">'+esc(detail)+'</span>':'')+'</div><span class="badge account-role" title="'+esc(role)+'">'+esc(role)+'</span></div>';
     const cloud=snapshot?.cloudStorage;
-    const storage=el('account-storage');
-    if(current?.type==='member'&&count(cloud?.usedBytes)&&count(cloud?.totalBytes)&&cloud.totalBytes>0){
+    const storage=el('account-storage');storage.removeAttribute('aria-busy');
+    if(['user','member'].includes(current?.type)&&count(cloud?.usedBytes)&&count(cloud?.totalBytes)&&cloud.totalBytes>0){
       const ratio=cloud.usedBytes/cloud.totalBytes;
       const used=t('accountStorageUsed').replace('{used}',bytes(cloud.usedBytes)).replace('{total}',bytes(cloud.totalBytes));
       storage.innerHTML='<progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('accountCloud'))+'" aria-valuetext="'+esc(used)+'"></progress><div class="row account-storage-label small"><span>'+esc(percent(ratio))+'</span><span>'+esc(used)+'</span></div>';
-    }else storage.textContent=current&&current.type!=='member'?t('accountNotOpen'):t('accountNoData');
+    }else if(request?.id===id){storage.textContent=t('loading');storage.setAttribute('aria-busy','true');}else{storage.textContent=current&&(current.type==='visitor'||current.type==='blacklist'||cloud?.totalBytes===0)?t('accountNotOpen'):t('accountNoData');storage.removeAttribute('aria-busy');}
     const tokens=el('account-tokens');
     tokens.className=count(snapshot?.remainingTokens)?'account-number':'small';
     tokens.textContent=count(snapshot?.remainingTokens)?number(snapshot.remainingTokens):t('accountNoData');
@@ -123,7 +131,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       previousFocus=document.activeElement;active='permission';start=end='';principal=null;billOpen=false;
       markup();refresh();host.querySelector('.account-data-back').focus({preventScroll:true});
     }else{
-      snapshot=null;rows=null;principal=null;host.replaceChildren();
+      resetRemote();snapshot=null;rows=null;principal=null;host.replaceChildren();
       if(previousFocus?.isConnected&&!previousFocus.closest('[inert]'))previousFocus.focus({preventScroll:true});
       else $('#settings').focus({preventScroll:true});
     }
@@ -139,7 +147,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   }
   host.addEventListener('click',e=>{
     const tab=e.target.closest('[data-account-tab]');
-    if(tab){selectTab(tab.dataset.accountTab);return;}
+    if(tab){selectTab(tab.dataset.accountTab);refresh();return;}
     const action=e.target.closest('[data-account-action]')?.dataset.accountAction;
     if(action==='back')back();
     else if(action==='reset'){start=end='';el('account-start').value=el('account-end').value='';updateBills();}
