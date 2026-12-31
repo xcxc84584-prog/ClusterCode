@@ -16,7 +16,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   return decodeValue(data,k=>it.get('blobs',k),{verify});
  }
  async function readAll(){const started=Date.now(),{refs,meta}=await it.state(),result=[];for(const [key,hash] of refs)result.push([key,await readValue(hash)]);if(!pending.size&&!drain)base=meta.head;event('storage.read',started);return result;}
- async function planCheckpoint(meta,refs,newNodes=[]){
+ async function planCheckpoint(meta,refs,newNodes=[],newValues=new Map(),newBlobs=new Map()){
   const snapshot={hash:meta.head,refs:[...refs],treeHash:await treeHash(refs)};
   meta.full=snapshot;meta.depth=0;
   for(const [id,b] of Object.entries(meta.branches))if(b.state==='ARCHIVED')delete meta.branches[id];
@@ -25,8 +25,10 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   const keep=new Set(),valueRefs=new Set(refs.values());
   for(const b of Object.values(meta.branches)){let hash=b.head;while(hash&&!keep.has(hash)){const n=nodes.get(hash);if(!n||!await verifyRevision(n))throw error('CORRUPT_VERSION');keep.add(hash);for(const c of n.changes){if(c.before)valueRefs.add(c.before);if(c.after)valueRefs.add(c.after);}hash=n.parent;}}
   const removeVersions=[...nodes.keys()].filter(k=>!keep.has(k));
-  const values=await it.entries('values'),removeValues=[],usedBlobs=new Set();
-  for(const [hash,data] of values){if(!valueRefs.has(hash))removeValues.push(hash);else blobRefs(data,usedBlobs);}
+  const values=new Map(await it.entries('values')),removeValues=[],usedBlobs=new Set();
+  for(const hash of valueRefs){const data=newValues.get(hash)??values.get(hash);if(!data||await sha256(JSON.stringify(data))!==hash)throw error('CORRUPT_VALUE');blobRefs(data,usedBlobs);}
+  for(const hash of values.keys())if(!valueRefs.has(hash))removeValues.push(hash);
+  const existing=new Set(await it.keys('blobs'));for(const hash of usedBlobs)if(!existing.has(hash)&&!newBlobs.has(hash))throw error('CORRUPT_BLOB');
   return {removeVersions,removeValues,usedBlobs};
  }
  async function commit(batch){
@@ -41,7 +43,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
    const node=await revision(base,delta,{branch:next.main});next.head=node.hash;next.branches[next.main].head=node.hash;next.depth++;
    let cleanup={};
    if(!meta.full||next.depth>=policy().localSnapshotEvery){
-    const p=await planCheckpoint(next,target,[node]);for(const data of values.values())blobRefs(data,p.usedBlobs);
+    const p=await planCheckpoint(next,target,[node],values,blobs);for(const data of values.values())blobRefs(data,p.usedBlobs);
     event('version.snapshot',started);cleanup={removeVersions:p.removeVersions,removeValues:p.removeValues,removeBlobs:(await it.keys('blobs')).filter(k=>!p.usedBlobs.has(k))};
    }
    try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],...cleanup});base=node.hash;event('storage.commit',started);return;}

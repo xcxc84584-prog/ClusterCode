@@ -308,7 +308,7 @@ def verify_production(browser):
     page.clock.fast_forward(16000)
     assert page.locator(".message-entry.user").count() == 1
     assert page.locator(".message-entry.assistant, .composer.busy").count() == 0
-    assert page.locator(".execution-status").inner_text() == "尚未連接執行器。訊息僅保留於本頁。"
+    assert page.locator(".execution-status").inner_text() == "尚未連接執行器。訊息保存於此裝置。"
     for work in ("editor", "module", "chat"):
         page.locator(f'[data-work="{work}"]').click()
     assert page.locator(".message-entry.user").count() == 1
@@ -907,7 +907,7 @@ def verify_settings_loader_layout(browser):
         expect(detail).to_have_attribute("title", long_name if i%2 else detail.inner_text())
         expect(account.locator("svg path")).to_have_attribute("d",paths["exit" if i%2 else "login"])
         rows=menu.locator(".item")
-        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","account"]
+        assert rows.evaluate_all("els=>els.map(el=>el.dataset.act)")==["language","palette","userDiagnosis","account"]
         expect(menu.locator('[data-act="diagnosisOpen"]')).to_have_count(0)
         assert menu.evaluate("el=>el.offsetWidth")<=252
         pop=menu.evaluate("el=>getComputedStyle(el).animationName")

@@ -590,7 +590,7 @@ export function mountApp({
     const viewport = $('.messages');
     const status = $('#chatStatus');
     status.hidden = !!execution || view !== 'chat';
-    status.textContent = status.hidden ? '' : t('executionUnavailable');
+    status.textContent = status.hidden ? '' : t(persist?'executionLocalUnavailable':'executionUnavailable');
     const controls = $('#messageControls');
     const controlsMarkup = selectionBar();
     if (controls.innerHTML !== controlsMarkup) controls.innerHTML = controlsMarkup;
@@ -619,6 +619,7 @@ export function mountApp({
     chatRoom = id;
     chatView = view;
     const input = $('#draft');
+    input.disabled=!storageReady;
     if (input.value !== rooms.state(id).draft) input.value = rooms.state(id).draft;
     input.oninput = () => {
       if(!storageReady)return;
@@ -873,7 +874,7 @@ export function mountApp({
   },onState:()=>{attachTelemetry();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
-      UI.item('palette', L(7), 'palette') + (persist?UI.item('code','Diagnosis','userDiagnosis'):'') + auth.markup(), true,'settings-menu');
+      UI.item('palette', L(7), 'palette') + (persist?UI.item('code',t('diagTitle'),'userDiagnosis'):'') + auth.markup(), true,'settings-menu');
   }
   const actions = {
     userDiagnosis:()=>{void (localStorageModel?.flush()??Promise.resolve()).then(()=>location.assign(new URL('diagnosis/',location.href).href),()=>toast('Local storage write failed'));},

@@ -5,7 +5,7 @@ export async function* readChunks(source,{signal}={}){
  const reader=stream.getReader(),abort=()=>{void reader.cancel(signal.reason).catch(()=>{});};
  signal?.addEventListener('abort',abort,{once:true});
  try{while(true){signal?.throwIfAborted();const {done,value}=await reader.read();signal?.throwIfAborted();if(done)return;yield value;}}
- finally{signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});reader.releaseLock();}
+ finally{signal?.removeEventListener('abort',abort);void reader.cancel().catch(()=>{});reader.releaseLock();}
 }
 export async function pipeData(source,destination,{signal,onProgress=()=>{}}={}){
  const stream=source instanceof Blob?source.stream():source;let bytes=0;

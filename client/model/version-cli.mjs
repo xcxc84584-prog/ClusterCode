@@ -1,6 +1,13 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
 const usage='version list | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify';
+export function renderFileDirectory(files){
+ const root=new Map();
+ for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
+ const lines=['/'];
+ function walk(node,prefix){const entries=[...node].sort(([a],[b])=>a.localeCompare(b));entries.forEach(([name,v],i)=>{const last=i===entries.length-1;lines.push(prefix+(last?'└── ':'├── ')+name+(v.kind?' ['+v.kind+']':''));walk(v.children,prefix+(last?'    ':'│   '));});}
+ walk(root,'');return lines.join('\n');
+}
 export const isLocalCommand=line=>/^\s*(?:diagnosis\s+)?(?:version|storage)(?:\s|$)|^\s*(?:help|get-help|\?)\s+(?:diagnosis\s+)?(?:version|storage)(?:\s|$)/i.test(line);
 export function createVersionCLI(scope,options={}){
  return async(line,{signal}={})=>{
@@ -22,7 +29,7 @@ export function createVersionCLI(scope,options={}){
      return [columns,...cells].map(row=>row.map((v,i)=>v.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
     }
     if(op==='verify'&&words.length===2)return await local.verify();
-    if((op==='files'||op==='show')&&['TIME','HASH'].includes(mode?.toUpperCase())&&args.length===1){const r=await local.files(mode.toUpperCase(),args[0]);return 'HASH: '+r.hash+'\nTIME: '+new Date(r.time).toISOString()+'\n'+r.files.map(f=>'['+f.kind+'] /'+f.path).join('\n')+'\nTOTAL: '+r.files.length;}
+    if((op==='files'||op==='show')&&['TIME','HASH'].includes(mode?.toUpperCase())&&args.length===1){const r=await local.files(mode.toUpperCase(),args[0]);return 'HASH: '+r.hash+'\nTIME: '+new Date(r.time).toISOString()+'\n'+renderFileDirectory(r.files)+'\nTOTAL: '+r.files.length;}
     if(op==='restore'&&['TIME','HASH'].includes(mode?.toUpperCase())&&(args.length===2||args.length===3&&args[2]==='-Confirm'))return await local.restore(mode.toUpperCase(),args[1],args[0],{confirm:args[2]==='-Confirm'});
     if(op==='branch'&&mode==='list'&&!args.length)return await local.branch('list');
     if(op==='branch'&&['select','archive','recover'].includes(mode)&&args.length===2&&args[1]==='-Confirm')return await local.branch(mode,args[0],{confirm:true});
