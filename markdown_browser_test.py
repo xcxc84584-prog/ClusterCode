@@ -9,7 +9,7 @@ Thread(target=server.serve_forever,daemon=True).start()
 try:
     with sync_playwright() as p:
         browser=p.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
-        for width in (390,1280):
+        for width in (320,390,1280):
             page=browser.new_page(viewport={"width":width,"height":800},reduced_motion="reduce")
             url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
             page.goto(url)
@@ -44,7 +44,10 @@ try:
             source=(
                 "| A | B |\n| :--- | ---: |\n| **bold** | $x^2$ |\n\n"
                 "```js\nconst x = 1;\n```\n\n"
-                '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><circle r="2"/></svg>\n\n'
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 150" width="100%">'
+                '<script>alert(1)</script><circle r="2"/><rect x="10" y="10" width="70" height="30" rx="5" fill="#2563eb"/>'
+                '<path d="M80 25 L235 45 M80 75 L235 115 M80 125 L235 45" stroke="#64748b" fill="none"/>'
+                '<rect x="235" y="30" width="75" height="30" rx="5" fill="#2563eb"/></svg>\n\n'
                 '$$x+1$$\n\n'
                 '![pixel](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nV8AAAAASUVORK5CYII=)'
             )
@@ -73,6 +76,24 @@ try:
               return b.right<=a.right+1 && b.left>=a.left-1;
             })""")
             assert bounds,"copy pill exceeds block"
+            # Percentage-width SVGs must use the Markdown column, not the
+            # shrink-to-fit copy button width. Check real layout and ratio.
+            def assert_diagram(selector):
+                diagram=page.locator(selector)
+                expect(diagram).to_be_visible()
+                diagram.scroll_into_view_if_needed()
+                page.wait_for_function("(selector)=>{const im=document.querySelector(selector);return im?.complete&&im.naturalWidth>0}",arg=selector)
+                geometry=diagram.evaluate("""im=>{
+                  const parent=im.closest('.markdown-body'),p=getComputedStyle(parent);
+                  const available=parent.clientWidth-parseFloat(p.paddingLeft)-parseFloat(p.paddingRight);
+                  const r=im.getBoundingClientRect(),w=im.parentElement.getBoundingClientRect();
+                  return {available,width:r.width,height:r.height,wrapper:w.width,overflow:parent.scrollWidth-parent.clientWidth};
+                }""")
+                assert abs(geometry["width"]-geometry["available"])<=2,geometry
+                assert abs(geometry["height"]-geometry["width"]*150/320)<=2,geometry
+                assert abs(geometry["wrapper"]-geometry["width"])<=2,geometry
+                assert geometry["overflow"]<=2,geometry
+            assert_diagram(".msg.user img.mdSvg")
             # Six-locale switching must replace mounted labels and preserve
             # language-neutral cached Markdown content.
             for index,label in [(1,"Copy"),(2,"Copier"),(3,"コピー"),(4,"Copiar"),(5,"कॉपी"),(0,"複製")]:
@@ -119,6 +140,7 @@ try:
             expect(page.locator("#mdDocumentBody h1")).to_have_text("File heading")
             expect(page.locator("#mdDocumentBody strong").first).to_have_text("File body")
             expect(page.locator("#mdDocumentBody .mdCopy")).to_have_count(4)
+            assert_diagram("#mdDocumentBody img.mdSvg")
             page.locator("#mdDocumentBody .mdCopy").first.click()
             expect(page.locator("#toast")).to_have_text("已複製區塊")
             assert page.evaluate("window.ccCopied.at(-1)")==copies[0]
