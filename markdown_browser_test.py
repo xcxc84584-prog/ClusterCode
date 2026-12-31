@@ -129,6 +129,14 @@ try:
             assert "linear-gradient" in star_menu and star_menu!=star_modal and star_menu!=gradient(".toolbar")
             page.keyboard.press("Escape")
 
+            # A diagram-only message must not shrink with its copy control.
+            draft.fill('<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 320 150"><rect width="320" height="150" fill="#2563eb"/></svg>')
+            page.locator('[data-act="submit"]').click()
+            solo=page.locator('.msg.user').last
+            expect(solo.locator('img.mdSvg')).to_be_visible()
+            assert solo.evaluate("el=>el.getBoundingClientRect().width>=el.parentElement.clientWidth*.85")
+            assert_diagram('.msg.user:has(img.mdSvg):not(:has(.mdTable)) img.mdSvg')
+
             # The viewer uses the exact same controls (not a separate parser).
             page.locator("#files").set_input_files({"name":"notes.md","mimeType":"text/markdown","buffer":("# File heading\n\n**File body**\n\n"+source).encode("utf-8")})
             page.locator('[data-act="submit"]').click()

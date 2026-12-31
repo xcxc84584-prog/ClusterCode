@@ -78,6 +78,8 @@
    depend on the copy button instead of the Markdown content width. */
 .markdown-body .mdCopyImage:has(>img.mdSvg) {display:flex;width:100%}
 .markdown-body img.mdSvg {display:block;width:100%;height:auto;max-width:100%}
+/* A diagram-only chat bubble needs a definite content width as well. */
+.message-entry .msg:has(img.mdSvg) {width:90%}
 .markdown-body .mdCopyBar {display:flex;justify-content:flex-end;min-width:0;margin-block-end:3px}
 .markdown-body .mdCopy {min-height:25px;max-width:100%;padding:2px 10px;border:1px solid var(--line);border-radius:999px;background:var(--raised);color:var(--text);font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation}
 @media(pointer:coarse){.markdown-body .mdCopy{min-height:30px}}
