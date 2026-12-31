@@ -81,3 +81,19 @@ Restore confirmation is tied to the exact preview HASH and storage generation; a
 - Cancellation is checked during version reads, reconstruction, verify and before the final atomic restore/branch write. Once a write is submitted, its result is not cancelled or rolled back by the CLI. Binary Data Stream accepts only ArrayBuffer and ArrayBuffer views (normalized to Uint8Array), plus Blob sources.
 
 Batch room deletion plans from owned path indexes only; pending loads are invalidated before deleting the projection. The CLI can cancel while waiting for identity resolution and still reports a restore/branch commit that finishes after cancellation.
+
+
+### Round 3
+- The latest FULL manifest now occupies a dedicated metadata key. Ordinary
+  commits read/write a compact descriptor; preexisting inline manifests are
+  read compatibly and relocated atomically on the next successful mutation.
+- Checkpoints do not traverse retained history unless archived branches are
+  retired. The explicit verify command still checks payloads and the main
+  revision chain back to its empty root. Retired branches trigger reachability
+  GC, retaining all values still needed by surviving versions.
+- Content-addressed values and blobs are inserted only when absent. Reads
+  fetch encoded values in bounded batches; a selected room still materializes
+  its entire payload.
+- `version list 50 -Before <HASH>` continues after a version (unique prefix
+  or full hash), ordered by TIME and HASH descending, including tied times.
+  If the cursor was garbage-collected, obtain a fresh first page.

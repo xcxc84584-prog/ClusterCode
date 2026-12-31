@@ -1,6 +1,6 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
-const usage='version list | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify';
+const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -35,8 +35,8 @@ export function createVersionCLI(scope,options={}){
    }
    if(kind==='version'){
     if(op==='list'){
-     const limit=mode===undefined?100:Number(mode);if(args.length||!Number.isInteger(limit)||limit<1||limit>200)throw Error('Usage: version list [limit 1–200]');
-     const rows=await local.list({limit,signal});const columns=['TIME','HASH','TYPE','BRANCH','SIZE','FILES'];
+     const limit=mode===undefined?100:Number(mode);if((args.length!==0&&(args.length!==2||args[0]!=='-Before'))||!Number.isInteger(limit)||limit<1||limit>200)throw Error('Usage: version list [limit 1–200] [-Before HASH]');
+     const rows=await local.list({limit,before:args[1],signal});const columns=['TIME','HASH','TYPE','BRANCH','SIZE','FILES'];
      const cells=rows.map(row=>columns.map(k=>String(row[k]))),widths=columns.map((c,i)=>Math.max(c.length,...cells.map(row=>row[i].length)));
      return [columns,...cells].map(row=>row.map((v,i)=>v.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
     }

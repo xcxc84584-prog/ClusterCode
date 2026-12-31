@@ -2,6 +2,7 @@
 const stores=['objects','values','blobs','versions','metadata'];
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
 const completed=tx=>new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error??Error('Transaction aborted'));tx.onerror=()=>{};});
+const snapshotDescriptor=s=>({hash:s.hash,treeHash:s.treeHash,files:s.refs.length,size:new TextEncoder().encode(JSON.stringify(s)).length});
 const initial=()=>({generation:0,head:null,main:'main',branches:{main:{head:null,state:'MAIN'}},full:null,depth:0});
 export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  if(typeof scope!=='string'||!scope||scope.length>256||!indexedDB)throw Error('Local persistence unavailable');
@@ -19,15 +20,19 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  const entries=store=>transact([store],'readonly',async s=>{const os=s(store),[keys,values]=await Promise.all([request(os.getAllKeys()),request(os.getAll())]);return keys.map((k,i)=>[k,values[i]]);});
  resolve({
   close:()=>db.close(),
-  get,entries,keys:store=>transact([store],'readonly',s=>request(s(store).getAllKeys())),
-  async state({keys,prefix,signal,metadataOnly=false}={}){
+  get,entries,getMany:(store,keys)=>transact([store],'readonly',s=>Promise.all(keys.map(key=>request(s(store).get(key))))),keys:store=>transact([store],'readonly',s=>request(s(store).getAllKeys())),
+  async state({keys,prefix,signal,metadataOnly=false,includeSnapshot=false}={}){
    signal?.throwIfAborted();return transact(['objects','metadata'],'readonly',async s=>{
     const os=s('objects'),metadata=request(s('metadata').get('state')),refs=new Map();
     if(!metadataOnly){
       if(keys){const rows=await Promise.all(keys.map(k=>request(os.get(k))));keys.forEach((k,i)=>{if(rows[i]!==undefined)refs.set(k,rows[i]);});}
       else{const range=prefix===undefined?undefined:IDBKeyRange.bound(prefix,prefix+'\uffff');const [ids,values]=await Promise.all([request(os.getAllKeys(range)),request(os.getAll(range))]);ids.forEach((k,i)=>refs.set(k,values[i]));}
     }
-    const meta=await metadata;signal?.throwIfAborted();return {meta:meta??initial(),refs};
+    let meta=(await metadata)??initial();
+    const legacy=Array.isArray(meta.full?.refs),snapshot=includeSnapshot&&meta.full?(legacy?meta.full:await request(s('metadata').get('full'))):undefined;
+    if(legacy)meta={...meta,full:snapshotDescriptor(meta.full)};
+    if(includeSnapshot&&meta.full&&(!snapshot||snapshot.hash!==meta.full.hash||snapshot.treeHash!==meta.full.treeHash))throw Error('CORRUPT_SNAPSHOT');
+    signal?.throwIfAborted();return {meta,refs,...(includeSnapshot?{snapshot}:{})};
    });
   },
   async measure({signal}={}){
@@ -40,20 +45,25 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async versionPrefix(prefix){return transact(['versions'],'readonly',s=>request(s('versions').getAll(IDBKeyRange.bound(prefix,prefix+'\uffff'),2)));},
   async versions({limit=100,before=Infinity,signal}={}){
    if(!Number.isInteger(limit)||limit<1||limit>200)throw RangeError('Invalid limit');
-   return transact(['versions'],'readonly',s=>new Promise((ok,no)=>{signal?.throwIfAborted();const items=[],r=s('versions').index('time').openCursor(Number.isFinite(before)?IDBKeyRange.upperBound(before,true):null,'prev');r.onerror=()=>no(r.error);r.onsuccess=()=>{if(signal?.aborted){no(signal.reason);return;}const c=r.result;if(!c||items.length>=limit){ok(items);return;}items.push(c.value);c.continue();};}));
+   return transact(['versions'],'readonly',s=>new Promise((ok,no)=>{signal?.throwIfAborted();const items=[],cursor=typeof before==='object'&&before!==null?before:null,r=s('versions').index('time').openCursor(cursor?IDBKeyRange.upperBound(cursor.time):Number.isFinite(before)?IDBKeyRange.upperBound(before,true):null,'prev');r.onerror=()=>no(r.error);r.onsuccess=()=>{if(signal?.aborted){no(signal.reason);return;}const c=r.result;if(!c||items.length>=limit){ok(items);return;}if(!cursor||c.key<cursor.time||c.primaryKey<cursor.hash)items.push(c.value);c.continue();};}));
   },
-  async apply(expected,{meta,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[]}){
+  async apply(expected,{meta,snapshot,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[]}){
    return transact(stores,'readwrite',async s=>{
     const old=(await request(s('metadata').get('state')))??initial();
     if(old.generation!==expected)throw Object.assign(Error('Local version changed'),{code:'REVISION_CONFLICT'});
-    for(const [key,value] of values)s('values').put(value,key);
-    for(const [key,value] of blobs)s('blobs').put(value,key);
+    // Immutable content-addressed records: do not clone/write existing payloads.
+    for(const [name,items] of [['values',values],['blobs',blobs]]){
+     const store=s(name);for(let i=0;i<items.length;i+=64)await Promise.all(items.slice(i,i+64).map(async ([key,value])=>{if(await request(store.getKey(key))===undefined)store.add(value,key);}));
+    }
     for(const [key,value] of changes)value===null?s('objects').delete(key):s('objects').put(value,key);
     for(const node of versions)s('versions').put(node,node.hash);
     for(const key of removeVersions)s('versions').delete(key);
     for(const key of removeValues)s('values').delete(key);
     for(const key of removeBlobs)s('blobs').delete(key);
-    s('metadata').put({...meta,generation:expected+1},'state');
+    const next={...meta,generation:expected+1};
+    const full=snapshot??(Array.isArray(old.full?.refs)?old.full:undefined);
+    if(full){s('metadata').put(full,'full');next.full=snapshotDescriptor(full);}
+    s('metadata').put(next,'state');
    });
   }
  });

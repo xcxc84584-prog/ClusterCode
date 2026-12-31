@@ -49,6 +49,48 @@ with sync_playwright() as pw:
       if(new Map(await reopened.readAll()).get('documents/a.md').text!=='one')throw Error('reopen failed');
       await reopened.close();
       const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      // Same-time cursor, split snapshot, legacy conversion and no history scan on normal checkpoints.
+      const {revision}=await import('./client/data/version.mjs');
+      const paging=await openIndexTrans(scope+'-paging'),initial=(await paging.state({metadataOnly:true})).meta;
+      const tied=await Promise.all([1,2,3,4,5].map(i=>revision(null,[],{time:1234,nonce:'node-'+i})));
+      await paging.apply(0,{meta:initial,versions:tied});
+      const page1=await paging.versions({limit:2}),page2=await paging.versions({limit:2,before:{time:page1.at(-1).time,hash:page1.at(-1).hash}}),page3=await paging.versions({limit:2,before:{time:page2.at(-1).time,hash:page2.at(-1).hash}});
+      if(new Set([...page1,...page2,...page3].map(n=>n.hash)).size!==5||page3.length!==1)throw Error('same-time paging lost rows');
+      paging.close();
+      const splitScope=scope+'-split';let historyReads=0;
+      const split=await createLocalStorageModel(splitScope,{policy:()=>({...policy(),localSnapshotEvery:2}),openTrans:async id=>{const tx=await openIndexTrans(id);return {...tx,get:(name,key)=>{if(name==='versions')historyReads++;return tx.get(name,key);}}}});
+      split.stage('a',{blob:new Blob(['same'])});await split.flush();
+      const raw=await openIndexTrans(splitScope),full=await raw.state({metadataOnly:true,includeSnapshot:true});
+      if(full.meta.full.refs||full.meta.full.files!==1||full.snapshot.refs.length!==1)throw Error('snapshot is not separated');
+      // Simulate the previous persisted format, without changing DB schema/version.
+      const oldDB=await new Promise((yes,no)=>{const r=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(splitScope),1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error);});
+      await new Promise((yes,no)=>{const tx=oldDB.transaction('metadata','readwrite'),s=tx.objectStore('metadata');s.put({...full.meta,full:full.snapshot},'state');s.delete('full');tx.oncomplete=yes;tx.onabort=()=>no(tx.error);});oldDB.close();
+      const legacy=await raw.state({metadataOnly:true,includeSnapshot:true});if(legacy.snapshot.refs.length!==1)throw Error('legacy snapshot read failed');
+      split.stage('b',{blob:new Blob(['same'])});await split.flush();
+      const converted=await raw.state({metadataOnly:true,includeSnapshot:true});
+      if(converted.meta.full.refs||!(await raw.get('metadata','full')))throw Error('legacy conversion failed');
+      split.stage('c',{blob:new Blob(['same'])});await split.flush();
+      if(historyReads!==0)throw Error('ordinary checkpoint traversed retained history');
+      const counts=await raw.counts();if(counts.blobs!==1||counts.values!==1)throw Error('payload dedup failed');
+      const listed=await split.list({limit:2}),next=await split.list({limit:2,before:listed.at(-1).HASH});
+      if(next.length!==1||listed.some(n=>n.HASH===next[0].HASH))throw Error('model paging failed');
+      if((await split.verify()).integrity!=='PASS')throw Error('split integrity failed');
+      raw.close();await split.close();
+      // Retiring an archived branch removes only its unreachable history and blobs.
+      const gcScope=scope+'-gc',gcPolicy=()=>({...policy(),localSnapshotEvery:1});
+      const main=await createLocalStorageModel(gcScope,{policy:gcPolicy});
+      main.stage('base',{file:new Blob(['base'])});await main.flush();
+      const fork=await createLocalStorageModel(gcScope,{policy:gcPolicy});
+      main.stage('unique',{file:new Blob(['retire'])});await main.flush();
+      const retired=(await main.list())[0].HASH;
+      fork.stage('keep',{file:new Blob(['keep'])});await fork.flush();
+      const active=Object.entries(await fork.branch('list')).find(([,v])=>v.state==='ACTIVE')[0];
+      await fork.branch('archive',active,{confirm:true});
+      fork.stage('next',{file:new Blob(['next'])});await fork.flush();
+      const gc=await openIndexTrans(gcScope);
+      if(await gc.get('versions',retired)||(await gc.counts()).blobs!==3||Object.keys(await fork.branch('list')).length!==1)throw Error('archive garbage collection failed');
+      if((await fork.verify()).integrity!=='PASS')throw Error('GC removed reachable content');
+      gc.close();await main.close();await fork.close();
       let failures=1;
       const flaky=await createLocalStorageModel(scope+'-flaky',{policy,openTrans:async id=>{const tx=await openIndexTrans(id);return {...tx,apply:async(...args)=>{if(failures-->0)throw new DOMException('quota','QuotaExceededError');return tx.apply(...args);}}}});
       flaky.stage('documents/retry',{text:'retain'});
