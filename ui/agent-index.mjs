@@ -1,5 +1,5 @@
 // Agent identities and parent links are owned by this collection.
-export function createAgentIndex(initial = []) {
+export function createAgentIndex(initial = [], {onChange=()=>{}}={}) {
   const byId = new Map();
   for (const agent of initial) {
     if (typeof agent.id === 'string' && agent.id && !byId.has(agent.id)) {
@@ -49,13 +49,13 @@ export function createAgentIndex(initial = []) {
     update(id,changes) {
       const agent=byId.get(id);if(!agent)return false;
       const {id:_,parent:__,...patch}=changes;
-      byId.set(id,Object.freeze({...agent,...patch}));return true;
+      byId.set(id,Object.freeze({...agent,...patch}));onChange(id,byId.get(id));return true;
     },
     addRoot(agent) {
       if (byId.has(agent.id)) return false;
       const record=Object.freeze({...agent,parent:null});
       byId.set(record.id,record);
-      addChild(record);
+      addChild(record);onChange(record.id,record);
       return true;
     },
     remove(ids) {
@@ -71,9 +71,9 @@ export function createAgentIndex(initial = []) {
         const replacement = survivingParent.get(parent) ?? parent;
         for (const removed of path) survivingParent.set(removed, replacement);
       }
-      for (const id of ids) byId.delete(id);
+      for (const id of ids) if(byId.delete(id))onChange(id,null);
       for (const agent of byId.values()) {
-        if (survivingParent.has(agent.parent)) byId.set(agent.id,Object.freeze({...agent,parent:survivingParent.get(agent.parent)}));
+        if (survivingParent.has(agent.parent)){byId.set(agent.id,Object.freeze({...agent,parent:survivingParent.get(agent.parent)}));onChange(agent.id,byId.get(agent.id));}
       }
       rebuildChildren();
     }

@@ -11,6 +11,7 @@ class PagesTest(unittest.TestCase):
         expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "ui").iterdir()
                         if p.is_file() and (p.suffix in {".mjs", ".css"} or p.name == "favicon.svg"))
         expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "contracts/public").glob("*.mjs") if p.is_file())
+        expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "client").rglob("*.mjs") if p.is_file())
         expected.update(VENDOR)
         actual = {p.relative_to(OUT).as_posix() for p in OUT.rglob("*") if p.is_file()}
         self.assertEqual(actual, expected)

@@ -28,6 +28,12 @@ const specs = {
   'image.document.opened':['attachments','info',{}],
   'markdown.document.opened':['markdown','info',{}],
   'markdown.render.failed':['markdown','error',{}],
+  'storage.read':['storage','info',{}],
+  'version.snapshot':['version','info',{}],
+  'version.branch':['version','info',{}],
+  'version.verify':['version','info',{}],
+  'storage.commit':['storage','info',{}],
+  'version.restore':['version','info',{}],
   'ui.runtime.error': ['runtime', 'error', {source:oneOf('error','unhandledrejection')}]
 };
 export const logEvents = Object.freeze(Object.keys(specs));

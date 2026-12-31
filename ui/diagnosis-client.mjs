@@ -20,6 +20,7 @@ export function createDiagnosisClient({fetcher=globalThis.fetch}={}){
  }
  return {
   remote:true,ready,mode:()=>mode,
+  async localScope(){if(mode!=='user')throw Error('User identity required');if(globalThis.navigator?.onLine!==false||!browser.snapshot().identity)await browser.ensure({refreshOnly:true});const identity=browser.snapshot().identity;if(!identity||identity.type==='blacklist')throw Error('Verified user identity required');return identity.id;},
   complete(line){return catalog.complete(line);},
   login:async(password,{signal}={})=>{
    const version=++generation;await request('admin',{password},signal,{mode:'user'});if(version!==generation)throw Object.assign(Error('Identity changed'),{code:'CANCELLED'});return switchMode('admin',null,signal);

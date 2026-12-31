@@ -1,0 +1,55 @@
+"""Real Chromium IndexedDB, version reconstruction, cross-tab CAS and production UI."""
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from pathlib import Path
+import os
+from playwright.sync_api import sync_playwright, expect
+from serve import Handler, ROUTE
+
+server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
+Thread(target=server.serve_forever,daemon=True).start()
+url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"),args=["--no-sandbox"])
+    page=browser.new_page()
+    page.goto(url)
+    result=page.evaluate("""async()=>{
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const {pipeData}=await import('./client/data/stream.mjs');
+      const scope='test-'+crypto.randomUUID(),policy=()=>({localFlushMs:100,localSnapshotEvery:3,localStorageWarningPercent:80});
+      const a=await createLocalStorageModel(scope,{policy});
+      a.stage('documents/a.md',{text:'one',file:new File(['abc'],'a.txt',{type:'text/plain',lastModified:1})});await a.flush();
+      const first=(await a.list())[0].HASH;
+      a.stage('documents/a.md',{text:'two'});await a.flush();
+      const second=(await a.list())[0].HASH;
+      const b=await createLocalStorageModel(scope,{policy});
+      a.stage('documents/a.md',{text:'three'});await a.flush();
+      b.stage('documents/a.md',{text:'other'});await b.flush();
+      const branches=await b.branch('list');if(Object.keys(branches).length!==2)throw Error('lost competing branch');
+      const before=await b.verify();if(before.integrity!=='PASS')throw Error('bad tree');
+      await b.restore('HASH',first,'documents/a.md',{confirm:true});
+      const restored=new Map(await b.readAll()).get('documents/a.md');
+      if(restored.text!=='one'||await restored.file.text()!=='abc')throw Error('restore failed');
+      const diff=await b.files('HASH',second);if(diff.files[0].kind!=='M')throw Error('change index wrong');
+      const output=[];await pipeData(new Blob(['stream']),new WritableStream({write(v){output.push(v)}}));
+      if(await new Blob(output).text()!=='stream')throw Error('stream failed');
+      const other=await createLocalStorageModel(scope+'-other',{policy});if((await other.readAll()).length)throw Error('principal leak');
+      await other.close();await a.close();await b.close();
+      const reopened=await createLocalStorageModel(scope,{policy});
+      if(new Map(await reopened.readAll()).get('documents/a.md').text!=='one')throw Error('reopen failed');
+      await reopened.close();return true;
+    }""")
+    assert result
+    page.locator("#draft").fill("durable browser chat")
+    page.locator('[data-act="submit"]').click()
+    expect(page.locator("#messageList")).to_contain_text("durable browser chat")
+    # Wait for actual IndexedDB commit, not merely a timer.
+    page.wait_for_function("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const db=await openIndexTrans('static-preview');const state=await db.state();db.close();return [...state.refs.keys()].some(k=>k.includes('/messages/'));}""")
+    page.reload()
+    expect(page.locator("#messageList")).to_contain_text("durable browser chat")
+    page.goto(url+"diagnosis/")
+    result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
+    assert "TIME" in result and "HASH" in result and "FILES" in result
+    browser.close()
+server.shutdown()
+print("Local storage browser regression passed.")

@@ -44,6 +44,7 @@ jobs:
       - run: python diagnosis_browser_test.py
       - run: python markdown_browser_test.py
       - run: python attachment_browser_test.py
+      - run: python local_storage_browser_test.py
 
   postgres:
     runs-on: ubuntu-latest

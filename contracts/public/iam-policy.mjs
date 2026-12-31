@@ -8,7 +8,7 @@ export const iamPolicyFields=Object.freeze([
 ].map(([key,arg,value,min,max,description])=>Object.freeze({key,arg,value,min,max,description})));
 export const runtimePolicyDefaults=Object.freeze({
   iamConcurrency:64,netConcurrency:32,databaseConcurrency:128,networkResponseBytes:262144,
-  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,adminSessionMaxActive:16,mcpConcurrency:32,identityNodeMaxActive:128,identityReplicaHealthMs:60000,identityReplicaMaxLagMs:2000,auditCompletionTimeoutMs:2000,diagnosisConcurrency:16,diagnosisTimeoutMs:30000,diagnosisAdminConcurrency:4,controlPlanSeconds:300,providerHealthMaxAgeMs:60000,providerProbeTimeoutMs:5000,policyCacheMs:5000,observationSamplePermille:100,observationRetentionDays:7,observationWriteTimeoutMs:2000,observationWriteConcurrency:4,identityBreakerFailures:3,identityBreakerCooldownMs:30000,cleanupLeaseSeconds:120,supplierMaxActive:16,supplierBreakerFailures:3,supplierBreakerCooldownMs:15000
+  jwksCacheMs:300000,identityQueryTimeoutMs:15000,cleanupBatch:1000,cleanupRounds:8,uiProgressDelayMs:500,agentTokenDefaultSeconds:3600,agentTokenMaxSeconds:86400,agentTokenMaxActive:32,adminSessionSeconds:3600,adminSessionMaxActive:16,mcpConcurrency:32,identityNodeMaxActive:128,identityReplicaHealthMs:60000,identityReplicaMaxLagMs:2000,auditCompletionTimeoutMs:2000,diagnosisConcurrency:16,diagnosisTimeoutMs:30000,diagnosisAdminConcurrency:4,controlPlanSeconds:300,providerHealthMaxAgeMs:60000,providerProbeTimeoutMs:5000,policyCacheMs:5000,observationSamplePermille:100,observationRetentionDays:7,observationWriteTimeoutMs:2000,observationWriteConcurrency:4,identityBreakerFailures:3,identityBreakerCooldownMs:30000,cleanupLeaseSeconds:120,supplierMaxActive:16,supplierBreakerFailures:3,supplierBreakerCooldownMs:15000,localFlushMs:100,localSnapshotEvery:32,localStorageWarningPercent:80
 });
 export const runtimePolicyFields=Object.freeze([
   ['iamConcurrency',1,8192,'IAM admission per edge instance'],
@@ -46,5 +46,6 @@ export const runtimePolicyFields=Object.freeze([
   ['supplierBreakerFailures',1,20,'Consecutive OAuth infrastructure failures before opening circuit'],
   ['supplierBreakerCooldownMs',1000,300000,'OAuth circuit recovery cooldown'],
   ['policyCacheMs',1000,30000,'Completed policy cache lifetime'],
+  ['localFlushMs',0,1000,'Local persistence batch delay'],['localSnapshotEvery',2,512,'Local full snapshot commit interval'],['localStorageWarningPercent',50,95,'Browser storage warning threshold'],
   ['uiProgressDelayMs',100,750,'UI progress display threshold']
 ].map(([key,min,max,description])=>Object.freeze({key,value:runtimePolicyDefaults[key],min,max,description})));

@@ -49,3 +49,5 @@ body.diagnosis{margin:0;height:100dvh;display:flex;flex-direction:column;overflo
 #diagProgress progress::-moz-progress-bar{background:var(--accent);border-radius:10px}
 #diagProgress span{overflow-wrap:anywhere;min-width:0}
 @media(prefers-reduced-motion:reduce){.diag-password-dialog[open]{animation:none}}
+
+#diagOutput .diag-version-table{display:block;white-space:pre;overflow-x:auto;overflow-wrap:normal;max-width:100%}

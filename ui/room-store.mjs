@@ -6,13 +6,13 @@ const protect = array => new Proxy(array,{
 const fileRecord=file=>Object.freeze({...file});
 const messageRecord=message=>Object.freeze({...message,format:'markdown',files:message.files?Object.freeze(message.files.map(fileRecord)):undefined});
 
-export function createRoomStore() {
+export function createRoomStore({onChange=()=>{}}={}) {
   const rooms = new Map();
   function state(id) {
     if (!rooms.has(id)) {
       const messages=[],attachments=[];
       rooms.set(id, {draft:'', attachments, attachmentView:protect(attachments), view:'chat', queries:new Map(), messages,
-        messageView:protect(messages), positions:new Map(), messagesById:new Map(), filesById:new Map(),fileOwners:new Map()});
+        nextOrder:0,messageView:protect(messages), positions:new Map(), messagesById:new Map(), filesById:new Map(),fileOwners:new Map()});
     }
     return rooms.get(id);
   }
@@ -21,12 +21,13 @@ export function createRoomStore() {
     const room = state(id);
     if(room.messagesById.has(message.id))return false;
     const ids=(message.files??[]).map(f=>f.id).filter(Boolean);if(new Set(ids).size!==ids.length||ids.some(id=>room.filesById.has(id)))return false;
-    const record=messageRecord(message);
+    const record=messageRecord({...message,persistOrder:message.persistOrder??room.nextOrder++});
+    room.nextOrder=Math.max(room.nextOrder,record.persistOrder+1);
     room.positions.set(record.id,room.messages.length);
     room.messages.push(record);
     room.messagesById.set(record.id, record);
     for (const file of record.files ?? []) if (file.id) {room.filesById.set(file.id, file);room.fileOwners.set(file.id,record.id);}
-    return true;
+    onChange(id,record.id,record,null);return true;
   }
   function updateMessages(id,ids,changes){
     const room=rooms.get(id);if(!room)return 0;
@@ -39,7 +40,7 @@ export function createRoomStore() {
     for(const messageId of ids){
       const previous=room.messagesById.get(messageId);if(!previous)continue;
       const next=Object.freeze({...previous,...patch});
-      room.messages[room.positions.get(messageId)]=next;room.messagesById.set(messageId,next);count++;
+      room.messages[room.positions.get(messageId)]=next;room.messagesById.set(messageId,next);onChange(id,messageId,next,previous);count++;
     }
     return count;
   }
@@ -50,11 +51,11 @@ export function createRoomStore() {
     setQuery(id,view,value){state(id).queries.set(view,value);},
     updateState(id,changes){
       const room=state(id);
-      if(typeof changes.draft==='string')room.draft=changes.draft;
+      if(typeof changes.draft==='string'&&room.draft!==changes.draft){room.draft=changes.draft;onChange(id,null,{draft:room.draft,attachments:[...room.attachments]},null);}
       if(['chat','images','documents','favorites'].includes(changes.view))room.view=changes.view;
       if(Object.hasOwn(changes,'scrollTop'))room.scrollTop=changes.scrollTop;
     },
-    addAttachments(id,files){const room=state(id);for(const f of files)room.attachments.push(fileRecord(f));},
+    addAttachments(id,files){const room=state(id);for(const f of files)room.attachments.push(fileRecord(f));onChange(id,null,{draft:room.draft,attachments:[...room.attachments]},null);},
     replaceAttachments(id,messageId,files){
       const room=rooms.get(id);if(!room||!Array.isArray(files))return false;
       const previous=messageId===null?null:room.messagesById.get(messageId);
@@ -67,24 +68,24 @@ export function createRoomStore() {
       }
       const previousFiles=new Map(old.map(f=>[f.id,f]));
       const next=files.map(f=>previousFiles.get(f.id)===f?f:fileRecord(f));
-      if(messageId===null){room.attachments.splice(0,room.attachments.length,...next);return true;}
+      if(messageId===null){room.attachments.splice(0,room.attachments.length,...next);onChange(id,null,{draft:room.draft,attachments:[...room.attachments]},null);return true;}
       for(const f of old){room.filesById.delete(f.id);room.fileOwners.delete(f.id);}
       if(!next.length&&!previous.text?.trim()){
         room.messagesById.delete(messageId);room.messages.splice(room.positions.get(messageId),1);
-        room.positions.clear();room.messages.forEach((m,index)=>room.positions.set(m.id,index));return true;
+        room.positions.clear();room.messages.forEach((m,index)=>room.positions.set(m.id,index));onChange(id,messageId,null,previous);return true;
       }
       const record=Object.freeze({...previous,files:Object.freeze(next)});
       room.messages[room.positions.get(messageId)]=record;room.messagesById.set(messageId,record);
       for(const f of next){room.filesById.set(f.id,f);room.fileOwners.set(f.id,messageId);}
-      return true;
+      onChange(id,messageId,record,previous);return true;
     },
     attachmentOwner(id,fileId){
       const room=rooms.get(id);if(!room)return undefined;
       if(room.attachments.some(f=>f.id===fileId))return null;
       return room.fileOwners.get(fileId);
     },
-    removeAttachment(id,index){const room=rooms.get(id);return !!(room&&Number.isInteger(index)&&index>=0&&room.attachments.splice(index,1).length);},
-    clearDraft(id){const room=state(id);room.draft='';room.attachments.length=0;delete room.scrollTop;},
+    removeAttachment(id,index){const room=rooms.get(id);const removed=!!(room&&Number.isInteger(index)&&index>=0&&room.attachments.splice(index,1).length);if(removed)onChange(id,null,{draft:room.draft,attachments:[...room.attachments]},null);return removed;},
+    clearDraft(id){const room=state(id);room.draft='';room.attachments.length=0;delete room.scrollTop;onChange(id,null,null,null);},
     messages: id => rooms.get(id)?.messageView ?? emptyMessages,
     listMessages(id,{limit=100,cursor=0}={}){
       if(!Number.isSafeInteger(limit)||limit<1||limit>100||!Number.isSafeInteger(cursor)||cursor<0)throw new RangeError('Invalid page');
@@ -105,20 +106,20 @@ export function createRoomStore() {
         if(!message)continue;
         removed=true;
         for (const file of message.files ?? []) {room.filesById.delete(file.id);room.fileOwners.delete(file.id);}
-        room.messagesById.delete(messageId);
+        room.messagesById.delete(messageId);onChange(id,messageId,null,message);
       }
       if(!removed)return;
       room.messages = room.messages.filter(message => !ids.has(message.id));
       room.messageView=protect(room.messages);room.positions.clear();
       room.messages.forEach((message,index)=>room.positions.set(message.id,index));
     },
-    delete: id => rooms.delete(id),
+    delete(id){const room=rooms.get(id);if(!room)return false;for(const message of room.messages)onChange(id,message.id,null,message);onChange(id,null,null,null);return rooms.delete(id);},
     adoptDraft(id) {
       const draft = rooms.get(null);
       if (!draft||id===null) return;
       const room=state(id);
       room.draft=draft.draft;room.attachments=draft.attachments;room.attachmentView=draft.attachmentView;
-      rooms.delete(null);
+      rooms.delete(null);onChange(null,null,null,null);onChange(id,null,{draft:room.draft,attachments:[...room.attachments]},null);
     }
   };
 }

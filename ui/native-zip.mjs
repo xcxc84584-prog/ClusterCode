@@ -1,5 +1,6 @@
 // Standalone browser-side ZIP32 writer, adapted from Chat history-zip.mjs.
 // Only selected native files; no runtime dependencies.
+import {readChunks} from '../client/model/data-api.mjs';
 const encoder = new TextEncoder();
 const MAX_BYTES = 100 * 1024 * 1024;
 const MAX_ENTRIES = 10_000;
@@ -111,13 +112,8 @@ export function nativeFileNames(names) {
 // Abort pending reads, not just CPU work between chunks. Non-stream async
 // iterables remain supported by the existing native ZIP contract.
 async function* abortableChunks(chunks,signal){
- if(!signal||typeof chunks?.getReader!=='function'){yield* chunks;return;}
- const reader=chunks.getReader(),abort=()=>{void reader.cancel(signal.reason).catch(()=>{});};
- signal.addEventListener('abort',abort,{once:true});
- try{
-  if(signal.aborted)abort();
-  while(true){signal.throwIfAborted();const {done,value}=await reader.read();signal.throwIfAborted();if(done)return;yield value;}
- }finally{signal.removeEventListener('abort',abort);void reader.cancel().catch(()=>{});reader.releaseLock();}
+ if(typeof chunks?.getReader==='function'){yield* readChunks(chunks,{signal});return;}
+ yield* chunks;
 }
 
 // A plain native-files ZIP for selected files, not a Chat import archive.
