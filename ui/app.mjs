@@ -63,7 +63,7 @@ export function mountApp({
     onCreated: bindingType => logger.emit('binding.created', {bindingType}),
     onRemoved: bindingType => logger.emit('binding.removed', {bindingType})
   });
-  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false;
+  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false;
   const retiredStorage=new Map();
   const storageLabels={
     'zh-TW':['本機儲存失敗，尚未保存：','其他分頁已更新資料，請先保存再重新整理。','重試'],
@@ -76,9 +76,9 @@ export function mountApp({
   function storageNotice(){
     const el=$('#storageNotice');if(!persist||!el?.querySelector)return;
     const [fail,changed,retry]=storageLabels[lang]??storageLabels.en;
-    el.hidden=!storageError&&!externalChange;
-    el.querySelector('span').textContent=storageError?fail+storageError:changed;
-    el.querySelector('button').hidden=!storageError;el.querySelector('button').textContent=retry;
+    el.hidden=!storageError&&!externalChange&&!retiredError;
+    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):changed;
+    el.querySelector('button').hidden=!storageError&&!retiredError;el.querySelector('button').textContent=retry;
   }
   const agentChanged=(id,value)=>{if(!hydrating)localStorageModel?.agent(id,value);};
   const roomChanged=(...args)=>{if(!hydrating)localStorageModel?.room(...args);};
@@ -458,12 +458,12 @@ export function mountApp({
     const items=selectable().filter(m=>snapshot.ids.has(m.id));
     if(!items.length)return;
     selectionBusy=true;
-    selectionAbort = new AbortController();
+    const controller=selectionAbort = new AbortController();
     UI.close();refreshSelection();
     const downloading = snapshot.mode === 'download';
     const progress=inlineProgress.start(selectionLabel());
     try{
-      if(downloading)await runDownload(items,selectionAbort.signal,progress);
+      if(downloading)await runDownload(items,controller.signal,progress);
       else if(snapshot.view==='favorites'){rooms.updateMessages(snapshot.room,items.map(m=>m.id),{favorite:false});for(const m of items)if(m.files?.some(f=>f.favorite))rooms.replaceAttachments(snapshot.room,m.id,m.files.map(f=>({...f,favorite:false})));}
       else {
         const ids=new Set(items.map(m=>m.id)),room=snapshot.room;
@@ -475,9 +475,7 @@ export function mountApp({
       if (error.name !== 'AbortError') toast(t('batchFailed'));
     } finally {
       progress.finish();
-      selectionAbort = undefined;
-      selectionBusy=false;
-      if(selection)refreshSelection();
+      if(selectionAbort===controller){selectionAbort=undefined;selectionBusy=false;if(selection)refreshSelection();}
     }
   }
   createMessageUI({t,L,interactions,getMessage,updateMessage:(id,changes)=>rooms.updateMessages(agentId,[id],changes),changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast,openFile:id=>openFileOperations(id),openCollection:id=>openAttachmentCollection(id)});
@@ -652,11 +650,11 @@ export function mountApp({
     };
     $('#files').onchange = e => {
       const picked=Array.from(e.target.files);e.target.value='';
-      if(pickerRoom!==undefined&&pickerRoom!==agentId){pickerRoom=pickerMessage=undefined;return}
-      const target=pickerMessage;pickerRoom=pickerMessage=undefined;
+      if(pickerEpoch!==undefined&&pickerEpoch!==storageEpoch||pickerRoom!==undefined&&pickerRoom!==agentId){pickerRoom=pickerMessage=pickerEpoch=undefined;return}
+      const target=pickerMessage;pickerRoom=pickerMessage=pickerEpoch=undefined;
       if(target!==undefined&&target!==null){if(addToCollection(target,picked))openAttachmentCollection(target);}else addLocalAttachments(picked);
     };
-    $('#files').oncancel=()=>{pickerRoom=pickerMessage=undefined};
+    $('#files').oncancel=()=>{pickerRoom=pickerMessage=pickerEpoch=undefined};
     input.onpaste=e=>{const files=Array.from(e.clipboardData?.files||[]);if(files.length){e.preventDefault();addLocalAttachments(files);const text=e.clipboardData.getData('text/plain');if(text){input.setRangeText(text,input.selectionStart,input.selectionEnd,'end');input.oninput()}}};
     const dock=$('.composer-dock');
     dock.ondragover=e=>{if(Array.from(e.dataTransfer?.types||[]).includes('Files'))e.preventDefault()};
@@ -667,7 +665,7 @@ export function mountApp({
       sky();
     }
   }
-  let pickerRoom,pickerMessage;
+  let pickerRoom,pickerMessage,pickerEpoch;
   const draftFiles=()=>rooms.state(agentId).attachments;
   function addLocalAttachments(files){
     if(!storageReady||work!=='chat'||viewOf(agentId)!=='chat'||selection||authEnabled&&auth.isBlocked())return false;
@@ -775,7 +773,7 @@ export function mountApp({
         case 'rename':
           UI.modal(UI.title(esc(t('renameFile')))+'<form id="fileRenameForm" class="agent-rename-form"><input id="fileRename" type="text" maxlength="240" required aria-label="'+esc(t('renameFile'))+'"><div class="history-actions compact-actions">'+UI.btn('back',t('cancel'),'close','attachment-control')+'<button type="submit" class="attachment-control" title="'+esc(t('save'))+'" aria-label="'+esc(t('save'))+'">'+icon('check')+'</button></div></form>',false,'modal-stage-file-rename');
           $('#fileRename').value=file.name;$('#fileRenameForm').onsubmit=e=>{e.preventDefault();const name=$('#fileRename').value.trim();if(!name||/[\\/\u0000-\u001f]/.test(name))return;if(changeFile(target,{...file,name,file:new File([file.file],name,{type:file.file.type,lastModified:file.file.lastModified})}))back();};break;
-        case 'copy':try{if(imageMime(file)==='image/png'){const data=await validateImage(file);await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else await navigator.clipboard.writeText(await file.file.text());toast(t('copiedMessage'));}catch{toast(t('copyFailed'))}break;
+        case 'copy':{const epoch=storageEpoch;try{if(imageMime(file)==='image/png'){const data=await validateImage(file);if(epoch!==storageEpoch)return;await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else{const data=await file.file.text();if(epoch!==storageEpoch)return;await navigator.clipboard.writeText(data);}if(epoch===storageEpoch)toast(t('copiedMessage'));}catch{if(epoch===storageEpoch)toast(t('copyFailed'))}break;}
       }
     };
   }
@@ -891,11 +889,11 @@ export function mountApp({
       const previous=localStorageModel;localStorageModel=null;
       if(previous){
         const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
-        void closing.then(()=>{if(retiredStorage.get(old.id)?.model===previous)retiredStorage.delete(old.id);},()=>console.warn('Local storage pending for previous principal'));
+        void closing.then(()=>{if(retiredStorage.get(old.id)?.model===previous)retiredStorage.delete(old.id);},()=>{retiredError=true;storageNotice();console.warn('Local storage pending for previous principal');});
       }
-      selectionAbort?.abort();selection=null;selectionBusy=false;activeStreams.clear();clearedHistory.clear();expanded.clear();
+      selectionAbort?.abort();selectionAbort=undefined;selection=null;selectionBusy=false;toolsOpen=false;toolMenu='main';activeStreams.clear();clearedHistory.clear();expanded.clear();
       UI.close();$('#settingsDialog').replaceChildren();$('#agentCardPopup').replaceChildren();$('#agentCardPopup').hidden=true;releasePreviews();destroyLibrary();messageList?.dispose();messageList=null;
-      agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';render();
+      agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
   function menu() {
@@ -903,7 +901,7 @@ export function mountApp({
       UI.item('palette', L(7), 'palette') + (persist?UI.item('code',t('diagTitle'),'userDiagnosis'):'') + auth.markup(), true,'settings-menu');
   }
   const actions = {
-    retryStorage:()=>{if(localStorageModel)void localStorageModel.retry().catch(()=>{});else void initializeStorage();},
+    retryStorage:()=>{void retryRetired();if(localStorageModel)void localStorageModel.retry().catch(()=>{});else void initializeStorage();},
     userDiagnosis:()=>{void (localStorageModel?.flush()??Promise.resolve()).then(()=>location.assign(new URL('diagnosis/',location.href).href),()=>toast('Local storage write failed'));},
     account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),
     close: UI.close,
@@ -946,7 +944,7 @@ export function mountApp({
     attachmentCollection:id=>openAttachmentCollection(id),
     collectionFile:id=>openAttachment(id,true),
     attachmentDownload:id=>{const f=findAttachment(id);if(f)downloadLocal(f.file,f.name)},
-    collectionAdd:()=>{const c=collectionContext;if(!c||c.room!==agentId||!editable())return;pickerRoom=agentId;pickerMessage=c.messageId;$('#files').click()},
+    collectionAdd:()=>{const c=collectionContext;if(!c||c.room!==agentId||!editable())return;pickerEpoch=storageEpoch;pickerRoom=agentId;pickerMessage=c.messageId;$('#files').click()},
     collectionMode:mode=>{const c=collectionContext;if(c?.room===agentId&&['remove','download'].includes(mode))openAttachmentCollection(c.messageId,mode)},
     collectionAll:()=>{const c=collectionContext;if(c?.room===agentId&&c.mode)openAttachmentCollection(c.messageId,c.mode,c.selected.size===c.files.length?new Set():new Set(c.files.map(f=>f.id)))},
     collectionCancel:()=>{const c=collectionContext;if(c?.room===agentId){if(c.download)c.download.abort();else openAttachmentCollection(c.messageId)}},
@@ -960,7 +958,7 @@ export function mountApp({
       const file = rooms.file(agentId, id);
       if (file) downloadLocal(file.file, file.name);
     },
-    file: () => {pickerRoom=agentId;pickerMessage=undefined;$('#files').click()},
+    file: () => {pickerEpoch=storageEpoch;pickerRoom=agentId;pickerMessage=undefined;$('#files').click()},
     enter: () => {
       enterSend = !enterSend;
       store.set('enter4', enterSend);
@@ -1055,6 +1053,10 @@ export function mountApp({
     window.addEventListener('online',()=>refreshIdentity({force:true}));
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshIdentity();});
   }
+  async function retryRetired(){
+    for(const [id,entry] of retiredStorage){try{await entry.closing;}catch{try{entry.closing=entry.model.close();await entry.closing;}catch{continue;}}if(retiredStorage.get(id)===entry)retiredStorage.delete(id);}
+    retiredError=retiredStorage.size>0;storageNotice();
+  }
   async function initializeStorage(){
     if(!persist||localStorageModel||hydrating)return;
     const identity=auth.getIdentity();
@@ -1062,7 +1064,7 @@ export function mountApp({
     const scope=authEnabled?identity.id:'static-preview';
     hydrating=true;const epoch=storageEpoch;let model;
     try{
-      const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);}
+      const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
       model=await createChatStorage(scope,{policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;

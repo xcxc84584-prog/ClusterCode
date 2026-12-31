@@ -29,7 +29,7 @@ export async function prepareValue(value,{signal}={}){
  async function walk(v){
   signal?.throwIfAborted();
   if(v instanceof Blob){const hash=await blobDigest(v,{signal});blobs.set(hash,v);return ['blob',hash,v.type,typeof v.name==='string'?v.name:null,v.lastModified??null];}
-  if(v===undefined)return ['undefined'];
+  if(v===undefined)return ['undefined'];if(Object.is(v,-0))return ['negative-zero'];
   if(v===null||['string','boolean','number'].includes(typeof v)){if(typeof v==='number'&&!Number.isFinite(v))throw bad('INVALID_VALUE');return ['scalar',v];}
   if(Array.isArray(v)){const result=[];for(const item of v)result.push(await walk(item));return ['array',result];}
   if(typeof v==='object'){const fields=[];for(const k of Object.keys(v).sort())fields.push([k,await walk(v[k])]);return ['object',fields];}
@@ -40,7 +40,7 @@ export async function prepareValue(value,{signal}={}){
 }
 export async function decodeValue(data,readBlob,{verify=false}={}){
  const [tag,v,type,name,modified]=data;
- if(tag==='undefined')return undefined;if(tag==='scalar')return v;
+ if(tag==='undefined')return undefined;if(tag==='negative-zero')return -0;if(tag==='scalar')return v;
  if(tag==='array'){const result=[];for(const x of v)result.push(await decodeValue(x,readBlob,{verify}));return result;}
  if(tag==='object'){const result=[];for(const [k,x] of v)result.push([k,await decodeValue(x,readBlob,{verify})]);return Object.fromEntries(result);}
  if(tag==='blob'){const blob=await readBlob(v);if(!(blob instanceof Blob)||verify&&await blobDigest(blob)!==v)throw bad('CORRUPT_BLOB');return name===null?blob.slice(0,blob.size,type):new File([blob],name,{type,lastModified:modified});}

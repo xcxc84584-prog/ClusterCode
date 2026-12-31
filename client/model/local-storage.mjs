@@ -101,7 +101,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
    }
   }
   if(path!=='*'&&path.includes('/files/')&&!refs.has(path)&&target.has(path)&&selected.size===1)throw error('RESTORE_OWNING_MESSAGE_REQUIRED');
-  if(!confirm)return {confirmRequired:true,hash:node.hash,time:new Date(node.time).toISOString(),files:selected.size,generation:meta.generation};
+  if(!confirm)return {confirmRequired:true,hash:node.hash,time:new Date(node.time).toISOString(),...(mode==='TIME'?{requestedTime:new Date(Date.parse(value)).toISOString(),differenceMs:node.time-Date.parse(value)}:{}),files:selected.size,generation:meta.generation};
   if(path!=='*'&&path.includes('/files/')&&!target.has(path)&&refs.has(path))throw error('RESTORE_OWNING_MESSAGE_REQUIRED');
   const next=new Map(refs);for(const key of selected){const hash=target.get(key);if(hash){await readValue(hash,true);next.set(key,hash);}else next.delete(key);}
   const edits=difference(refs,next);if(!edits.length)return {hash:meta.head,unchanged:true};

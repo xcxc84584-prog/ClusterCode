@@ -3,7 +3,7 @@
 const NS="http://www.w3.org/2000/svg";
 const OPEN=/<svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
 function endOfSvg(source,start){
- const tags=/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<\/?svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|<(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+ const tags=/<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\?[\s\S]*?(?:\?>|$)|<\/?svg(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|<(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
  tags.lastIndex=start;let depth=0,m;
  while((m=tags.exec(source))){
   const tag=m[0];if(/^<\/svg\s*>$/i.test(tag)){if(--depth===0)return tags.lastIndex}

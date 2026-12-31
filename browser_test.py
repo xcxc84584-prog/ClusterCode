@@ -875,6 +875,19 @@ def verify_auth_brand(browser):
     expect(page.locator(".auth-entry p")).to_have_text("Account · plus")
     page.locator(".auth-close").click()
     expect(page.locator("#draft")).to_have_value("Preserve my draft")
+    profile["identity"]=None
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.locator("#draft")).to_have_value("")
+    expect(page.locator("#draft")).to_be_disabled()
+    profile["identity"]={"type":"user","id":"other-user","name":"Other"}
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.locator("#draft")).to_be_enabled()
+    expect(page.locator("#draft")).to_have_value("")
+    page.locator("#draft").fill("Other scope")
+    profile["identity"]={"type":"blacklist","id":"other-user"}
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.locator("#draft")).to_have_value("")
+    expect(page.locator("#draft")).to_be_disabled()
     assert all(method=="GET" for method in calls),calls
     context.close()
     print("Brand favicon, responsive sign-in, offline disabled state, visitor identity and loader passed")
