@@ -32,6 +32,8 @@ const specs = {
   'storage.sync.push':['storage','info',{}],
   'storage.sync.pull':['storage','info',{}],
   'storage.sync.observe':['storage','info',{}],
+  'storage.backup.download':['storage','info',{}],
+  'storage.backup.recover':['storage','info',{}],
   'storage.read':['storage','info',{}],
   'version.snapshot':['version','info',{}],
   'version.branch':['version','info',{}],

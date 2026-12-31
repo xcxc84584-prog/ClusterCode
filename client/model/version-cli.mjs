@@ -2,8 +2,9 @@ import {createLocalStorageModel} from './local-storage.mjs';
 import {createCloudStorageClient} from './cloud-storage.mjs';
 import {createBlockSync} from './block-sync.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
+import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
 import {storagePath} from '../../contracts/public/storage-apis.mjs';
-const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify | storage page <virtual path> [cursor] | storage sync <virtual path> | storage lru [on|off]';
+const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify | storage page <virtual path> [cursor] | storage sync <virtual path> | storage lru [on|off] | storage download <virtual path> [...] | storage uploadrecover [-Confirm] | storage delete <virtual path> [...] (not enabled)';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -22,13 +23,14 @@ function waitForScope(scope,signal){
  });
 }
 export function createVersionCLI(scope,options={}){
- let preview;
+ let preview,recovery,recoveryTimer;
+ const clearRecovery=()=>{clearTimeout(recoveryTimer);recovery=null;};
  return async(line,{signal}={})=>{
   signal?.throwIfAborted();const words=tokenize(line);if(/^help$|^get-help$|^\?$/i.test(words[0]))return usage;
   if(words[0]?.toLowerCase()==='diagnosis')words.shift();
   const [group,operation,mode,...args]=words,op=operation?.toLowerCase(),kind=group?.toLowerCase();
   if(!operation)return usage;
-  const owner=await waitForScope(scope,signal);signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;
+  const owner=await waitForScope(scope,signal);signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;if(recovery?.owner!==owner||kind!=='storage'||op!=='uploadrecover')clearRecovery();
   if(kind==='storage'&&op==='lru'){
    if(args.length||mode!==undefined&&!['on','off'].includes(mode))throw Error('Usage: storage lru [on|off]');
    if(owner==='static-preview')throw Error('Verified user identity required');
@@ -43,6 +45,27 @@ export function createVersionCLI(scope,options={}){
   try{
    signal?.throwIfAborted();
    if(kind==='storage'){
+    if(op==='download'&&mode){
+     if(!options.saveBackup)throw Error('BACKUP_DOWNLOAD_UNAVAILABLE');
+     const result=await local.download([mode,...args],{signal});signal?.throwIfAborted();
+     if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
+     await options.saveBackup(result.file,'ClusterCode-'+new Date().toISOString().replaceAll(':','-')+'.ccb');
+     return {downloadRequested:true,paths:result.paths,versions:result.versions,blobs:result.blobs,bytes:result.file.size,scope:'local-retained-history'};
+    }
+    if(op==='uploadrecover'&&!args.length&&(mode===undefined||mode==='-Confirm')){
+     if(mode==='-Confirm'){
+      const plan=recovery;clearRecovery();
+      if(!plan||plan.expires<Date.now())throw Error('CONFIRM_REQUIRED: select a backup again');
+      if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
+      return await local.uploadrecover(plan.file,{signal,confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation,authorize:async()=>{if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');}});
+     }
+     clearRecovery();if(!options.pickBackup)throw Error('BACKUP_PICKER_UNAVAILABLE');
+     const file=await options.pickBackup({signal});if(!file)return {cancelled:true};
+     if(await waitForScope(scope,signal)!==owner)throw Error('IDENTITY_CHANGED');
+     const result=await local.uploadrecover(file,{signal});const ttl=runtimePolicyDefaults.controlPlanSeconds*1000;recovery={owner,file,hash:result.hash,generation:result.generation,expires:Date.now()+ttl};recoveryTimer=setTimeout(clearRecovery,ttl);recoveryTimer.unref?.();
+     return {...result,next:'storage uploadrecover -Confirm',scope:'local-retained-history'};
+    }
+    if(op==='delete')throw Error('PERMANENT_DELETE_UNAVAILABLE: cloud and replica erasure not yet implemented');
     if(op==='page'&&mode&&args.length<=1){const path=storagePath(mode,{root:true});const page=await local.readPage({prefix:path?path+'/':'',after:args[0]??null,metadataOnly:true,signal});return {generation:page.generation,head:page.head,nextCursor:page.nextCursor,items:page.rows.map(({path,hash})=>({path:'virtual path/'+path,hash}))};}
     if(words.length!==2)throw Error('Invalid storage arguments');
     if(op==='status')return await local.inspect({signal});if(op==='usage')return await local.usage({signal});if(op==='verify')return await local.verify({signal});

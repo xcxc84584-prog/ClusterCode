@@ -61,3 +61,53 @@ test('local CLI cancellation interrupts a stalled identity lookup without starti
  const cli=createVersionCLI(()=>new Promise(()=>{}));const pending=cli('storage status',{signal:controller.signal});await Promise.resolve();controller.abort();
  await assert.rejects(pending,e=>e.name==='AbortError');
 });
+
+test('batch version backup projects only selected records, retains branches and binary history, detects corruption',async()=>{
+ const {backupSelection,createBackup,readBackup}=await import('./client/data/backup.mjs');
+ const values=new Map(),blobs=new Map(),nodes=new Map(),add=async value=>{const p=await prepareValue(value);values.set(p.hash,p.data);for(const [h,b] of p.blobs)blobs.set(h,b);return p.hash;};
+ const a=await add({file:new Blob(['abc'])}),b=await add({file:new Blob(['def'])}),privateHash=await add({secret:'unselected'}),c=await add({x:3});
+ const root=await revision(null,[{key:'docs/a',before:null,after:a},{key:'private/secret',before:null,after:privateHash}]);
+ const main=await revision(root.hash,[{key:'docs/a',before:a,after:b},{key:'docs/c',before:null,after:c}]);
+ const other=await revision(root.hash,[{key:'docs/a',before:a,after:null}],{branch:'other'});
+ for(const n of [root,main,other])nodes.set(n.hash,n);
+ const meta={main:'main',branches:{main:{head:main.hash,state:'MAIN'},other:{head:other.hash,state:'ACTIVE'}}};
+ const source={meta,load:h=>nodes.get(h),get:(s,h)=>(s==='values'?values:blobs).get(h)};
+ const selectors=backupSelection(['virtual path/docs/a','virtual path/docs/c','virtual path/docs/a']);
+ const result=await createBackup({...source,selectors}),archive=await readBackup(result.file);
+ assert.equal(archive.manifest.nodes.length,3);assert.equal(archive.manifest.branches.length,2);assert.equal(archive.blobs.size,2);assert.equal(archive.values.has(privateHash),false);
+ assert.ok(archive.manifest.nodes.every(n=>n.changes.every(c=>c.key.startsWith('docs/'))));
+ assert.equal(await (await decodeValue(archive.values.get(a),h=>archive.blobs.get(h))).file.text(),'abc');
+ const damaged=new Blob([result.file.slice(0,result.file.size-1),new Uint8Array([0])]);await assert.rejects(readBackup(damaged),/CORRUPT_BLOB/);
+ await assert.rejects(createBackup({...source,selectors:['docs/a','docs/missing']}),/FILE_NOT_FOUND/);
+ assert.deepEqual(backupSelection(['virtual path/chat/my-room/messages/one']),['agents/my-room','chat/my-room/']);
+});
+
+test('local backup import re-anchors history atomically without replacing unrelated records',async()=>{
+ const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+ function memory(){
+  let meta={generation:0,head:null,main:'main',branches:{main:{head:null,state:'MAIN'}},full:null,depth:0},snapshot,refs=new Map();
+  const stores={values:new Map(),blobs:new Map(),versions:new Map()};
+  return async()=>({close(){},async state({keys,prefix,metadataOnly=false,includeSnapshot=false}={}){
+   return {meta:structuredClone(meta),refs:metadataOnly?new Map():new Map([...refs].filter(([k])=>(!keys||keys.includes(k))&&(prefix===undefined||k.startsWith(prefix)))),...(includeSnapshot?{snapshot:structuredClone(snapshot)}:{})};
+  },async get(s,k){return stores[s].get(k);},async getMany(s,ks){return ks.map(k=>stores[s].get(k));},async keys(s){return [...stores[s].keys()];},
+  async apply(expected,plan){assert.equal(expected,meta.generation);for(const [k,v] of plan.changes??[])v===null?refs.delete(k):refs.set(k,v);for(const s of ['values','blobs'])for(const [k,v] of plan[s]??[])stores[s].set(k,v);for(const n of plan.versions??[])stores.versions.set(n.hash,n);meta={...structuredClone(plan.meta),generation:expected+1};if(plan.snapshot){snapshot=structuredClone(plan.snapshot);meta.full={hash:snapshot.hash,treeHash:snapshot.treeHash,files:snapshot.refs.length,size:1};}}
+  });
+ }
+ const policy=()=>({localFlushMs:10000,localSnapshotEvery:32});
+ const source=await createLocalStorageModel('source-'+crypto.randomUUID(),{openTrans:memory(),policy});
+ const destination=await createLocalStorageModel('target-'+crypto.randomUUID(),{openTrans:memory(),policy});
+ try{
+  source.stage('docs/a',{text:'v1',file:new Blob(['a'])});await source.flush();
+  source.stage('docs/a',{text:'v2'});source.stage('docs/b',{text:'b'});source.stage('private/z',{text:'private'});await source.flush();
+  const {file}=await source.download(['virtual path/docs/']);
+  destination.stage('docs/a',{text:'old'});destination.stage('private/keep',{text:'keep'});await destination.flush();
+  const stale=await destination.uploadrecover(file);destination.stage('private/keep',{text:'new'});await destination.flush();
+  await assert.rejects(destination.uploadrecover(file,{confirm:true,expectedHash:stale.hash,expectedGeneration:stale.generation}),/STALE_RESTORE_PLAN/);
+  const preview=await destination.uploadrecover(file);
+  await assert.rejects(destination.uploadrecover(file,{confirm:true,expectedHash:preview.hash,expectedGeneration:preview.generation,authorize:()=>{throw Error('IDENTITY_CHANGED');}}),/IDENTITY_CHANGED/);
+  const commit=await destination.uploadrecover(file,{confirm:true,expectedHash:preview.hash,expectedGeneration:preview.generation});
+  assert.equal(commit.committed,true);assert.equal((await destination.verify()).integrity,'PASS');
+  const data=new Map(await destination.readAll());assert.equal(data.get('docs/a').text,'v2');assert.equal(data.get('docs/b').text,'b');assert.equal(data.get('private/keep').text,'new');assert.equal(data.has('private/z'),false);
+  const branches=await destination.branch('list');assert.equal(Object.keys(branches).length,2);
+ }finally{await source.close();await destination.close();}
+});

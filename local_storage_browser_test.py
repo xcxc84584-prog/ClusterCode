@@ -134,7 +134,25 @@ with sync_playwright() as pw:
       lazy.stageDeletes(deleteKeys);await lazy.flush();
       const afterDelete=await lazy.hydrateIndex();if(afterDelete.roomIndex.has('b')||afterDelete.agents.length!==2||afterDelete.roomIndex.get('a').messages!==1)throw Error('room deletion scope');
       if(blobReads!==oldReads)throw Error('deletion payload reads');
-      await cli.close();await lazy.close();return true;
+      await cli.close();await lazy.close();
+      const backupSource=await createChatStorage(scope+'-backup-source',{policy});
+      backupSource.agent('r',{id:'r',name:'Room'});
+      backupSource.room('r','m',{id:'m',text:'first',persistOrder:0,files:[{id:'f',file:new File(['abc'],'a.txt')}]});
+      await backupSource.flush();
+      backupSource.room('r','m',{id:'m',text:'second',persistOrder:0,files:[{id:'f',file:new File(['abc'],'a.txt')}]});await backupSource.flush();
+      backupSource.stage('documents/second',{text:'second selected'});backupSource.stage('private/secret',{secret:'excluded'});await backupSource.flush();
+      const backup=await backupSource.download(['virtual path/chat/r/','virtual path/documents/second']);
+      const dest=await createChatStorage(scope+'-backup-target',{policy});dest.stage('documents/keep',{text:'retain'});await dest.flush();
+      let plan=await dest.uploadrecover(backup.file);
+      dest.stage('documents/keep',{text:'newer'});await dest.flush();
+      try{await dest.uploadrecover(backup.file,{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});throw Error('accepted stale backup plan');}catch(e){if(e.code!=='STALE_RESTORE_PLAN')throw e;}
+      plan=await dest.uploadrecover(backup.file);
+      const recovered=await dest.uploadrecover(backup.file,{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});
+      if(!recovered.committed||(await dest.verify()).integrity!=='PASS')throw Error('version backup invalid');
+      const target=new Map(await dest.readAll());if(target.has('private/secret')||target.get('documents/keep').text!=='newer'||target.get('documents/second').text!=='second selected')throw Error('backup scope not preserved');
+      const room=(await dest.hydrateRoom('r')).messages.get('r')[0];if(room.text!=='second'||await room.files[0].file.text()!=='abc')throw Error('backup room restore failed');
+      if((await dest.list()).length<3)throw Error('backup history missing');
+      await backupSource.close();await dest.close();return true;
     }""")
     assert result
     page.locator("#draft").fill("durable browser chat")

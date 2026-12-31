@@ -38,5 +38,7 @@ export const storageContracts=[
  localApi('storage.sync.write','write','Persist a bounded local binary block before synchronization.',{path:'virtual path/...',bytes:'binary'},'local hash',{path:'virtual path/chat/id/block/1'},null),
  localApi('storage.sync.push','push','Resume or commit one durable pending block operation; never overwrite a remote conflict.',{path:'virtual path/...' },'commit status',{path:'virtual path/chat/id/block/1'},null),
  localApi('storage.sync.pull','pull','Load one verified cloud block on demand; reject dirty local blocks.',{path:'virtual path/...' },'load status',{path:'virtual path/chat/id/block/1'},null),
+ localApi('storage.local.download','download','Download a selected local version graph and referenced blobs, including retained branches.',{paths:'virtual path[]'},'backup Blob',{paths:['virtual path/chat/']},null,{transport:'stream'}),
+ localApi('storage.local.uploadrecover','uploadrecover','Verify and import a local backup after generation-bound confirmation; preserve unrelated records.',{file:'Blob',confirm:'boolean',expectedHash:'hash?',expectedGeneration:'integer?'},'preview or committed revision',{},null,{transport:'stream'}),
  localApi('storage.local.page','readPage','Cursor-based local record page with generation validation.',{prefix:'string?',after:'string?',limit:'integer?',generation:'integer?',metadataOnly:'boolean?'},'record page',{},null),
 ];

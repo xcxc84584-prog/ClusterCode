@@ -1027,7 +1027,7 @@ def verify_settings_loader_layout(browser):
 
 
 def verify_account_data(browser):
-    """UI-only fixtures; no account usage service or fabricated production values."""
+    """Account UI with explicit mocked authoritative usage and billing fixtures."""
     html=Path(__file__).with_name("index.html").read_text().replace("connect-src 'none'","connect-src 'self'")
     url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
     for i,(locale,width,height) in enumerate((("zh-TW",320,568),("en",390,844),("fr",390,844),("ja",844,390),("es",1280,720),("hi",320,568))):
@@ -1038,12 +1038,23 @@ def verify_account_data(browser):
         page.add_init_script(f"localStorage.setItem('cluster-code.ui.lang',JSON.stringify('{locale}'));"
                              f"localStorage.setItem('cluster-code.ui.appearance4',JSON.stringify({{color:'{'#f6f6f6' if i%2 else '#141414'}',star:{str(i>=3).lower()}}}));")
         page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
-        # First fixture deliberately omits a real quota; others exercise the
-        # optional, read-only presentation boundary and selected CSV records.
+        # Visitor has no storage; registered and member fixtures supply authoritative
+        # quota/usage, account-scoped LRU updates and selected CSV records.
         kind="visitor" if i==0 else "user" if i==1 else "member"
         identity={"type":kind,"id":"verified-account","name":"Account name "*12}
         page.route("**/api/auth/session",lambda route:route.fulfill(json={"identity":identity}))
         page.route("**/api/auth/visitor",lambda route:route.fulfill(json={"identity":identity}))
+        lru={"enabled":True}
+        quota=5_000_000_000 if kind=="user" else 10_000_000_000
+        def usage_route(route):
+            assert route.request.headers.get("x-cc-identity")==identity["id"]
+            route.fulfill(json={"identityId":identity["id"],"cloudStorage":{"usedBytes":1_200_000_000,"totalBytes":quota,"lruEnabled":lru["enabled"]}})
+        def lru_route(route):
+            assert route.request.headers.get("x-cc-identity")==identity["id"]
+            lru["enabled"]=route.request.post_data_json["enabled"]
+            route.fulfill(json=lru)
+        page.route("**/api/storage/usage",usage_route)
+        page.route("**/api/storage/lru",lru_route)
         page.route("**/ui/main.mjs",lambda route:route.fulfill(content_type="text/javascript",body="""import {mountApp} from './app.mjs';
           mountApp({authEnabled:true,readAccountData:id=>""" + ("null" if i==0 else """({identityId:id,cloudStorage:{usedBytes:1200000000,totalBytes:5000000000},remainingTokens:7580000,tokenRecords:[
             {time:'2026-12-01T04:00:00Z',model:'Alpha',input:100,output:20,cached:70},
@@ -1068,9 +1079,14 @@ def verify_account_data(browser):
         expect(page.locator("#account-usage")).to_be_visible()
         expect(page.locator("#account-tokens")).not_to_have_text("—")
         assert page.locator("#account-tokens progress").count()==0
-        assert page.locator("#account-storage progress").count()==(1 if kind=="member" else 0)
-        if kind=="member":
-            assert page.locator("#account-storage progress").get_attribute("value")=="24"
+        expect(page.locator("#account-storage progress")).to_have_count(0 if kind=="visitor" else 1)
+        if kind!="visitor":
+            expect(page.locator("#account-storage progress")).to_have_attribute("value","24" if kind=="user" else "12")
+            expect(page.locator("#account-lru")).to_be_checked()
+            page.locator("#account-lru").click()
+            expect(page.locator("#account-lru")).not_to_be_checked()
+            expect(page.locator("#account-lru")).to_be_enabled()
+            assert not lru["enabled"]
             assert page.locator(".account-storage-label").bounding_box()["y"]>=page.locator("#account-storage progress").bounding_box()["y"]
         page.locator('[data-account-tab="billing"]').click()
         bill=page.locator("#account-bill")
