@@ -69,6 +69,10 @@ with sync_playwright() as pw:
       await lazy.flush();if(!stateReads.some(v=>v?.keys?.length===1&&v.keys[0]==='documents/test'))throw Error('not incremental');
       const actual=await cli.usage();if(actual.account.blobBytes!==2||actual.account.blobCount!==2)throw Error('logical storage metric');
       const cancel=new AbortController();cancel.abort();try{await cli.verify({signal:cancel.signal});throw Error('cancel ignored');}catch(e){if(e.name!=='AbortError')throw e;}
+      const oldReads=blobReads,deleteKeys=await lazy.planRoomDeletion(['b']);if(deleteKeys.length!==2||blobReads!==oldReads)throw Error('deletion unnecessarily decoded attachments');
+      lazy.stageDeletes(deleteKeys);await lazy.flush();
+      const afterDelete=await lazy.hydrateIndex();if(afterDelete.roomIndex.has('b')||afterDelete.agents.length!==2||afterDelete.roomIndex.get('a').messages!==1)throw Error('room deletion scope');
+      if(blobReads!==oldReads)throw Error('deletion payload reads');
       await cli.close();await lazy.close();return true;
     }""")
     assert result

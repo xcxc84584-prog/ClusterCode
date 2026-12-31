@@ -9,6 +9,15 @@ export function renderFileDirectory(files){
  walk(root,'');return lines.join('\n');
 }
 export const isLocalCommand=line=>/^\s*(?:diagnosis\s+)?(?:version|storage)(?:\s|$)|^\s*(?:help|get-help|\?)\s+(?:diagnosis\s+)?(?:version|storage)(?:\s|$)/i.test(line);
+function waitForScope(scope,signal){
+ if(!signal)return scope({});
+ signal.throwIfAborted();
+ return new Promise((resolve,reject)=>{
+  const abort=()=>{signal.removeEventListener('abort',abort);reject(signal.reason);};
+  signal.addEventListener('abort',abort,{once:true});
+  Promise.resolve().then(()=>{signal.throwIfAborted();return scope({signal});}).then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
+ });
+}
 export function createVersionCLI(scope,options={}){
  let preview;
  return async(line,{signal}={})=>{
@@ -16,7 +25,7 @@ export function createVersionCLI(scope,options={}){
   if(words[0]?.toLowerCase()==='diagnosis')words.shift();
   const [group,operation,mode,...args]=words,op=operation?.toLowerCase(),kind=group?.toLowerCase();
   if(!operation)return usage;
-  const owner=await scope({signal});signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;
+  const owner=await waitForScope(scope,signal);signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;
   const local=await createLocalStorageModel(owner,options);
   try{
    signal?.throwIfAborted();

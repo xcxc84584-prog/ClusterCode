@@ -49,5 +49,12 @@ export async function createChatStorage(scope,options){
   const objects=new Map(await local.readAll({prefix:roomPath(id)+'/',requireBase:true,signal}));
   return decode(objects,new Set(id===null?[]:['agents/'+part(id)]));
  }
- return {...local,agent,room,hydrate,hydrateIndex,hydrateRoom};
+ // Plan against the model's current base, but do not stage until the UI has
+ // rechecked its identity generation. No historical payloads are decoded.
+ async function planRoomDeletion(ids,{signal}={}){
+  await local.flush();const keys=[];
+  for(const id of new Set(ids)){signal?.throwIfAborted();const refs=await local.readIndex({prefix:roomPath(id)+'/',requireBase:true,signal});for(const key of refs.keys())keys.push(key);}
+  return keys;
+ }
+ return {...local,agent,room,hydrate,hydrateIndex,hydrateRoom,planRoomDeletion};
 }

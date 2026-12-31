@@ -46,6 +46,6 @@ export const runtimePolicyFields=Object.freeze([
   ['supplierBreakerFailures',1,20,'Consecutive OAuth infrastructure failures before opening circuit'],
   ['supplierBreakerCooldownMs',1000,300000,'OAuth circuit recovery cooldown'],
   ['policyCacheMs',1000,30000,'Completed policy cache lifetime'],
-  ['localFlushMs',0,1000,'Local persistence batch delay'],['localSnapshotEvery',2,512,'Local full snapshot commit interval'],['localStorageWarningPercent',50,95,'Browser storage warning threshold'],['localRoomCacheLimit',1,32,'Maximum recently loaded inactive chat rooms (busy rooms excluded)'],
+  ['localFlushMs',0,1000,'Local persistence batch delay'],['localSnapshotEvery',2,512,'Local full snapshot commit interval'],['localStorageWarningPercent',50,95,'Browser storage warning threshold'],['localRoomCacheLimit',1,32,'Target retained chat rooms; active and busy rooms may exceed target'],
   ['uiProgressDelayMs',100,750,'UI progress display threshold']
 ].map(([key,min,max,description])=>Object.freeze({key,value:runtimePolicyDefaults[key],min,max,description})));

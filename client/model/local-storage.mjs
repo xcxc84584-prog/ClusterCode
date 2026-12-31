@@ -70,7 +70,10 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   }
  }
  function schedule(delay=policy().localFlushMs){if(timer||drain||closed)return;timer=setTimeout(()=>{timer=null;void flush().catch(()=>{});},delay);}
- function stage(key,value){if(closed)throw error('STORAGE_CLOSED');if(typeof key!=='string'||!key||key.length>2048)throw error('INVALID_PATH');validateValue(value);pending.set(key,value===null?null:structuredClone(value));if(state!=='ERROR'){status('DIRTY');schedule();}}
+ function assertPath(key){if(closed)throw error('STORAGE_CLOSED');if(typeof key!=='string'||!key||key.length>2048)throw error('INVALID_PATH');}
+ function dirty(){if(state!=='ERROR'){status('DIRTY');schedule();}}
+ function stage(key,value){assertPath(key);validateValue(value);pending.set(key,value===null?null:structuredClone(value));dirty();}
+ function stageDeletes(keys){for(const key of keys)assertPath(key);for(const key of keys)pending.set(key,null);if(keys.length)dirty();}
  async function flush(){
   if(timer){clearTimeout(timer);timer=null;}if(drain)return drain;
   if(!pending.size)return;
@@ -121,7 +124,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   const edits=difference(refs,next);if(!edits.length)return {hash:meta.head,unchanged:true};
   const newNode=await revision(meta.head,edits,{branch:meta.main}),m=structuredClone(meta);m.head=newNode.hash;m.branches[m.main].head=newNode.hash;m.depth++;
   let cleanup={};if(m.depth>=policy().localSnapshotEvery){const p=await planCheckpoint(m,next,[newNode],new Map(),new Map(),signal);cleanup={removeVersions:p.removeVersions,removeValues:p.removeValues,removeBlobs:(await it.keys('blobs')).filter(k=>!p.usedBlobs.has(k))};}
-  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after]),versions:[newNode],...cleanup});base=m.head;announce(m);event('version.restore',start);return {hash:m.head,restored:node.hash};
+  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after]),versions:[newNode],...cleanup});base=m.head;announce(m);event('version.restore',start);return {hash:m.head,restored:node.hash,committed:true};
  }
  async function branch(action,id,{confirm=false,signal}={}){
   signal?.throwIfAborted();await flush();const {meta,refs}=await it.state({metadataOnly:action!=='select',signal});if(action==='list')return meta.branches;
@@ -131,9 +134,9 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   else if(action==='recover'){if(b.state!=='ARCHIVED')throw error('INVALID_BRANCH');b.state='ACTIVE';}
   else if(action==='select'){if(b.state!=='ACTIVE')throw error('INVALID_BRANCH');const target=await reconstruct(refs,meta.head,b.head,load,{signal});edits=difference(refs,target);m.branches[m.main].state='ACTIVE';m.main=id;b.state='MAIN';m.head=b.head;}
   else throw error('INVALID_BRANCH');
-  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after])});base=m.head;announce(m);event('version.branch',Date.now());return {head:m.head,branches:m.branches};
+  signal?.throwIfAborted();await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after])});base=m.head;announce(m);event('version.branch',Date.now());return {head:m.head,branches:m.branches,committed:true};
  }
  async function verify({signal}={}){signal?.throwIfAborted();const started=Date.now();await flush();const {meta,refs}=await it.state();const seen=new Set(refs.values());for(const key of await it.keys('versions')){signal?.throwIfAborted();const n=await load(key);if(!n||n.hash!==key||!await verifyRevision(n))throw error('CORRUPT_VERSION');for(const c of n.changes){if(c.before)seen.add(c.before);if(c.after)seen.add(c.after);}}for(const hash of seen)await readValue(hash,true,signal);for(const b of Object.values(meta.branches)){const reconstructed=await reconstruct(refs,meta.head,b.head,load,{signal});if(!reconstructed)throw error('CORRUPT_CHAIN');}if(meta.full){const rebuilt=await reconstruct(refs,meta.head,meta.full.hash,load,{signal});if(await treeHash(rebuilt)!==meta.full.treeHash||await treeHash(new Map(meta.full.refs))!==meta.full.treeHash)throw error('CORRUPT_SNAPSHOT');}event('version.verify',started);return {integrity:'PASS',head:meta.head,treeHash:await treeHash(refs)};}
  async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
- return {stage,flush,readAll,readIndex,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{await flush();closed=true;channel?.close();it.close();}};
+ return {stage,stageDeletes,flush,readAll,readIndex,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{await flush();closed=true;channel?.close();it.close();}};
 }

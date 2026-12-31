@@ -244,9 +244,9 @@ export function mountApp({
   async function ensureRoom(id){
     if(!needsRoom(id))return true;if(roomLoads.has(id))return roomLoads.get(id);
     const scope=storageEpoch,model=localStorageModel,job=inlineProgress.start(t('loading'));
-    const pending=(async()=>{try{await model.flush();const recovered=await model.hydrateRoom(id);if(scope!==storageEpoch||model!==localStorageModel)return false;importRoom(recovered);loadedRooms.add(id);return true;}
+    const pending=(async()=>{try{await model.flush();const recovered=await model.hydrateRoom(id);if(scope!==storageEpoch||model!==localStorageModel||roomLoads.get(id)!==pending)return false;importRoom(recovered);loadedRooms.add(id);return true;}
       catch(error){if(scope===storageEpoch){if(error?.code==='ROOM_VERSION_CHANGED')externalChange=true;else storageError=error?.code??error?.name??'ERROR';storageNotice();}return false;}
-      finally{job.finish();if(scope===storageEpoch)roomLoads.delete(id);}})();
+      finally{job.finish();if(scope===storageEpoch&&roomLoads.get(id)===pending)roomLoads.delete(id);}})();
     roomLoads.set(id,pending);return pending;
   }
   function noteRoom(id){if(!localStorageModel)return;loadedRooms.delete(id);loadedRooms.add(id);void trimRooms();}
@@ -412,17 +412,26 @@ export function mountApp({
       .sort((a,b)=>(b.at||0)-(a.at||0)||(b.order||0)-(a.order||0));
   }
   function clearRoom(id) {
-    persistedRooms.delete(id);loadedRooms.delete(id);
+    persistedRooms.delete(id);loadedRooms.delete(id);roomLoads.delete(id);
     execution?.remove?.(id);
     if (id === agentId) releasePreviews();
     activeStreams.delete(id);rooms.delete(id);
   }
+  async function prepareRoomDeletion(ids){
+    const model=localStorageModel,epoch=storageEpoch;if(!model)return [];
+    const job=inlineProgress.start(t('loading'));
+    try{const keys=await model.planRoomDeletion(ids);if(epoch!==storageEpoch||model!==localStorageModel)return false;return keys;}
+    catch(error){if(epoch===storageEpoch){if(error?.code==='ROOM_VERSION_CHANGED')externalChange=true;else storageError=error?.code??error?.name??'ERROR';storageNotice();}return false;}
+    finally{job.finish();}
+  }
   async function removeAgent(id) {
-    const scope=storageEpoch;if(needsRoom(id)&&!await ensureRoom(id)||scope!==storageEpoch)return;
-    const a=agents.get(id);if(!a)return;
-    clearRoom(id);clearedHistory.delete(id);expanded.delete(id);
+    if(!agents.get(id)||persist&&!storageReady)return false;
+    const scope=storageEpoch,model=localStorageModel;
+    const keys=model?await prepareRoomDeletion([id]):[];
+    if(!keys||scope!==storageEpoch||model!==localStorageModel||!agents.get(id))return false;
+    model?.stageDeletes(keys);clearRoom(id);clearedHistory.delete(id);expanded.delete(id);
     agents.remove(new Set([id]));
-    logger.emit('agent.removed', {count:1});
+    logger.emit('agent.removed', {count:1});return true;
   }
   function restoreCurrent() {
     selection=null;toolsOpen=false;toolMenu='main';
@@ -430,7 +439,9 @@ export function mountApp({
     if(needsRoom(agentId)){const id=agentId,scope=storageEpoch;storageReady=false;render();void ensureRoom(id).then(ok=>{if(scope===storageEpoch&&id===agentId){storageReady=ok;render();}});return;}render();
   }
   async function deleteHistory(ids) {
-    const scope=storageEpoch,removed=new Set(ids);for(const id of removed)if(needsRoom(id)&&!await ensureRoom(id)||scope!==storageEpoch)return;
+    const removed=new Set(ids),scope=storageEpoch,model=localStorageModel;if(persist&&!storageReady)return;
+    const keys=model?await prepareRoomDeletion(removed):[];if(!keys||scope!==storageEpoch||model!==localStorageModel)return;
+    model?.stageDeletes(keys);
     const activeRemoved=removed.has(agentId);
     const deletedAgents = new Set();
     for (const id of removed) {
@@ -877,7 +888,7 @@ export function mountApp({
     if (current()) return current();
     const a = emptyRoom();
     rooms.adoptDraft(a.id);
-    agentId = a.id;noteRoom(agentId);
+    ++navigationEpoch;agentId = a.id;noteRoom(agentId);
     return a;
   }
   function post() {
@@ -942,7 +953,7 @@ export function mountApp({
     account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),
     close: UI.close,
     agentCard: cardUI.action,
-    agentDelete:id=>{if(!agents.get(id))return;UI.close();const epoch=storageEpoch;void removeAgent(id).then(()=>{if(epoch===storageEpoch)restoreCurrent();});},
+    agentDelete:id=>{if(!agents.get(id))return;UI.close();const epoch=storageEpoch;void removeAgent(id).then(ok=>{if(ok&&epoch===storageEpoch)restoreCurrent();});},
     pickMessage:id=>{if(!selection||selectionBusy||!(selection.view==='favorites'?selectable().some(m=>m.id===id):rooms.message(agentId,id)))return;selection.ids.has(id)?selection.ids.delete(id):selection.ids.add(id);refreshSelection()},
     cancelMessages: () => {
       if (selectionBusy) selectionAbort?.abort();
@@ -1077,8 +1088,7 @@ export function mountApp({
     if(!force&&now-lastIdentityCheck<(needsRecovery?10000:30000)&&(!active||now-lastTouch<300000))return;
     const touch=active&&now-lastTouch>=300000;
     lastIdentityCheck=now;if(touch)lastTouch=now;
-    // GET-only focus checks avoid accidental guest creation. A previously
-    // failed bootstrap may be recovered only by an active/explicit check.
+    // Verify first; only a confirmed absent session may bootstrap a guest.
     void auth.ensure({refreshOnly:!needsRecovery&&!touch});
   }
   if(authEnabled){

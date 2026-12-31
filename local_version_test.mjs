@@ -55,3 +55,9 @@ test('binary stream contract validates chunks and respects written bytes',async(
  let bytes=0;assert.equal(await pipeData(chunks,new WritableStream({write(v){assert.ok(v instanceof Uint8Array);bytes+=v.byteLength;}})),7);assert.equal(bytes,7);
  const invalid=new ReadableStream({start(c){c.enqueue('abc');c.close();}});await assert.rejects(pipeData(invalid,new WritableStream()),/Binary chunk required/);
 });
+
+test('local CLI cancellation interrupts a stalled identity lookup without starting storage',async()=>{
+ const {createVersionCLI}=await import('./client/model/version-cli.mjs');const controller=new AbortController();
+ const cli=createVersionCLI(()=>new Promise(()=>{}));const pending=cli('storage status',{signal:controller.signal});await Promise.resolve();controller.abort();
+ await assert.rejects(pending,e=>e.name==='AbortError');
+});
