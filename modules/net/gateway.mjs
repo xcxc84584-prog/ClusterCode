@@ -32,7 +32,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
       const args={visitorToken:jar[names.visitor],userToken:jar[names.user]};
       if(url.pathname.startsWith('/api/storage/')){
         const principal=(await invoke('iam.visitor.ensure',{...args,touch:false,readOnly:true},ctx)).identity;
-        if(!principal||principal.type==='blacklist')return response(403,{code:'PERMISSION_DENIED'});
+        if(!principal||principal.type==='blacklist'||(req.headers.has('X-CC-Identity')&&req.headers.get('X-CC-Identity')!==principal.id))return response(403,{code:'PERMISSION_DENIED'});
         const sc={...ctx,actor:principal},op=url.pathname.slice('/api/storage/'.length);
         try{
           if(op==='usage'&&req.method==='GET')return response(200,await invoke('storage.account.usage',{},sc));

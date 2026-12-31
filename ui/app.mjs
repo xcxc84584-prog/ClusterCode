@@ -942,7 +942,7 @@ export function mountApp({
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
-  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,loadData:authEnabled?createCloudStorageClient().usage:undefined});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,loadData:authEnabled?({identityId,signal})=>createCloudStorageClient({identityId}).usage({signal}):undefined,setLru:authEnabled?(identityId,enabled,signal)=>createCloudStorageClient({identityId}).setLru(enabled,{signal}):undefined});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');

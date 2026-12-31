@@ -47,10 +47,19 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     return {generation:meta.generation,head:meta.head,rows:selected.map(([path,hash],i)=>({path,hash,...(values?{value:values[i]}:{})})),nextCursor:rows.length>limit?selected.at(-1)[0]:null};
    });
   },
+  // Separate per-block CAS; writing sync metadata never changes the workspace version.
+  syncGet:path=>get('metadata','sync:'+path),
+  async syncCAS(path,expected,next){
+   return transact(['metadata'],'readwrite',async s=>{
+    const store=s('metadata'),key='sync:'+path,old=await request(store.get(key));
+    if((old?.generation??0)!==expected)throw Object.assign(Error('Sync record changed'),{code:'REVISION_CONFLICT'});
+    const row={...next,generation:expected+1};store.put(row,key);return row;
+   });
+  },
   async measure({signal}={}){
-   signal?.throwIfAborted();return transact(['blobs','values'],'readonly',async s=>{
-    const sum=(name,size)=>new Promise((resolve,reject)=>{let bytes=0,count=0;const r=s(name).openCursor();r.onerror=()=>reject(r.error);r.onsuccess=()=>{if(signal?.aborted){reject(signal.reason);return;}const c=r.result;if(!c){resolve({bytes,count});return;}try{bytes+=size(c.value);count++;c.continue();}catch(e){reject(e);}};});
-    const [blobs,values]=await Promise.all([sum('blobs',b=>b.size),sum('values',v=>new TextEncoder().encode(JSON.stringify(v)).length)]);return {blobBytes:blobs.bytes,encodedValueBytes:values.bytes,blobCount:blobs.count,valueCount:values.count};
+   signal?.throwIfAborted();return transact(['blobs','values','metadata'],'readonly',async s=>{
+    const sum=(name,size,range)=>new Promise((resolve,reject)=>{let bytes=0,count=0;const r=s(name).openCursor(range);r.onerror=()=>reject(r.error);r.onsuccess=()=>{if(signal?.aborted){reject(signal.reason);return;}const c=r.result;if(!c){resolve({bytes,count});return;}try{bytes+=size(c.value);count++;c.continue();}catch(e){reject(e);}};});
+    const [blobs,values,sync]=await Promise.all([sum('blobs',b=>b.size),sum('values',v=>new TextEncoder().encode(JSON.stringify(v)).length),sum('metadata',v=>(v.local?.bytes?.length??0)+(v.pending?.bytes?.length??0),IDBKeyRange.bound('sync:','sync:\uffff'))]);return {blobBytes:blobs.bytes,encodedValueBytes:values.bytes,blobCount:blobs.count,valueCount:values.count,syncBlockBytes:sync.bytes,syncBlockCount:sync.count};
    });
   },
   async counts(){return transact(stores,'readonly',async s=>Object.fromEntries(await Promise.all(stores.map(async name=>[name,await request(s(name).count())]))));},

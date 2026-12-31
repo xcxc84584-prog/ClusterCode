@@ -49,6 +49,14 @@ with sync_playwright() as pw:
       if(new Map(await reopened.readAll()).get('documents/a.md').text!=='one')throw Error('reopen failed');
       await reopened.close();
       const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      // Persistent sync row CAS is independent of the version tree and account scoped.
+      const ledger=await openIndexTrans(scope+'-ledger'),ledgerPath='virtual path/chat/r/block/0';
+      await ledger.syncCAS(ledgerPath,0,{local:{hash:'a',bytes:new Uint8Array([1,2])},pending:null});
+      ledger.close();
+      const again=await openIndexTrans(scope+'-ledger');
+      if((await again.syncGet(ledgerPath)).local.bytes[1]!==2||(await again.state({metadataOnly:true})).meta.generation!==0||(await again.measure()).syncBlockBytes!==2)throw Error('sync ledger persistence/accounting failed');
+      try{await again.syncCAS(ledgerPath,0,{});throw Error('accepted stale ledger CAS');}catch(e){if(e.code!=='REVISION_CONFLICT')throw e;}
+      again.close();
       // Same-time cursor, split snapshot, legacy conversion and no history scan on normal checkpoints.
       const {revision}=await import('./client/data/version.mjs');
       const paging=await openIndexTrans(scope+'-paging'),initial=(await paging.state({metadataOnly:true})).meta;

@@ -38,15 +38,15 @@ export function tokenCsv(rows){
 // currently supplies no snapshot; missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
 // tokenRecords?:[{time: ISO string,model,input,output,cached}]}.
-export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,loadData}){
+export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,loadData,setLru}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
   let visible=false,active='permission',start='',end='',billOpen=false,principal=null,snapshot=null;
-  let previousFocus=null,rows=null,remote=null,request=null,attempted=null;
-  function resetRemote(){request?.controller.abort();request=null;remote=null;attempted=null;}
+  let previousFocus=null,rows=null,remote=null,request=null,attempted=null,lruJob=null,lruFailed=false;
+  function resetRemote(){request?.controller.abort();request=null;lruJob?.controller.abort();lruJob=null;lruFailed=false;remote=null;attempted=null;}
   function loadUsage(id){
     if(!loadData||!id||active!=='usage'||!visible||attempted===id||request?.id===id)return;
     const controller=new AbortController(),job={id,controller};request=job;attempted=id;
-    Promise.resolve().then(()=>loadData({signal:controller.signal})).then(value=>{if(request===job&&visible&&identity()?.id===id&&value?.identityId===id)remote=value;}).catch(()=>{}).finally(()=>{if(request===job){request=null;if(visible)refresh();}});
+    Promise.resolve().then(()=>loadData({identityId:id,signal:controller.signal})).then(value=>{if(request===job&&visible&&identity()?.id===id&&value?.identityId===id)remote=value;}).catch(()=>{}).finally(()=>{if(request===job){request=null;if(visible)refresh();}});
   }
   const el=id=>host.querySelector('#'+id);
   const number=n=>new Intl.NumberFormat(locale()).format(n);
@@ -105,6 +105,9 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const used=t('accountStorageUsed').replace('{used}',bytes(cloud.usedBytes)).replace('{total}',bytes(cloud.totalBytes));
       storage.innerHTML='<progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('accountCloud'))+'" aria-valuetext="'+esc(used)+'"></progress><div class="row account-storage-label small"><span>'+esc(percent(ratio))+'</span><span>'+esc(used)+'</span></div>';
     }else if(request?.id===id){storage.textContent=t('loading');storage.setAttribute('aria-busy','true');}else{storage.textContent=current&&(current.type==='visitor'||current.type==='blacklist'||cloud?.totalBytes===0)?t('accountNotOpen'):t('accountNoData');storage.removeAttribute('aria-busy');}
+    if(setLru&&remote?.identityId===id&&typeof cloud?.lruEnabled==='boolean'){
+      storage.insertAdjacentHTML('beforeend','<div class="row account-lru"><label class="grow" for="account-lru">'+esc(t('accountLru'))+'</label><input id="account-lru" type="checkbox" '+(cloud.lruEnabled?'checked ':'')+(lruJob?'disabled ':'')+'></div><div class="small" role="status">'+esc(lruJob?t('loading'):lruFailed?t('accountLruFailed'):t('accountLruNotice'))+'</div>');
+    }
     const tokens=el('account-tokens');
     tokens.className=count(snapshot?.remainingTokens)?'account-number':'small';
     tokens.textContent=count(snapshot?.remainingTokens)?number(snapshot.remainingTokens):t('accountNoData');
@@ -154,6 +157,14 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     else if(action==='download'&&rows?.length)downloadLocal(new Blob([tokenCsv(rows)],{type:'text/csv;charset=utf-8'}),'ClusterCode-Token-'+(start||'all')+'_'+(end||'all')+'.csv');
   });
   host.addEventListener('change',e=>{
+    if(e.target.id==='account-lru'){
+      const id=identity()?.id;if(!setLru||!id||remote?.identityId!==id||lruJob)return;
+      const enabled=e.target.checked,controller=new AbortController(),job={controller};lruJob=job;lruFailed=false;refresh();
+      Promise.resolve().then(()=>setLru(id,enabled,controller.signal)).then(value=>{
+        if(value?.enabled!==enabled)throw Error('Invalid LRU response');
+        if(lruJob===job&&identity()?.id===id)remote={...remote,cloudStorage:{...remote.cloudStorage,lruEnabled:enabled}};
+      }).catch(()=>{if(lruJob===job)lruFailed=true;}).finally(()=>{if(lruJob===job){lruJob=null;refresh();}});return;
+    }
     if(!['account-start','account-end'].includes(e.target.id))return;
     start=el('account-start').value;end=el('account-end').value;updateBills();
   });

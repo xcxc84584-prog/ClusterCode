@@ -51,3 +51,5 @@
 @media(max-width:640px){.account-usage{grid-template-columns:1fr}.account-data-header{gap:4px;padding-inline:max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-right))}.account-data-back{width:32px}.account-tabs button{gap:4px;padding:5px 4px;font-size:12px}.account-data-content{padding-top:14px}}
 @media(max-width:360px){.account-data-header h1{font-size:13px}.account-data-header .account-tabs{width:65%}.account-tabs button .icon,.account-tabs button .icon svg{width:14px;height:14px}.account-card{padding:12px}.account-metric{padding:9px}}
 @media(prefers-reduced-motion:reduce){#account-bill[open] .account-bill-body{animation:none}}
+.account-lru{margin-top:16px;min-height:36px;color:var(--text);align-items:center}
+.account-lru input{accent-color:var(--accent);width:18px;height:18px;flex-shrink:0}

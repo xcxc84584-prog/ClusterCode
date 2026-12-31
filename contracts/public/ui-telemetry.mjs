@@ -1,7 +1,7 @@
 // Only these event names may cross the untrusted browser boundary. The server
 // never accepts client principal IDs, free-form messages, request data or tokens.
 export const uiTelemetryEvents=Object.freeze([
-  'storage.read','version.snapshot','version.branch','version.verify','storage.commit','version.restore','ui.init','ui.view.changed','ui.sidebar.toggled','ui.sheet.resized','ui.theme.changed','ui.language.changed',
+  'storage.read','storage.sync.write','storage.sync.push','storage.sync.pull','storage.sync.observe','version.snapshot','version.branch','version.verify','storage.commit','version.restore','ui.init','ui.view.changed','ui.sidebar.toggled','ui.sheet.resized','ui.theme.changed','ui.language.changed',
   'agent.removed','agent.renamed','agent.mode.changed','agent.status.changed',
   'chat.download.started','chat.download.finished','chat.created','chat.local_message.added','chat.history.deleted',
   'binding.created','binding.removed','attachment.added','attachment.removed','attachment.updated','attachment.collection.opened','image.document.opened','ui.runtime.error','markdown.document.opened','markdown.render.failed'

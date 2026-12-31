@@ -1,7 +1,9 @@
 import {createLocalStorageModel} from './local-storage.mjs';
+import {createCloudStorageClient} from './cloud-storage.mjs';
+import {createBlockSync} from './block-sync.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
 import {storagePath} from '../../contracts/public/storage-apis.mjs';
-const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify | storage page <virtual path> [cursor]';
+const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify | storage page <virtual path> [cursor] | storage sync <virtual path> | storage lru [on|off]';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -27,6 +29,16 @@ export function createVersionCLI(scope,options={}){
   const [group,operation,mode,...args]=words,op=operation?.toLowerCase(),kind=group?.toLowerCase();
   if(!operation)return usage;
   const owner=await waitForScope(scope,signal);signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;
+  if(kind==='storage'&&op==='lru'){
+   if(args.length||mode!==undefined&&!['on','off'].includes(mode))throw Error('Usage: storage lru [on|off]');
+   if(owner==='static-preview')throw Error('Verified user identity required');
+   const cloud=createCloudStorageClient({identityId:owner,fetcher:options.fetcher});
+   return mode?cloud.setLru(mode==='on',{signal}):cloud.usage({signal});
+  }
+  if(kind==='storage'&&op==='sync'&&mode&&!args.length){
+   const sync=await createBlockSync(owner,options);
+   try{return await sync.observe(mode,{signal});}finally{sync.close();}
+  }
   const local=await createLocalStorageModel(owner,options);
   try{
    signal?.throwIfAborted();

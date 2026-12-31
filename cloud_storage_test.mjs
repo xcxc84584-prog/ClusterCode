@@ -68,3 +68,37 @@ test('HTTP gateway derives principal, rejects cross-origin and bounds binary req
  const tooBig=await gateway(new Request(origin+'/api/storage/block',{method:'POST',headers:{Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)},body:new Uint8Array(storageProtocol.blockBytes+1)}));
  assert.equal(tooBig.status,413);
 });
+
+test('persistent block sync distinguishes local content from remote revisions, resumes lost responses, preserves edits and rejects cross-account use',async()=>{
+ const {createBlockSync}=await import('./client/model/block-sync.mjs');
+ const f=fixture(),origin='https://cluster.example',records=new Map();
+ let actor=user,lose=false,offline=false;
+ const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:actor}:f.handlers[id](args,ctx)});
+ const fetcher=async(url,init)=>{
+   if(offline)throw Error('offline');
+   const res=await gateway(new Request(origin+url,{...init,headers:{...init.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+   if(lose&&url.endsWith('/block')&&init.method==='POST'){lose=false;throw Error('lost response');}
+   return res;
+ };
+ const openTrans=async()=>({close(){},async syncGet(k){return structuredClone(records.get(k));},async syncCAS(k,g,row){if((records.get(k)?.generation??0)!==g)throw Object.assign(Error('race'),{code:'REVISION_CONFLICT'});const next={...structuredClone(row),generation:g+1};records.set(k,next);return next;}});
+ const create=()=>createBlockSync(user.id,{openTrans,fetcher});
+ let sync=await create();
+ assert.equal((await sync.observe(path)).code,'000');
+ await sync.write(path,bytes);assert.equal((await sync.observe(path)).code,'100');
+ lose=true;await assert.rejects(sync.push(path),/lost response/);
+ assert.equal(records.get(path).pending.hash,await sha(bytes));
+ await sync.write(path,new Uint8Array([8]));sync.close();
+ sync=await create();const recovered=await sync.push(path);assert.equal(recovered.state,'committed');assert.equal(f.objects.size,1);
+ assert.equal((await sync.observe(path)).code,'100');assert.deepEqual(await sync.local(path),new Uint8Array([8]));
+ await sync.push(path);assert.equal((await sync.observe(path)).code,'001');assert.notEqual(records.get(path).baseline.local,records.get(path).baseline.cloud);
+ offline=true;assert.equal((await sync.offlineState(path)).code,'000');offline=false;
+ await sync.write(path,new Uint8Array([9]));actor=other;await assert.rejects(sync.push(path),e=>e.code==='PERMISSION_DENIED');
+ assert.equal((await f.metadata.usage(other.id)).usedBytes,0);actor=user;
+ const cloud=createCloudStorageClient({identityId:user.id,fetcher});const {head}=await cloud.head(path);
+ await cloud.commit(path,new Uint8Array([7]),{expected:head.revision});
+ assert.equal((await sync.observe(path)).code,'110');await assert.rejects(sync.pull(path),e=>e.code==='UNSYNCED_LOCAL_BLOCK');
+ await assert.rejects(sync.push(path),e=>e.code==='REVISION_CONFLICT');
+ const fresh=new Map(),cold=await createBlockSync(user.id,{fetcher,openTrans:async()=>({close(){},async syncGet(k){return fresh.get(k);},async syncCAS(k,g,v){const row={...v,generation:g+1};fresh.set(k,row);return row;}})});
+ assert.equal(await cold.local(path),null);await cold.pull(path);assert.deepEqual(await cold.local(path),new Uint8Array([7]));assert.equal((await cold.observe(path)).code,'001');
+ sync.close();cold.close();
+});
