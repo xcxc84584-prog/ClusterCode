@@ -38,12 +38,13 @@ export async function prepareValue(value,{signal}={}){
  const data=await walk(value),json=JSON.stringify(data),hash=await sha256(json);
  return {hash,data,blobs,size:new TextEncoder().encode(json).length+Array.from(blobs.values()).reduce((n,b)=>n+b.size,0)};
 }
-export async function decodeValue(data,readBlob,{verify=false}={}){
+export async function decodeValue(data,readBlob,{verify=false,signal}={}){
+ signal?.throwIfAborted();
  const [tag,v,type,name,modified]=data;
  if(tag==='undefined')return undefined;if(tag==='negative-zero')return -0;if(tag==='scalar')return v;
- if(tag==='array'){const result=[];for(const x of v)result.push(await decodeValue(x,readBlob,{verify}));return result;}
- if(tag==='object'){const result=[];for(const [k,x] of v)result.push([k,await decodeValue(x,readBlob,{verify})]);return Object.fromEntries(result);}
- if(tag==='blob'){const blob=await readBlob(v);if(!(blob instanceof Blob)||verify&&await blobDigest(blob)!==v)throw bad('CORRUPT_BLOB');return name===null?blob.slice(0,blob.size,type):new File([blob],name,{type,lastModified:modified});}
+ if(tag==='array'){const result=[];for(const x of v)result.push(await decodeValue(x,readBlob,{verify,signal}));return result;}
+ if(tag==='object'){const result=[];for(const [k,x] of v)result.push([k,await decodeValue(x,readBlob,{verify,signal})]);return Object.fromEntries(result);}
+ if(tag==='blob'){const blob=await readBlob(v);if(!(blob instanceof Blob)||verify&&await blobDigest(blob,{signal})!==v)throw bad('CORRUPT_BLOB');return name===null?blob.slice(0,blob.size,type):new File([blob],name,{type,lastModified:modified});}
  throw bad('CORRUPT_VALUE');
 }
 export function blobRefs(data,out=new Set()){const [tag,v]=data;if(tag==='blob')out.add(v);else if(tag==='object')for(const [,x] of v)blobRefs(x,out);else if(tag==='array')for(const x of v)blobRefs(x,out);return out;}
@@ -55,13 +56,24 @@ export async function verifyRevision(node){if(!node)return false;const {hash,par
 export const treeHash=refs=>sha256(JSON.stringify(ordered(refs)));
 export function applyChanges(refs,changes,reverse=false){for(const c of changes){const expect=reverse?c.after:c.before,next=reverse?c.before:c.after;if((refs.get(c.key)??null)!==expect)throw bad('CORRUPT_CHAIN');next===null?refs.delete(c.key):refs.set(c.key,next);}return refs;}
 // Rebuild from any currently materialized head, using reversible record-level deltas.
-export async function reconstruct(refs,current,target,load){
- const result=new Map(refs),seen=new Map(),back=[];let at=current;
- while(at!==null){if(seen.has(at))throw bad('CORRUPT_CHAIN');seen.set(at,back.length);const node=await load(at);if(!await verifyRevision(node))throw bad('CORRUPT_VERSION');back.push(node);at=node.parent;}
- seen.set(null,back.length);const forward=[],visited=new Set();at=target;
- while(!seen.has(at)){if(visited.has(at)||at===null)throw bad('CORRUPT_CHAIN');visited.add(at);const node=await load(at);if(!await verifyRevision(node))throw bad('VERSION_NOT_FOUND');forward.push(node);at=node.parent;}
- for(let i=0;i<seen.get(at);i++)applyChanges(result,back[i].changes,true);
- for(let i=forward.length-1;i>=0;i--)applyChanges(result,forward[i].changes);
+export async function reconstruct(refs,current,target,load,{signal}={}){
+ signal?.throwIfAborted();const result=new Map(refs);if(current===target)return result;
+ const sides=[{at:current,seen:new Map([[current,0]]),nodes:[]},{at:target,seen:new Map([[target,0]]),nodes:[]}];
+ let common;
+ while(common===undefined){
+  for(let i=0;i<2;i++){
+   signal?.throwIfAborted();const side=sides[i],other=sides[1-i];
+   if(other.seen.has(side.at)){common=side.at;break;}
+   if(side.at===null)continue;
+   const node=await load(side.at);if(!node)throw bad(i?'VERSION_NOT_FOUND':'CORRUPT_VERSION');
+   if(node.hash!==side.at||!await verifyRevision(node))throw bad('CORRUPT_VERSION');
+   side.nodes.push(node);side.at=node.parent;if(side.seen.has(side.at))throw bad('CORRUPT_CHAIN');
+   side.seen.set(side.at,side.nodes.length);
+   if(other.seen.has(side.at)){common=side.at;break;}
+  }
+ }
+ for(let i=0;i<sides[0].seen.get(common);i++){signal?.throwIfAborted();applyChanges(result,sides[0].nodes[i].changes,true);}
+ for(let i=sides[1].seen.get(common)-1;i>=0;i--){signal?.throwIfAborted();applyChanges(result,sides[1].nodes[i].changes);}
  return result;
 }
 export function fileChanges(node){return node.changes.map(({key,before,after})=>({path:key,kind:before===null?'A':after===null?'D':'M',before,after}));}

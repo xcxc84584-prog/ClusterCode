@@ -856,7 +856,11 @@ def verify_auth_brand(browser):
         else:
             route.fulfill(json={"identity":profile["identity"]})
     page.route("**/api/auth/session",identity_session)
-    page.route("**/api/auth/visitor",lambda route:route.abort())
+    def restore_guest(route):
+        calls.append(route.request.method)
+        profile['identity']={'type':'visitor','id':'recovered-visitor'}
+        route.fulfill(json={'identity':profile['identity']})
+    page.route("**/api/auth/visitor",restore_guest)
     page.goto(url)
     expect(page.locator("#globalLoader")).to_be_hidden()
     page.locator("#draft").fill("Preserve my draft")
@@ -878,7 +882,8 @@ def verify_auth_brand(browser):
     profile["identity"]=None
     page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(page.locator("#draft")).to_have_value("")
-    expect(page.locator("#draft")).to_be_disabled()
+    expect(page.locator("#draft")).to_be_enabled()
+    page.wait_for_function("JSON.parse(localStorage.getItem('cc.identity.v1')||'null')?.id==='recovered-visitor'")
     profile["identity"]={"type":"user","id":"other-user","name":"Other"}
     page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(page.locator("#draft")).to_be_enabled()
@@ -888,7 +893,7 @@ def verify_auth_brand(browser):
     page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(page.locator("#draft")).to_have_value("")
     expect(page.locator("#draft")).to_be_disabled()
-    assert all(method=="GET" for method in calls),calls
+    assert calls.count("POST")==1,calls
     context.close()
     print("Brand favicon, responsive sign-in, offline disabled state, visitor identity and loader passed")
 

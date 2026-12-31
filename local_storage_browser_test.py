@@ -55,7 +55,21 @@ with sync_playwright() as pw:
       try{await flaky.flush();throw Error('expected injected failure');}catch(e){if(e.name!=='QuotaExceededError')throw e;}
       if(flaky.status().state!=='ERROR'||flaky.status().pending!==1)throw Error('lost pending batch');
       await flaky.retry();if(flaky.status().state!=='SAVED')throw Error('retry failed');
-      await flaky.close();return true;
+      await flaky.close();
+      const {createChatStorage}=await import('./client/model/chat-storage.mjs');
+      const lazyScope=scope+'-lazy',seed=await createChatStorage(lazyScope,{policy:()=>({...policy(),localSnapshotEvery:32})});
+      for(const id of ['a','b']){seed.agent(id,{id,name:id});seed.room(id,'m',{id:'m',text:id,persistOrder:0,files:[{id:'f',name:id+'.txt',file:new File([id],id+'.txt')}]});}
+      await seed.flush();await seed.close();
+      let blobReads=0,stateReads=[];
+      const lazy=await createChatStorage(lazyScope,{policy:()=>({...policy(),localSnapshotEvery:32,localFlushMs:10000}),openTrans:async id=>{const tx=await openIndexTrans(id);return {...tx,state:options=>{stateReads.push(options);return tx.state(options);},get:(store,key)=>{if(store==='blobs')blobReads++;return tx.get(store,key);}}}});
+      const summary=await lazy.hydrateIndex();if(summary.roomIndex.size!==2||blobReads!==0)throw Error('eager payload load');
+      const one=await lazy.hydrateRoom('a');if(one.messages.get('a')[0].text!=='a'||blobReads!==1)throw Error('room lazy load');
+      const cli=await createLocalStorageModel(lazyScope,{policy});
+      lazy.stage('documents/test',{x:1});const status=await cli.inspect();if(status.otherPending!==1||status.counts.objects!==6)throw Error('status not actual: '+JSON.stringify(status));
+      await lazy.flush();if(!stateReads.some(v=>v?.keys?.length===1&&v.keys[0]==='documents/test'))throw Error('not incremental');
+      const actual=await cli.usage();if(actual.account.blobBytes!==2||actual.account.blobCount!==2)throw Error('logical storage metric');
+      const cancel=new AbortController();cancel.abort();try{await cli.verify({signal:cancel.signal});throw Error('cancel ignored');}catch(e){if(e.name!=='AbortError')throw e;}
+      await cli.close();await lazy.close();return true;
     }""")
     assert result
     page.locator("#draft").fill("durable browser chat")

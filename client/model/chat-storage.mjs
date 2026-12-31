@@ -15,17 +15,18 @@ export async function createChatStorage(scope,options){
   const key=path+'/messages/'+part(message);
   const oldFiles=previous?.files??[],newFiles=value?.files??[],nextIds=new Set(newFiles.map(f=>f.id));
   for(const old of oldFiles)if(!nextIds.has(old.id))stage(path+'/files/'+part(old.id),null);
-  for(const f of newFiles)if(oldFiles.find(x=>x.id===f.id)!==f)stage(path+'/files/'+part(f.id),f);
+  const oldById=new Map(oldFiles.map(f=>[f.id,f]));
+  for(const f of newFiles)if(oldById.get(f.id)!==f)stage(path+'/files/'+part(f.id),f);
   stage(key,value?{...value,files:newFiles.map(f=>f.id)}:null);
  }
- async function hydrate(){
-  const objects=new Map(await local.readAll()),agents=[],messages=new Map(),drafts=[];
+ function decode(objects,owners){
+  const agents=[],messages=new Map(),drafts=[];
   for(const [path,value] of objects){
    const [kind,room,type,id]=path.split('/');
    if(kind==='agents'){agents.push({...value,status:'idle',busy:false});continue;}
    if(kind!=='chat')continue;
    const roomId=decodeURIComponent(room)==='~draft'?null:decodeURIComponent(room);
-   if(roomId!==null&&!objects.has('agents/'+room))throw Object.assign(Error('CORRUPT_ROOM_OWNER'),{code:'CORRUPT_ROOM_OWNER'});
+   if(roomId!==null&&!owners.has('agents/'+room))throw Object.assign(Error('CORRUPT_ROOM_OWNER'),{code:'CORRUPT_ROOM_OWNER'});
    if(type==='draft'){drafts.push([roomId,value]);continue;}
    if(type==='messages'){
     if(!messages.has(roomId))messages.set(roomId,[]);
@@ -37,5 +38,16 @@ export async function createChatStorage(scope,options){
   for(const items of messages.values())items.sort((a,b)=>a.persistOrder-b.persistOrder);
   return {agents,messages,drafts};
  }
- return {...local,agent,room,hydrate};
+ async function hydrate(){const objects=new Map(await local.readAll());return decode(objects,objects);}
+ async function hydrateIndex({signal}={}){
+  const objects=new Map(await local.readAll({prefix:'agents/',requireBase:true,signal}));
+  const index=await local.readIndex({prefix:'chat/',requireBase:true,signal}),roomIndex=new Map();
+  for(const path of index.keys()){const [,room,type]=path.split('/'),id=decodeURIComponent(room)==='~draft'?null:decodeURIComponent(room);if(id!==null&&!objects.has('agents/'+room))throw Object.assign(Error('CORRUPT_ROOM_OWNER'),{code:'CORRUPT_ROOM_OWNER'});const row=roomIndex.get(id)??{messages:0,draft:false};if(type==='messages')row.messages++;if(type==='draft')row.draft=true;roomIndex.set(id,row);}
+  return {agents:decode(objects,objects).agents,roomIndex};
+ }
+ async function hydrateRoom(id,{signal}={}){
+  const objects=new Map(await local.readAll({prefix:roomPath(id)+'/',requireBase:true,signal}));
+  return decode(objects,new Set(id===null?[]:['agents/'+part(id)]));
+ }
+ return {...local,agent,room,hydrate,hydrateIndex,hydrateRoom};
 }

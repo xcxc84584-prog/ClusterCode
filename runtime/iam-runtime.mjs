@@ -80,7 +80,7 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
   const cleanup=(args,ctx)=>createCleanupTask({call:invoke,rounds:effective.cleanupRounds,batch:effective.cleanupBatch,leaseSeconds:effective.cleanupLeaseSeconds})(args,ctx);
   for(const c of taskContracts)registry.register(c,c.id.startsWith('database.task.')?dbObserved(c.id):c.id==='task.cleanup.run'?cleanup:(args,ctx)=>invoke('database.task.status',args,ctx));
   for(const c of runtimePolicyContracts){
-    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{const p=await invoke('database.runtime.get',{},ctx);return {revision:p.revision,uiProgressDelayMs:p.values.uiProgressDelayMs,localFlushMs:p.values.localFlushMs,localSnapshotEvery:p.values.localSnapshotEvery,localStorageWarningPercent:p.values.localStorageWarningPercent};}:dbObserved(c.id);
+    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{const p=await invoke('database.runtime.get',{},ctx);return {revision:p.revision,uiProgressDelayMs:p.values.uiProgressDelayMs,localFlushMs:p.values.localFlushMs,localSnapshotEvery:p.values.localSnapshotEvery,localStorageWarningPercent:p.values.localStorageWarningPercent,localRoomCacheLimit:p.values.localRoomCacheLimit};}:dbObserved(c.id);
     registry.register(c,c.id==='database.runtime.configure'&&handler?async(args,ctx)=>{const v=await handler(args,ctx);refreshEpoch++;refreshAt=0;try{applyPolicy(v);}catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}return v;}:handler);
   }
   for(const c of controlContracts){

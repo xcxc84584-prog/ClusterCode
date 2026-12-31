@@ -16,29 +16,30 @@ export function createVersionCLI(scope,options={}){
   if(words[0]?.toLowerCase()==='diagnosis')words.shift();
   const [group,operation,mode,...args]=words,op=operation?.toLowerCase(),kind=group?.toLowerCase();
   if(!operation)return usage;
-  const owner=await scope();if(preview?.owner!==owner)preview=null;
+  const owner=await scope({signal});signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;
   const local=await createLocalStorageModel(owner,options);
   try{
+   signal?.throwIfAborted();
    if(kind==='storage'){
     if(words.length!==2)throw Error('Invalid storage arguments');
-    if(op==='status')return local.status();if(op==='usage')return await local.usage();if(op==='verify')return await local.verify();
+    if(op==='status')return await local.inspect({signal});if(op==='usage')return await local.usage({signal});if(op==='verify')return await local.verify({signal});
    }
    if(kind==='version'){
     if(op==='list'){
      const limit=mode===undefined?100:Number(mode);if(args.length||!Number.isInteger(limit)||limit<1||limit>200)throw Error('Usage: version list [limit 1–200]');
-     const rows=await local.list({limit});const columns=['TIME','HASH','TYPE','BRANCH','SIZE','FILES'];
+     const rows=await local.list({limit,signal});const columns=['TIME','HASH','TYPE','BRANCH','SIZE','FILES'];
      const cells=rows.map(row=>columns.map(k=>String(row[k]))),widths=columns.map((c,i)=>Math.max(c.length,...cells.map(row=>row[i].length)));
      return [columns,...cells].map(row=>row.map((v,i)=>v.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
     }
-    if(op==='verify'&&words.length===2)return await local.verify();
-    if((op==='files'||op==='show')&&['TIME','HASH'].includes(mode?.toUpperCase())&&args.length===1){const r=await local.files(mode.toUpperCase(),args[0]);return 'HASH: '+r.hash+'\nTIME: '+new Date(r.time).toISOString()+'\n'+renderFileDirectory(r.files)+'\nTOTAL: '+r.files.length;}
+    if(op==='verify'&&words.length===2)return await local.verify({signal});
+    if((op==='files'||op==='show')&&['TIME','HASH'].includes(mode?.toUpperCase())&&args.length===1){const r=await local.files(mode.toUpperCase(),args[0],{signal});return 'HASH: '+r.hash+'\nTIME: '+new Date(r.time).toISOString()+'\n'+renderFileDirectory(r.files)+'\nTOTAL: '+r.files.length;}
     if(op==='restore'&&['TIME','HASH'].includes(mode?.toUpperCase())&&(args.length===2||args.length===3&&args[2]==='-Confirm')){
      const key=JSON.stringify([mode.toUpperCase(),args[0],args[1]]);
-     if(args[2]==='-Confirm'){const plan=preview;preview=null;if(!plan||plan.key!==key)throw Error('CONFIRM_REQUIRED: preview the same restore command first');return await local.restore(mode.toUpperCase(),args[1],args[0],{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});}
-     const result=await local.restore(mode.toUpperCase(),args[1],args[0]);preview={...result,owner,key};return result;
+     if(args[2]==='-Confirm'){const plan=preview;preview=null;if(!plan||plan.key!==key)throw Error('CONFIRM_REQUIRED: preview the same restore command first');return await local.restore(mode.toUpperCase(),args[1],args[0],{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation,signal});}
+     const result=await local.restore(mode.toUpperCase(),args[1],args[0],{signal});preview={...result,owner,key};return result;
     }
-    if(op==='branch'&&mode==='list'&&!args.length)return await local.branch('list');
-    if(op==='branch'&&['select','archive','recover'].includes(mode)&&args.length===2&&args[1]==='-Confirm')return await local.branch(mode,args[0],{confirm:true});
+    if(op==='branch'&&mode==='list'&&!args.length)return await local.branch('list',undefined,{signal});
+    if(op==='branch'&&['select','archive','recover'].includes(mode)&&args.length===2&&args[1]==='-Confirm')return await local.branch(mode,args[0],{confirm:true,signal});
    }
    throw Error(usage);
   }finally{await local.close();}

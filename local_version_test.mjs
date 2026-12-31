@@ -41,3 +41,17 @@ test('malformed SVG runs stop without repeated suffix scans',async()=>{
  assert.equal(svgRanges('<svg><svg/></svg> <svg/>').length,2);
  assert.equal(svgRanges('<svg '.repeat(20000)).length,0);
 });
+
+test('nearest ancestor reconstruct only traverses changed path and supports cancellation',async()=>{
+ const nodes=new Map(),refs=new Map();let head=null,previous=null;
+ for(let i=0;i<120;i++){const before=new Map(refs);refs.set('x',String(i));const node=await revision(head,difference(before,refs));nodes.set(node.hash,node);previous=head;head=node.hash;}
+ let reads=0;const load=key=>{reads++;return nodes.get(key);};
+ assert.deepEqual(await reconstruct(refs,head,head,load),refs);assert.equal(reads,0);
+ assert.equal((await reconstruct(refs,head,previous,load)).get('x'),'118');assert.ok(reads<=2);
+ const controller=new AbortController();controller.abort();await assert.rejects(reconstruct(refs,head,previous,load,{signal:controller.signal}),/abort/i);
+});
+test('binary stream contract validates chunks and respects written bytes',async()=>{
+ const chunks=new ReadableStream({start(c){c.enqueue(new Uint16Array([1,2]));c.enqueue(new ArrayBuffer(3));c.close();}});
+ let bytes=0;assert.equal(await pipeData(chunks,new WritableStream({write(v){assert.ok(v instanceof Uint8Array);bytes+=v.byteLength;}})),7);assert.equal(bytes,7);
+ const invalid=new ReadableStream({start(c){c.enqueue('abc');c.close();}});await assert.rejects(pipeData(invalid,new WritableStream()),/Binary chunk required/);
+});

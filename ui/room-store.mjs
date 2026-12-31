@@ -113,6 +113,7 @@ export function createRoomStore({onChange=()=>{}}={}) {
       room.messageView=protect(room.messages);room.positions.clear();
       room.messages.forEach((message,index)=>room.positions.set(message.id,index));
     },
+    evict:id=>rooms.delete(id), // cache eviction is not a persistent deletion
     delete(id){const room=rooms.get(id);if(!room)return false;for(const message of room.messages)onChange(id,message.id,null,message);onChange(id,null,null,null);return rooms.delete(id);},
     adoptDraft(id) {
       const draft = rooms.get(null);

@@ -11,7 +11,7 @@ export function createIam({call,providers,enabled=async()=>true,now=Date.now}){
   const store=(op,args,ctx)=>call('database.iam.'+op,args,ctx);
   const log=async(event,outcome,p,ctx,provider)=>{await store('audit',{event,outcome,principalId:p?.id,principalType:p?.kind,provider,traceId:ctx.traceId},ctx);};
   async function visitor(token,policy,ctx,touch){
-    let row=valid(token)?await store('visitor',{hash:await digest(token),days:policy.visitorDays,touchMin:policy.visitorTouchMin,create:false,touch},ctx):null;
+    let row=valid(token)?await store('visitor',{hash:await digest(token),days:policy.visitorDays,touchMin:policy.visitorTouchMin,create:false,touch,traceId:ctx.traceId},ctx):null;
     if(row)return {row,token};
     token=secret();row=await store('visitor',{hash:await digest(token),id:crypto.randomUUID(),days:policy.visitorDays,touchMin:policy.visitorTouchMin,create:true,traceId:ctx.traceId},ctx);
     if(!row)fail('SERVICE_UNAVAILABLE','Visitor creation failed.');
@@ -24,9 +24,9 @@ export function createIam({call,providers,enabled=async()=>true,now=Date.now}){
       // sessions do not need guest policy, reducing cold-start DB round trips.
       const user=valid(userToken)?await store('session',{hash:await digest(userToken)},ctx):null;
       if(user)return {identity:publicIdentity(user)};
-      if(readOnly&&!valid(visitorToken))return {identity:null};
+      if(readOnly&&!valid(visitorToken))return {identity:null,clearUser:!!userToken};
       const policy=await store('policy',{},ctx);
-      if(readOnly){const row=valid(visitorToken)?await store('visitor',{hash:await digest(visitorToken),days:policy.visitorDays,touchMin:policy.visitorTouchMin,create:false,touch:false},ctx):null;return {identity:publicIdentity(row)};}
+      if(readOnly){const row=valid(visitorToken)?await store('visitor',{hash:await digest(visitorToken),days:policy.visitorDays,touchMin:policy.visitorTouchMin,create:false,touch:false},ctx):null;return {identity:publicIdentity(row),clearUser:!!userToken};}
       const guest=await visitor(visitorToken,policy,ctx,touch);
       return {identity:publicIdentity(guest.row),visitorToken:guest.token,visitorMaxAge:Math.max(1,Math.floor((Date.parse(guest.row.expires_at)-now())/1000)),clearUser:!!userToken};
     },

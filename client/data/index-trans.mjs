@@ -20,13 +20,27 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  resolve({
   close:()=>db.close(),
   get,entries,keys:store=>transact([store],'readonly',s=>request(s(store).getAllKeys())),
-  async state(){return transact(['objects','metadata'],'readonly',async s=>{
-   const os=s('objects'),[keys,values,meta]=await Promise.all([request(os.getAllKeys()),request(os.getAll()),request(s('metadata').get('state'))]);
-   return {meta:meta??initial(),refs:new Map(keys.map((k,i)=>[k,values[i]]))};
-  });},
-  async versions({limit=100,before=Infinity}={}){
+  async state({keys,prefix,signal,metadataOnly=false}={}){
+   signal?.throwIfAborted();return transact(['objects','metadata'],'readonly',async s=>{
+    const os=s('objects'),metadata=request(s('metadata').get('state')),refs=new Map();
+    if(!metadataOnly){
+      if(keys){const rows=await Promise.all(keys.map(k=>request(os.get(k))));keys.forEach((k,i)=>{if(rows[i]!==undefined)refs.set(k,rows[i]);});}
+      else{const range=prefix===undefined?undefined:IDBKeyRange.bound(prefix,prefix+'\uffff');const [ids,values]=await Promise.all([request(os.getAllKeys(range)),request(os.getAll(range))]);ids.forEach((k,i)=>refs.set(k,values[i]));}
+    }
+    const meta=await metadata;signal?.throwIfAborted();return {meta:meta??initial(),refs};
+   });
+  },
+  async measure({signal}={}){
+   signal?.throwIfAborted();return transact(['blobs','values'],'readonly',async s=>{
+    const sum=(name,size)=>new Promise((resolve,reject)=>{let bytes=0,count=0;const r=s(name).openCursor();r.onerror=()=>reject(r.error);r.onsuccess=()=>{if(signal?.aborted){reject(signal.reason);return;}const c=r.result;if(!c){resolve({bytes,count});return;}try{bytes+=size(c.value);count++;c.continue();}catch(e){reject(e);}};});
+    const [blobs,values]=await Promise.all([sum('blobs',b=>b.size),sum('values',v=>new TextEncoder().encode(JSON.stringify(v)).length)]);return {blobBytes:blobs.bytes,encodedValueBytes:values.bytes,blobCount:blobs.count,valueCount:values.count};
+   });
+  },
+  async counts(){return transact(stores,'readonly',async s=>Object.fromEntries(await Promise.all(stores.map(async name=>[name,await request(s(name).count())]))));},
+  async versionPrefix(prefix){return transact(['versions'],'readonly',s=>request(s('versions').getAll(IDBKeyRange.bound(prefix,prefix+'\uffff'),2)));},
+  async versions({limit=100,before=Infinity,signal}={}){
    if(!Number.isInteger(limit)||limit<1||limit>200)throw RangeError('Invalid limit');
-   return transact(['versions'],'readonly',s=>new Promise((ok,no)=>{const items=[],r=s('versions').index('time').openCursor(Number.isFinite(before)?IDBKeyRange.upperBound(before,true):null,'prev');r.onerror=()=>no(r.error);r.onsuccess=()=>{const c=r.result;if(!c||items.length>=limit){ok(items);return;}items.push(c.value);c.continue();};}));
+   return transact(['versions'],'readonly',s=>new Promise((ok,no)=>{signal?.throwIfAborted();const items=[],r=s('versions').index('time').openCursor(Number.isFinite(before)?IDBKeyRange.upperBound(before,true):null,'prev');r.onerror=()=>no(r.error);r.onsuccess=()=>{if(signal?.aborted){no(signal.reason);return;}const c=r.result;if(!c||items.length>=limit){ok(items);return;}items.push(c.value);c.continue();};}));
   },
   async apply(expected,{meta,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[]}){
    return transact(stores,'readwrite',async s=>{

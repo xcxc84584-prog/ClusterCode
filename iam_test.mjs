@@ -13,8 +13,8 @@ const origin='https://cluster.example',clientId='test-client',DAY=86400000;
 function fixture(now){
   const visitors=new Map(),flows=new Map(),users=new Map(),sessions=new Map(),audit=[];
   let policy={revision:0,visitorDays:7,visitorTouchMin:10,sessionMinutes:1440,oauthSeconds:300,timeoutMs:15000};
-  return {records:audit,flows,users,sessions,async policy(){return {...policy};},async configure(p){if(p.revision!==policy.revision)throw Object.assign(Error(),{code:'REVISION_CONFLICT'});policy={...policy,...p,revision:policy.revision+1};return {...policy};},
-    async visitor({hash,id,days,touchMin,create,touch,traceId}){let row=visitors.get(hash);if(row&&Date.parse(row.expires_at)>now()){if(touch&&now()-row.last>=touchMin*60000){row.expires_at=new Date(now()+days*DAY).toISOString();row.last=now();}return row;}if(!create)return null;row={id,kind:'visitor',expires_at:new Date(now()+days*DAY).toISOString(),last:now()};visitors.set(hash,row);audit.push({principalId:id,principalType:"visitor",event:"iam.visitor.created",outcome:"ok",traceId});return row;},
+  return {records:audit,flows,users,sessions,visitors,async policy(){return {...policy};},async configure(p){if(p.revision!==policy.revision)throw Object.assign(Error(),{code:'REVISION_CONFLICT'});policy={...policy,...p,revision:policy.revision+1};return {...policy};},
+    async visitor({hash,id,days,touchMin,create,touch,traceId}){let row=visitors.get(hash);if(row&&Date.parse(row.expires_at)>now()){if(touch&&now()-row.last>=touchMin*60000){row.expires_at=new Date(now()+days*DAY).toISOString();row.last=now();}return row;}if(!create){if(row&&touch&&!row.blocked)visitors.delete(hash);return null;}row={id,kind:'visitor',expires_at:new Date(now()+days*DAY).toISOString(),last:now()};visitors.set(hash,row);audit.push({principalId:id,principalType:"visitor",event:"iam.visitor.created",outcome:"ok",traceId});return row;},
     async putFlow(p){flows.set(p.stateHash,{...p,expires:now()+p.seconds*1000});},
     async consumeFlow({stateHash,browserHash}){const f=flows.get(stateHash);if(!f||f.browserHash!==browserHash||f.expires<=now())return null;flows.delete(stateHash);return f;},
     async login(p){const key=p.issuer+'|'+p.subject;let user=users.get(key);if(!user){user={id:p.id,kind:'user',display_name:p.name};users.set(key,user);}if(p.oldHash)sessions.delete(p.oldHash);const row={...user,expires_at:new Date(now()+p.minutes*60000).toISOString()};sessions.set(p.hash,row);audit.push({principalId:user.id,principalType:"user",event:"iam.login",outcome:"ok",provider:p.provider,traceId:p.traceId});return row;},
@@ -38,7 +38,7 @@ test('visitor identity is issued once, explicitly touched, expires after 7 days 
  const read=(await (await request(rt,'/api/auth/session',{jar})).json()).identity;assert.equal(read.expiresAt,a.expiresAt);
  const next=(await (await request(rt,'/api/auth/visitor',{method:'POST',jar})).json()).identity;assert.equal(next.id,a.id);assert.equal(Date.parse(next.expiresAt)-time,7*DAY);
  time+=7*DAY+1;
- const expired=(await (await request(rt,'/api/auth/visitor',{method:'POST',jar})).json()).identity;assert.notEqual(expired.id,a.id);
+ const expired=(await (await request(rt,'/api/auth/visitor',{method:'POST',jar})).json()).identity;assert.notEqual(expired.id,a.id);assert.equal(store.visitors.size,1);
  assert.equal((await request(rt,'/api/auth/visitor',{method:'POST',foreign:true})).status,403);
  assert.equal(store.records.filter(r=>r.event==='iam.visitor.created').length,2);
 });
@@ -185,9 +185,8 @@ test('identity failure clears authority, preserves blacklist fence, and recovers
  const before=calls.length;await client.ensure();assert.equal(calls.length,before+1);
  assert.equal(client.state().blocked,true);assert.equal(client.snapshot().identity,null);
  response=()=>Response.json({identity:null});
- await client.ensure({refreshOnly:true});assert.equal(client.state().phase,'verified');assert.equal(client.snapshot().identity,null);
+ await client.ensure({refreshOnly:true});assert.equal(client.state().phase,'unavailable');assert.equal(client.snapshot().identity,null);
  assert.equal(client.state().blocked,true);
- assert.deepEqual(changes.at(-1),['blacklist',null,'a',null]);
  response=()=>Response.json({identity:{id:'b',type:'user'}});
  await client.ensure({refreshOnly:true});assert.equal(client.state().blocked,false);
  assert.deepEqual(changes.at(-1),['blacklist','user','a','b']);
@@ -251,4 +250,17 @@ test('Worker log sink retains successful client reports with bounded fields only
  assert.equal(safeLogEvent({event:'ui.telemetry',reportedEvent:'unknown',clientReported:true}),null);
  assert.equal(safeLogEvent({event:'ui.telemetry',reportedEvent:'ui.init',clientReported:false}),null);
  assert.equal(safeLogEvent({event:'ui.telemetry',reportedEvent:'ui.init',clientReported:true}).outcome,'reported');
+});
+
+test('device identity hint is never authority; confirmed expiry recovers as a fresh visitor',async()=>{
+ const {createAuthClient,identityRecordKey}=await import('./ui/auth-client.mjs'),memory=new Map([[identityRecordKey,JSON.stringify({id:'forged',type:'user'})]]);
+ const storage={getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
+ let server={id:'real',type:'user'},posts=0,offline=false,invalidations=[];
+ const client=createAuthClient({enabled:true,locks:null,storage,onChange:(a,b)=>invalidations.push([a.id,b?.id]),fetcher:async(path)=>{
+  if(offline)throw Error('offline');if(path.endsWith('/visitor')){posts++;server={id:'visitor-'+posts,type:'visitor'};}return Response.json({identity:server});
+ }});
+ assert.equal(client.snapshot().identity,null);await client.ensure();assert.equal(client.snapshot().identity.id,'real');assert.equal(JSON.parse(memory.get(identityRecordKey)).id,'real');
+ offline=true;await client.ensure({refreshOnly:true});assert.equal(posts,0);assert.equal(JSON.parse(memory.get(identityRecordKey)).id,'real');
+ offline=false;server=null;await client.ensure({refreshOnly:true});assert.equal(posts,1);assert.equal(client.snapshot().identity.id,'visitor-1');assert.deepEqual(invalidations,[['real',undefined]]);
+ server=null;await client.ensure({refreshOnly:true});assert.equal(client.snapshot().identity.id,'visitor-2');assert.equal(JSON.parse(memory.get(identityRecordKey)).id,'visitor-2');
 });
