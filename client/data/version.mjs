@@ -1,8 +1,30 @@
 import {sha256,blobDigest} from './stream.mjs';
 const ordered=map=>[...map].sort(([a],[b])=>a<b?-1:a>b?1:0);
 const bad=code=>Object.assign(Error(code),{code});
+// Reject unsupported structured-clone types before staging; never silently flatten them.
+export function validateValue(value){
+ const path=new WeakSet();let nodes=0;
+ function visit(v,depth){
+  if(++nodes>100000||depth>64)throw bad('VALUE_LIMIT');
+  if(v===null||v===undefined||typeof v==='string'||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)||v instanceof Blob)return;
+  if(typeof v!=='object'||path.has(v))throw bad('INVALID_VALUE');
+  const array=Array.isArray(v),proto=Object.getPrototypeOf(v);
+  if(!array&&proto!==Object.prototype&&proto!==null)throw bad('INVALID_VALUE');
+  path.add(v);
+  const keys=Reflect.ownKeys(v).filter(k=>!array||k!=='length');
+  if(array&&keys.length!==v.length)throw bad('INVALID_VALUE');
+  for(const key of keys){
+   const d=Object.getOwnPropertyDescriptor(v,key);
+   if(typeof key!=='string'||!d.enumerable||!Object.hasOwn(d,'value')||array&&(!/^(0|[1-9][0-9]*)$/.test(key)||Number(key)>=v.length))throw bad('INVALID_VALUE');
+   visit(d.value,depth+1);
+  }
+  path.delete(v);
+ }
+ visit(value,0);
+}
 // Explicit tagged encoding avoids ambiguous user object keys, preserves Blob/File.
 export async function prepareValue(value,{signal}={}){
+ validateValue(value);
  const blobs=new Map();
  async function walk(v){
   signal?.throwIfAborted();

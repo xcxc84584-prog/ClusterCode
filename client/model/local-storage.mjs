@@ -1,14 +1,18 @@
 import {openIndexTrans} from '../data/index-trans.mjs';
-import {prepareValue,decodeValue,blobRefs,difference,revision,reconstruct,treeHash,verifyRevision,fileChanges} from '../data/version.mjs';
+import {prepareValue,decodeValue,blobRefs,difference,revision,reconstruct,treeHash,verifyRevision,fileChanges,validateValue} from '../data/version.mjs';
 import {sha256} from '../data/stream.mjs';
 import {localStorageDefaults as defaults} from '../../contracts/public/local-storage-apis.mjs';
 const error=code=>Object.assign(Error(code),{code});
 const safeBranch=()=> 'branch-'+crypto.randomUUID();
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
-export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{}}={}){
- const it=await openIndexTrans(scope);
- let base=(await it.state()).meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED';
- function status(next,e){state=next;try{onStatus({state,pending:pending.size,code:e?.code??e?.name});}catch{}}
+export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{}}={}){
+ const it=await openTrans(scope);
+ let initial;try{initial=await it.state();}catch(e){it.close();throw e;}
+ let base=initial.meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;
+ const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('cc-storage-head:'+scope):null;
+ if(channel)channel.onmessage=()=>{try{onExternalChange();}catch{}};
+ const announce=()=>channel?.postMessage('changed');
+ function status(next,e){state=next;try{onStatus({state,pending:pending.size+writing,code:e?.code??e?.name});}catch{}}
  const event=(name,start,outcome='ok')=>{try{onEvent(name,{outcome,durationMs:Date.now()-start});}catch{}};
  const load=hash=>it.get('versions',hash);
  async function readValue(hash,verify=false){
@@ -35,7 +39,9 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   const started=Date.now(),prepared=new Map(),values=new Map(),blobs=new Map();
   for(const [key,value] of batch){if(value===null){prepared.set(key,null);continue;}const p=await prepareValue(value);prepared.set(key,p.hash);values.set(p.hash,p.data);for(const [k,b] of p.blobs)blobs.set(k,b);}
   for(let attempt=0;attempt<4;attempt++){
-   const {meta,refs}=await it.state(),target=base===meta.head?new Map(refs):await reconstruct(refs,meta.head,base,load),before=new Map(target);
+   const {meta,refs}=await it.state();
+   if(base&&base!==meta.head&&!await load(base))throw error('STALE_BASE');
+   const target=base===meta.head?new Map(refs):await reconstruct(refs,meta.head,base,load),before=new Map(target);
    for(const [key,value] of prepared)value===null?target.delete(key):target.set(key,value);
    const delta=difference(before,target);if(!delta.length){event('storage.commit',started);return;}
    const next=structuredClone(meta);
@@ -46,20 +52,20 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     const p=await planCheckpoint(next,target,[node],values,blobs);for(const data of values.values())blobRefs(data,p.usedBlobs);
     event('version.snapshot',started);cleanup={removeVersions:p.removeVersions,removeValues:p.removeValues,removeBlobs:(await it.keys('blobs')).filter(k=>!p.usedBlobs.has(k))};
    }
-   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],...cleanup});base=node.hash;event('storage.commit',started);return;}
+   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],...cleanup});base=node.hash;announce();event('storage.commit',started);return;}
    catch(e){if(e.code!=='REVISION_CONFLICT'||attempt===3)throw e;}
   }
  }
- function schedule(){if(timer||drain||closed)return;timer=setTimeout(()=>{timer=null;void flush().catch(()=>{});},policy().localFlushMs);}
- function stage(key,value){if(closed)throw error('STORAGE_CLOSED');if(typeof key!=='string'||!key||key.length>2048)throw error('INVALID_PATH');pending.set(key,value===null?null:structuredClone(value));status('DIRTY');schedule();}
+ function schedule(delay=policy().localFlushMs){if(timer||drain||closed)return;timer=setTimeout(()=>{timer=null;void flush().catch(()=>{});},delay);}
+ function stage(key,value){if(closed)throw error('STORAGE_CLOSED');if(typeof key!=='string'||!key||key.length>2048)throw error('INVALID_PATH');validateValue(value);pending.set(key,value===null?null:structuredClone(value));if(state!=='ERROR'){status('DIRTY');schedule();}}
  async function flush(){
   if(timer){clearTimeout(timer);timer=null;}if(drain)return drain;
   if(!pending.size)return;
-  drain=(async()=>{while(pending.size){const batch=pending;pending=new Map();status('WRITING');try{await commit(batch);}catch(e){pending=new Map([...batch,...pending]);status('ERROR',e);event('storage.commit',Date.now(),'failed');throw e;}}status('SAVED');})().finally(()=>{drain=null;});
+  drain=(async()=>{while(pending.size){const batch=pending;pending=new Map();writing=batch.size;status('WRITING');try{await commit(batch);writing=0;retries=0;}catch(e){writing=0;pending=new Map([...batch,...pending]);status('ERROR',e);event('storage.commit',Date.now(),'failed');if(['AbortError','REVISION_CONFLICT'].includes(e.code??e.name)&&retries<3){const delay=Math.min(8000,Math.max(250,policy().localFlushMs)*2**retries++);timer=setTimeout(()=>{timer=null;if(state==='ERROR')void flush().catch(()=>{});},delay);}throw e;}}status('SAVED');})().finally(()=>{drain=null;});
   return drain;
  }
- async function resolveVersion(mode,value){
-  const {meta}=await it.state();
+ async function resolveVersion(mode,value,meta){
+  meta??=(await it.state()).meta;
   if(mode==='TIME'){const time=Date.parse(value);if(!Number.isFinite(time))throw error('INVALID_TIME');if(!meta.full)throw error('VERSION_NOT_FOUND');return load(meta.full.hash);}
   if(mode!=='HASH'||! /^[0-9a-f]{4,64}$/i.test(value))throw error('INVALID_HASH');
   if(value.length===64){const node=await load(value.toLowerCase());if(!node)throw error('VERSION_NOT_FOUND');return node;}
@@ -69,15 +75,20 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   for(const [id,b] of Object.entries(meta.branches)){if(b.head)members.set(b.head,id);}
   return nodes.map(n=>({TIME:new Date(n.time).toISOString(),HASH:n.hash,TYPE:n.hash===meta.full?.hash?'FULL':'DELTA',BRANCH:(members.get(n.hash)??n.branch)===meta.main?'MAIN':members.get(n.hash)??n.branch,SIZE:bytes(n)+(n.hash===meta.full?.hash?bytes(meta.full):0),FILES:n.hash===meta.full?.hash?meta.full.refs.length:n.changes.length}));}
  async function files(mode,value){await flush();const node=await resolveVersion(mode,value);if(!await verifyRevision(node))throw error('CORRUPT_VERSION');const {meta}=await it.state(),changes=fileChanges(node);if(meta.full?.hash===node.hash){const changed=new Set(changes.map(c=>c.path));for(const [path,hash] of meta.full.refs)if(!changed.has(path))changes.push({path,kind:'U',before:hash,after:hash});}return {hash:node.hash,time:node.time,files:changes};}
- async function restore(mode,value,path,{confirm=false}={}){
-  await flush();const start=Date.now(),node=await resolveVersion(mode,value),{meta,refs}=await it.state();
+ async function restore(mode,value,path,{confirm=false,expectedHash,expectedGeneration}={}){
+  await flush();const start=Date.now(),{meta,refs}=await it.state(),node=await resolveVersion(mode,value,meta);
+  if(confirm&&(expectedHash!==node.hash||expectedGeneration!==meta.generation))throw error('STALE_RESTORE_PLAN');
+  if(!await verifyRevision(node))throw error('CORRUPT_VERSION');
   const target=await reconstruct(refs,meta.head,node.hash,load);
   const selected=path==='*'?new Set([...refs.keys(),...target.keys()]):new Set([path]);
   if(path!=='*'&&!refs.has(path)&&!target.has(path))throw error('FILE_NOT_FOUND');
+  if(path!=='*'&&path.startsWith('agents/')&&refs.has(path)!==target.has(path))throw error('RESTORE_WORKSPACE_REQUIRED');
+  if(path!=='*'&&path.endsWith('/draft')&&target.has(path)&&path!=='chat/~draft/draft'&&!refs.has('agents/'+path.split('/')[1]))throw error('RESTORE_WORKSPACE_REQUIRED');
   if(path!=='*'&&path.includes('/messages/')){
    const room=path.slice(0,path.indexOf('/messages/')),old=refs.has(path)?await readValue(refs.get(path)):null,historical=target.has(path)?await readValue(target.get(path)):null;
+   for(const id of historical?.files??[])if(!target.has(room+'/files/'+encodeURIComponent(id)))throw error('CORRUPT_ATTACHMENT');
    for(const id of [...(old?.files??[]),...(historical?.files??[])])selected.add(room+'/files/'+encodeURIComponent(id));
-   const owner='agents/'+room.slice(5);if(!refs.has(owner)&&target.has(owner))selected.add(owner);
+   const owner='agents/'+room.slice(5);if(!refs.has(owner)&&target.has(path))throw error('RESTORE_WORKSPACE_REQUIRED');
   }
   // An individual attachment must already have a live owner; otherwise restoring
   // its historical owning message also restores the associated file references.
@@ -86,15 +97,17 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
    for(const [key,hash] of target)if(key.startsWith(room+'/messages/')){
     const historical=await readValue(hash);if(!historical.files?.includes(id))continue;
     selected.add(key);const old=refs.has(key)?await readValue(refs.get(key)):null;
-    for(const file of [...(old?.files??[]),...historical.files])selected.add(room+'/files/'+encodeURIComponent(file));const owner='agents/'+room.slice(5);if(!refs.has(owner)&&target.has(owner))selected.add(owner);break;
+    for(const file of [...(old?.files??[]),...historical.files])selected.add(room+'/files/'+encodeURIComponent(file));const owner='agents/'+room.slice(5);if(!refs.has(owner))throw error('RESTORE_WORKSPACE_REQUIRED');break;
    }
   }
+  if(path!=='*'&&path.includes('/files/')&&!refs.has(path)&&target.has(path)&&selected.size===1)throw error('RESTORE_OWNING_MESSAGE_REQUIRED');
   if(!confirm)return {confirmRequired:true,hash:node.hash,time:new Date(node.time).toISOString(),files:selected.size,generation:meta.generation};
   if(path!=='*'&&path.includes('/files/')&&!target.has(path)&&refs.has(path))throw error('RESTORE_OWNING_MESSAGE_REQUIRED');
   const next=new Map(refs);for(const key of selected){const hash=target.get(key);if(hash){await readValue(hash,true);next.set(key,hash);}else next.delete(key);}
   const edits=difference(refs,next);if(!edits.length)return {hash:meta.head,unchanged:true};
   const newNode=await revision(meta.head,edits,{branch:meta.main}),m=structuredClone(meta);m.head=newNode.hash;m.branches[m.main].head=newNode.hash;m.depth++;
-  await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after]),versions:[newNode]});base=m.head;event('version.restore',start);return {hash:m.head,restored:node.hash};
+  let cleanup={};if(m.depth>=policy().localSnapshotEvery){const p=await planCheckpoint(m,next,[newNode]);cleanup={removeVersions:p.removeVersions,removeValues:p.removeValues,removeBlobs:(await it.keys('blobs')).filter(k=>!p.usedBlobs.has(k))};}
+  await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after]),versions:[newNode],...cleanup});base=m.head;announce();event('version.restore',start);return {hash:m.head,restored:node.hash};
  }
  async function branch(action,id,{confirm=false}={}){
   await flush();const {meta,refs}=await it.state();if(action==='list')return meta.branches;
@@ -104,9 +117,9 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   else if(action==='recover'){if(b.state!=='ARCHIVED')throw error('INVALID_BRANCH');b.state='ACTIVE';}
   else if(action==='select'){if(b.state!=='ACTIVE')throw error('INVALID_BRANCH');const target=await reconstruct(refs,meta.head,b.head,load);edits=difference(refs,target);m.branches[m.main].state='ACTIVE';m.main=id;b.state='MAIN';m.head=b.head;}
   else throw error('INVALID_BRANCH');
-  await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after])});base=m.head;event('version.branch',Date.now());return {head:m.head,branches:m.branches};
+  await it.apply(meta.generation,{meta:m,changes:edits.map(c=>[c.key,c.after])});base=m.head;announce();event('version.branch',Date.now());return {head:m.head,branches:m.branches};
  }
  async function verify(){const started=Date.now();await flush();const {meta,refs}=await it.state();const seen=new Set(refs.values());for(const [,n] of await it.entries('versions')){if(!await verifyRevision(n))throw error('CORRUPT_VERSION');for(const c of n.changes){if(c.before)seen.add(c.before);if(c.after)seen.add(c.after);}}for(const hash of seen)await readValue(hash,true);for(const b of Object.values(meta.branches)){const reconstructed=await reconstruct(refs,meta.head,b.head,load);if(!reconstructed)throw error('CORRUPT_CHAIN');}if(meta.full){const rebuilt=await reconstruct(refs,meta.head,meta.full.hash,load);if(await treeHash(rebuilt)!==meta.full.treeHash||await treeHash(new Map(meta.full.refs))!==meta.full.treeHash)throw error('CORRUPT_SNAPSHOT');}event('version.verify',started);return {integrity:'PASS',head:meta.head,treeHash:await treeHash(refs)};}
  async function usage(){const estimate=await globalThis.navigator?.storage?.estimate?.();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',state};}
- return {stage,flush,readAll,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size}),close:async()=>{await flush();closed=true;it.close();}};
+ return {stage,flush,readAll,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{await flush();closed=true;channel?.close();it.close();}};
 }

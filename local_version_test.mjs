@@ -27,3 +27,17 @@ test('data stream backpressure and cancellation',async()=>{
  assert.equal(bytes,5);assert.equal(await new Blob(received).text(),'hello');
  const controller=new AbortController();controller.abort();await assert.rejects(async()=>{for await(const _ of readChunks(new Blob(['hello']),{signal:controller.signal})){}},/abort/i);
 });
+
+test('reject unsupported or cyclic values without lossy canonicalization',async()=>{
+ const cycle={};cycle.self=cycle;
+ for(const value of [new Map(),new Set(),new Date(),new Uint8Array(2),cycle,[,1],{x:Infinity},{get x(){throw Error('getter must not run');}}]){
+  await assert.rejects(prepareValue(value),/INVALID_VALUE/);
+ }
+ const shared={a:1};assert.ok((await prepareValue({left:shared,right:shared})).hash);
+});
+test('malformed SVG runs stop without repeated suffix scans',async()=>{
+ const {svgRanges}=await import('./ui/markdown-svg.mjs');
+ assert.equal(svgRanges('<svg>'.repeat(20000)).length,0);
+ assert.equal(svgRanges('<svg><svg/></svg> <svg/>').length,2);
+ assert.equal(svgRanges('<svg '.repeat(20000)).length,0);
+});

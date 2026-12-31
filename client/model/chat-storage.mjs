@@ -25,10 +25,12 @@ export async function createChatStorage(scope,options){
    if(kind==='agents'){agents.push({...value,status:'idle',busy:false});continue;}
    if(kind!=='chat')continue;
    const roomId=decodeURIComponent(room)==='~draft'?null:decodeURIComponent(room);
+   if(roomId!==null&&!objects.has('agents/'+room))throw Object.assign(Error('CORRUPT_ROOM_OWNER'),{code:'CORRUPT_ROOM_OWNER'});
    if(type==='draft'){drafts.push([roomId,value]);continue;}
    if(type==='messages'){
     if(!messages.has(roomId))messages.set(roomId,[]);
-    const files=(value.files??[]).map(f=>objects.get('chat/'+room+'/files/'+part(f))).filter(Boolean);
+    const files=(value.files??[]).map(f=>objects.get('chat/'+room+'/files/'+part(f)));
+    if(files.some(f=>!f))throw Object.assign(Error('CORRUPT_ATTACHMENT'),{code:'CORRUPT_ATTACHMENT'});
     messages.get(roomId).push({...value,files});
    }
   }

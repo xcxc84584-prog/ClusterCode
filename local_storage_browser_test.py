@@ -32,7 +32,12 @@ with sync_playwright() as pw:
       b.stage('documents/a.md',{text:'other'});await b.flush();
       const branches=await b.branch('list');if(Object.keys(branches).length!==2)throw Error('lost competing branch');
       const before=await b.verify();if(before.integrity!=='PASS')throw Error('bad tree');
-      await b.restore('HASH',first,'documents/a.md',{confirm:true});
+      const stale=await b.restore('HASH',first,'documents/a.md');
+      const otherBranch=Object.entries(branches).find(([,v])=>v.state==='ACTIVE')[0];
+      await b.branch('archive',otherBranch,{confirm:true});
+      try{await b.restore('HASH',first,'documents/a.md',{confirm:true,expectedHash:stale.hash,expectedGeneration:stale.generation});throw Error('accepted stale plan');}catch(e){if(e.code!=='STALE_RESTORE_PLAN')throw e;}
+      const plan=await b.restore('HASH',first,'documents/a.md');
+      await b.restore('HASH',first,'documents/a.md',{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});
       const restored=new Map(await b.readAll()).get('documents/a.md');
       if(restored.text!=='one'||await restored.file.text()!=='abc')throw Error('restore failed');
       const diff=await b.files('HASH',second);if(diff.files[0].kind!=='M')throw Error('change index wrong');
@@ -42,7 +47,15 @@ with sync_playwright() as pw:
       await other.close();await a.close();await b.close();
       const reopened=await createLocalStorageModel(scope,{policy});
       if(new Map(await reopened.readAll()).get('documents/a.md').text!=='one')throw Error('reopen failed');
-      await reopened.close();return true;
+      await reopened.close();
+      const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      let failures=1;
+      const flaky=await createLocalStorageModel(scope+'-flaky',{policy,openTrans:async id=>{const tx=await openIndexTrans(id);return {...tx,apply:async(...args)=>{if(failures-->0)throw new DOMException('quota','QuotaExceededError');return tx.apply(...args);}}}});
+      flaky.stage('documents/retry',{text:'retain'});
+      try{await flaky.flush();throw Error('expected injected failure');}catch(e){if(e.name!=='QuotaExceededError')throw e;}
+      if(flaky.status().state!=='ERROR'||flaky.status().pending!==1)throw Error('lost pending batch');
+      await flaky.retry();if(flaky.status().state!=='SAVED')throw Error('retry failed');
+      await flaky.close();return true;
     }""")
     assert result
     page.locator("#draft").fill("durable browser chat")

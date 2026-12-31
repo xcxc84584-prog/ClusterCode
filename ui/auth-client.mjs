@@ -29,8 +29,8 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
     }catch(e){throw limit.signal.aborted?failure('AUTH_TIMEOUT'):typeof e?.code==='string'?e:failure('AUTH_NETWORK');}finally{limit.close();}
   }
   function update(next){
-    const old=lastKnown;current=next;if(next)lastKnown=next;phase='verified';problem=null;
-    if(old?.id&&next&&(old.id!==next?.id||old.type!==next?.type||old.memberLevel!==next?.memberLevel||old.memberName!==next?.memberName||old.name!==next?.name))onChange(old,next);
+    const old=lastKnown,wasPresent=current!==null;current=next;if(next)lastKnown=next;phase='verified';problem=null;
+    if(old?.id&&(!next?wasPresent:old.id!==next.id||old.type!==next.type||old.memberLevel!==next.memberLevel||old.memberName!==next.memberName||old.name!==next.name))onChange(old,next);
     publish();
   }
   async function readSession(){

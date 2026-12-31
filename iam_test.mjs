@@ -172,7 +172,7 @@ test('identity failure clears authority, preserves blacklist fence, and recovers
  const {createAuthClient}=await import('./ui/auth-client.mjs');
  const trace='12345678-1234-1234-1234-123456789abc',calls=[],changes=[];
  let response=()=>Response.json({identity:{id:'a',type:'member',memberLevel:1}});
- const client=createAuthClient({enabled:true,locks:null,onChange:(a,b)=>changes.push([a.type,b.type,a.id,b.id]),fetcher:async(path,options)=>{calls.push([path,options.method]);return response();}});
+ const client=createAuthClient({enabled:true,locks:null,onChange:(a,b)=>changes.push([a.type,b?.type??null,a.id,b?.id??null]),fetcher:async(path,options)=>{calls.push([path,options.method]);return response();}});
  await client.ensure();assert.equal(client.state().phase,'verified');
  response=()=>Response.json({code:'SERVICE_UNAVAILABLE'},{status:503,headers:{'X-CC-Trace-ID':trace}});
  await client.ensure({refreshOnly:true});assert.deepEqual(client.snapshot(),{identity:null,error:true});
@@ -187,6 +187,7 @@ test('identity failure clears authority, preserves blacklist fence, and recovers
  response=()=>Response.json({identity:null});
  await client.ensure({refreshOnly:true});assert.equal(client.state().phase,'verified');assert.equal(client.snapshot().identity,null);
  assert.equal(client.state().blocked,true);
+ assert.deepEqual(changes.at(-1),['blacklist',null,'a',null]);
  response=()=>Response.json({identity:{id:'b',type:'user'}});
  await client.ensure({refreshOnly:true});assert.equal(client.state().blocked,false);
  assert.deepEqual(changes.at(-1),['blacklist','user','a','b']);

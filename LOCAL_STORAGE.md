@@ -38,6 +38,7 @@ version files HASH abcd1234
 version files TIME "2026-12-31 14:30:00"
 version restore HASH "chat/<room>/files/<file>" abcd1234
 version restore HASH "chat/<room>/files/<file>" abcd1234 -Confirm
+version restore TIME "*" "2026-12-31 14:30:00"
 version restore TIME "*" "2026-12-31 14:30:00" -Confirm
 version branch list
 version branch select <id> -Confirm
@@ -68,3 +69,5 @@ the Chromium CI job must verify it. Full historical verification/compaction
 currently scans retained metadata; startup hydrates existing chat projections.
 Large-history paging/hydration, resource tuning and R01–R12 full audit remain
 subject to the later review/optimization phases. No merge/deployment requested.
+
+Restore confirmation is tied to the exact preview HASH and storage generation; a concurrent commit requires a fresh preview. Agent presence changes require workspace restore. Unsupported/cyclic values fail before staging. Temporary transaction failures retry up to three times; quota/integrity failures retain pending changes and expose a manual retry. Other tabs receive a HEAD-change notification, not an automatic overwrite. Unsaved RAM is not guaranteed after browser termination.

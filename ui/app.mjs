@@ -63,7 +63,23 @@ export function mountApp({
     onCreated: bindingType => logger.emit('binding.created', {bindingType}),
     onRemoved: bindingType => logger.emit('binding.removed', {bindingType})
   });
-  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false;
+  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false;
+  const retiredStorage=new Map();
+  const storageLabels={
+    'zh-TW':['本機儲存失敗，尚未保存：','其他分頁已更新資料，請先保存再重新整理。','重試'],
+    en:['Local storage not saved: ','Data changed in another tab. Save before refreshing.','Retry'],
+    fr:['Enregistrement local échoué : ','Données modifiées dans un autre onglet. Enregistrez avant de recharger.','Réessayer'],
+    ja:['ローカル保存に失敗：','別のタブで更新されました。保存してから再読み込みしてください。','再試行'],
+    es:['No se guardaron los datos locales: ','Datos modificados en otra pestaña. Guarda antes de recargar.','Reintentar'],
+    hi:['स्थानीय डेटा सहेजा नहीं गया: ','दूसरे टैब में डेटा बदला है। रीफ़्रेश से पहले सहेजें।','फिर कोशिश करें']
+  };
+  function storageNotice(){
+    const el=$('#storageNotice');if(!persist||!el?.querySelector)return;
+    const [fail,changed,retry]=storageLabels[lang]??storageLabels.en;
+    el.hidden=!storageError&&!externalChange;
+    el.querySelector('span').textContent=storageError?fail+storageError:changed;
+    el.querySelector('button').hidden=!storageError;el.querySelector('button').textContent=retry;
+  }
   const agentChanged=(id,value)=>{if(!hydrating)localStorageModel?.agent(id,value);};
   const roomChanged=(...args)=>{if(!hydrating)localStorageModel?.room(...args);};
   let agents = createAgentIndex(initialAgents,{onChange:agentChanged});
@@ -239,6 +255,7 @@ export function mountApp({
   }
   function render() {
     UI.localize(t);
+    storageNotice();
     renderToolbar();
     renderSide();
     if (work === 'chat') chat();
@@ -869,14 +886,24 @@ export function mountApp({
   const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,onChange:(old,next)=>{
     // Account boundary still requires isolation. Membership/display updates
     // for the same principal must not wipe local draft/attachments.
-    if(old.id!==next.id){storageReady=false;const previous=localStorageModel;localStorageModel=null;void (previous?.close()??Promise.resolve()).finally(()=>globalThis.location?.reload?.());}
-    else if(old.type!==next.type)composer();
+    if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
+      ++storageEpoch;storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
+      const previous=localStorageModel;localStorageModel=null;
+      if(previous){
+        const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
+        void closing.then(()=>{if(retiredStorage.get(old.id)?.model===previous)retiredStorage.delete(old.id);},()=>console.warn('Local storage pending for previous principal'));
+      }
+      selectionAbort?.abort();selection=null;selectionBusy=false;activeStreams.clear();clearedHistory.clear();expanded.clear();
+      UI.close();$('#settingsDialog').replaceChildren();$('#agentCardPopup').replaceChildren();$('#agentCardPopup').hidden=true;releasePreviews();destroyLibrary();messageList?.dispose();messageList=null;
+      agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';render();
+    }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + (persist?UI.item('code',t('diagTitle'),'userDiagnosis'):'') + auth.markup(), true,'settings-menu');
   }
   const actions = {
+    retryStorage:()=>{if(localStorageModel)void localStorageModel.retry().catch(()=>{});else void initializeStorage();},
     userDiagnosis:()=>{void (localStorageModel?.flush()??Promise.resolve()).then(()=>location.assign(new URL('diagnosis/',location.href).href),()=>toast('Local storage write failed'));},
     account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),
     close: UI.close,
@@ -1033,14 +1060,17 @@ export function mountApp({
     const identity=auth.getIdentity();
     if(authEnabled&&(!identity||auth.isBlocked()))return;
     const scope=authEnabled?identity.id:'static-preview';
-    hydrating=true;
+    hydrating=true;const epoch=storageEpoch;let model;
     try{
-      const model=await createChatStorage(scope,{policy:()=>globalConfig.snapshot(),onStatus:({state})=>{
+      const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);}
+      if(epoch!==storageEpoch)return;
+      model=await createChatStorage(scope,{policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+        if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
-        else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;if(state==='ERROR')toast('Local storage write failed');}
+        else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
       },onEvent:(event,details)=>logger.emit(event,{},details)});
       const recovered=await model.hydrate();
-      if(authEnabled&&auth.getIdentity()?.id!==scope){await model.close();return;}
+      if(epoch!==storageEpoch||authEnabled&&(auth.getIdentity()?.id!==scope||auth.isBlocked())){await model.close();return;}
       localStorageModel=model;
       agents=createAgentIndex(recovered.agents,{onChange:agentChanged});
       rooms=createRoomStore({onChange:roomChanged});
@@ -1048,8 +1078,8 @@ export function mountApp({
       for(const [id,draft] of recovered.drafts){rooms.updateState(id,{draft:draft.draft??''});rooms.addAttachments(id,draft.attachments??[]);}
       agentId=agents.values().next().value?.id??null;
       storageReady=true;render();
-    }catch(error){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;logger.emit('storage.read',{}, {outcome:'failed'});toast('Local storage unavailable');}
-    finally{hydrating=false;}
+    }catch(error){if(model&&model!==localStorageModel)await model.close().catch(()=>{});if(epoch===storageEpoch){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;storageError=error?.code??error?.name??'ERROR';storageNotice();logger.emit('storage.read',{}, {outcome:'failed'});}}
+    finally{hydrating=false;if(epoch!==storageEpoch&&auth.getIdentity()&&!auth.isBlocked())void initializeStorage();}
   }
   void auth.ensure().finally(async()=>{try{await initializeStorage();}finally{boot.update(authEnabled?2:1);boot.finish();bootSettled=true;attachTelemetry();if(authEnabled)logger.emit('ui.init');if(auth.callbackFailed())auth.show();}});
   if(persist){

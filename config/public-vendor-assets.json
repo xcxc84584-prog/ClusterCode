@@ -1,0 +1,12 @@
+{
+  "files": {
+    "vendor/marked.mjs": "marked/lib/marked.esm.js",
+    "vendor/purify.mjs": "dompurify/dist/purify.es.mjs",
+    "vendor/katex.mjs": "katex/dist/katex.mjs",
+    "vendor/katex.css": "katex/dist/katex.min.css",
+    "vendor/licenses/marked.txt": "marked/LICENSE.md",
+    "vendor/licenses/dompurify.txt": "dompurify/LICENSE",
+    "vendor/licenses/katex.txt": "katex/LICENSE"
+  },
+  "fonts": "katex/dist/fonts"
+}

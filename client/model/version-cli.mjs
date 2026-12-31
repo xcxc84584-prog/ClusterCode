@@ -10,12 +10,14 @@ export function renderFileDirectory(files){
 }
 export const isLocalCommand=line=>/^\s*(?:diagnosis\s+)?(?:version|storage)(?:\s|$)|^\s*(?:help|get-help|\?)\s+(?:diagnosis\s+)?(?:version|storage)(?:\s|$)/i.test(line);
 export function createVersionCLI(scope,options={}){
+ let preview;
  return async(line,{signal}={})=>{
   signal?.throwIfAborted();const words=tokenize(line);if(/^help$|^get-help$|^\?$/i.test(words[0]))return usage;
   if(words[0]?.toLowerCase()==='diagnosis')words.shift();
   const [group,operation,mode,...args]=words,op=operation?.toLowerCase(),kind=group?.toLowerCase();
   if(!operation)return usage;
-  const local=await createLocalStorageModel(await scope(),options);
+  const owner=await scope();if(preview?.owner!==owner)preview=null;
+  const local=await createLocalStorageModel(owner,options);
   try{
    if(kind==='storage'){
     if(words.length!==2)throw Error('Invalid storage arguments');
@@ -30,7 +32,11 @@ export function createVersionCLI(scope,options={}){
     }
     if(op==='verify'&&words.length===2)return await local.verify();
     if((op==='files'||op==='show')&&['TIME','HASH'].includes(mode?.toUpperCase())&&args.length===1){const r=await local.files(mode.toUpperCase(),args[0]);return 'HASH: '+r.hash+'\nTIME: '+new Date(r.time).toISOString()+'\n'+renderFileDirectory(r.files)+'\nTOTAL: '+r.files.length;}
-    if(op==='restore'&&['TIME','HASH'].includes(mode?.toUpperCase())&&(args.length===2||args.length===3&&args[2]==='-Confirm'))return await local.restore(mode.toUpperCase(),args[1],args[0],{confirm:args[2]==='-Confirm'});
+    if(op==='restore'&&['TIME','HASH'].includes(mode?.toUpperCase())&&(args.length===2||args.length===3&&args[2]==='-Confirm')){
+     const key=JSON.stringify([mode.toUpperCase(),args[0],args[1]]);
+     if(args[2]==='-Confirm'){const plan=preview;preview=null;if(!plan||plan.key!==key)throw Error('CONFIRM_REQUIRED: preview the same restore command first');return await local.restore(mode.toUpperCase(),args[1],args[0],{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});}
+     const result=await local.restore(mode.toUpperCase(),args[1],args[0]);preview={...result,owner,key};return result;
+    }
     if(op==='branch'&&mode==='list'&&!args.length)return await local.branch('list');
     if(op==='branch'&&['select','archive','recover'].includes(mode)&&args.length===2&&args[1]==='-Confirm')return await local.branch(mode,args[0],{confirm:true});
    }
