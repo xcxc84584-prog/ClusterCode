@@ -1,9 +1,10 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {createCloudStorageClient} from './cloud-storage.mjs';
+import {createRecordSync} from './record-sync.mjs';
 import {createBlockSync} from './block-sync.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
-import {storagePath,externalBackupsNotice} from '../../contracts/public/storage-apis.mjs';
+import {storagePath,storageProtocol,externalBackupsNotice} from '../../contracts/public/storage-apis.mjs';
 
 const usage=[
   'version list [limit] [-Before HASH]',
@@ -96,7 +97,8 @@ export function createVersionCLI(scope,options={}){
     if(recovery?.owner!==owner||kind!=='storage'||op!=='uploadrecover')clearRecovery();
 
     const cloudClient=()=>createCloudStorageClient({identityId:owner,fetcher:options.fetcher});
-    const requireVerified=()=>{if(owner==='static-preview')throw Error('Verified user identity required');};
+    const cloudAllowed=options.cloudAllowed?.(owner)??owner!=='static-preview';
+    const requireVerified=()=>{if(!cloudAllowed)throw Error('Verified user identity required');};
 
     if(kind==='storage'&&op==='lru'){
       if(args.length||mode!==undefined&&!['on','off','plan','reclaim'].includes(mode)){
@@ -124,14 +126,21 @@ export function createVersionCLI(scope,options={}){
     }
 
     if(kind==='storage'&&op==='sync'&&mode&&!args.length){
+      requireVerified();
       const sync=await createBlockSync(owner,options);
       try{
-        if(mode==='flush')return await sync.resumeOutbox({signal});
+        if(mode==='flush'){
+          const blockResult=await sync.resumeOutbox({signal});
+          const model=await createLocalStorageModel(owner,{...options,cloudEnabled:true});
+          let coordinator;
+          try{coordinator=await createRecordSync(owner,model,options);return {blocks:blockResult,records:await coordinator.flush()};}
+          finally{await coordinator?.close();await model.close();}
+        }
         return await sync.observe(mode,{signal});
       }finally{sync.close();}
     }
 
-    const local=await createLocalStorageModel(owner,options);
+    const local=await createLocalStorageModel(owner,{...options,cloudEnabled:cloudAllowed});
     try{
       signal?.throwIfAborted();
       if(kind==='storage'){
@@ -183,8 +192,9 @@ export function createVersionCLI(scope,options={}){
             }
             clearRecovery();
             if(!options.pickBackup)throw Error('BACKUP_PICKER_UNAVAILABLE');
-            const file=await options.pickBackup({signal});
+            const file=await options.pickBackup({signal,scope:'full'});
             if(!file)return {cancelled:true};
+            if(file.size>storageProtocol.maxBackupJsonBytes)throw Error('BACKUP_LIMIT');
             const backup=JSON.parse(await file.text());
             const result=await cloudClient().uploadRecover({backup,confirm:false,signal});
             const ttl=runtimePolicyDefaults.controlPlanSeconds*1000;
@@ -221,7 +231,7 @@ export function createVersionCLI(scope,options={}){
         if(op==='delete'){
           const {positional,flags}=parseFlags(words.slice(2));
           if(!positional.length)throw Error('Usage: storage delete <virtual path> [...] [-Plan <id>] [-Confirm]');
-          if(owner!=='static-preview'){
+          if(cloudAllowed){
             const cloud=cloudClient();
             if(!flags.confirm){
               const result=await cloud.previewDelete(positional,{deviceId:options.deviceId??null,signal});

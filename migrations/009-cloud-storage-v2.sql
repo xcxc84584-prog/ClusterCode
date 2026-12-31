@@ -669,7 +669,7 @@ BEGIN
 
   UPDATE cc_storage_job j SET state='completed',updated_at=now()
     WHERE j.principal_id=p_owner AND j.kind='bulk_delete' AND j.state='pending_devices'
-      AND NOT EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.job_id=j.id AND t.state='pending_devices');
+      AND NOT EXISTS(SELECT 1 FROM cc_storage_tombstone pending_tombstone WHERE pending_tombstone.job_id=j.id AND pending_tombstone.state='pending_devices');
   SELECT COALESCE(jsonb_agg(path), '[]'::jsonb) INTO remaining
     FROM cc_storage_tombstone
     WHERE principal_id = p_owner AND pending_devices ? p_device_id;

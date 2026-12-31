@@ -65,7 +65,7 @@ export function mountApp({
     onCreated: bindingType => logger.emit('binding.created', {bindingType}),
     onRemoved: bindingType => logger.emit('binding.removed', {bindingType})
   });
-  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false;
+  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false,cloudSyncStatus=null;
   const retiredStorage=new Map();
   let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),olderLoads=new Map(),directoryAbort=null,libraryIndexCache=new Map(),libraryIndexPending=new Set(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
   const storageLabels={
@@ -79,8 +79,12 @@ export function mountApp({
   function storageNotice(){
     const el=$('#storageNotice');if(!persist||!el?.querySelector)return;
     const [fail,changed,retry]=storageLabels[lang]??storageLabels.en;
-    el.hidden=!storageError&&!externalChange&&!retiredError;
-    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):changed;
+    el.hidden=!storageError&&!externalChange&&!retiredError&&!cloudSyncStatus;
+    const status=cloudSyncStatus;
+    const cloudText=status?.state==='paused'
+      ?status.code==='QUOTA_EXCEEDED'?t('syncPausedQuota'):status.code==='REVISION_CONFLICT'?t('syncConflictNotice'):t('accountCloud')+' · '+status.code
+      :status?t('accountCloud')+' · '+t('progress')+(status.total?(' '+status.done+'/'+status.total):''):'';
+    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):externalChange?changed:cloudText;
     el.querySelector('button').hidden=!storageError&&!retiredError;el.querySelector('button').textContent=retry;
   }
   const agentChanged=(id,value)=>{if(!hydrating)localStorageModel?.agent(id,value);};
@@ -1076,7 +1080,7 @@ export function mountApp({
       directoryAbort?.abort();directoryAbort=null;
       persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
       libraryIndexCache=new Map();libraryIndexPending=new Set();
-      storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
+      storageReady=!persist;storageError=null;externalChange=false;cloudSyncStatus=null;storageJob?.finish();storageJob=null;
       const previous=localStorageModel;localStorageModel=null;
       if(previous){
         const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
@@ -1258,7 +1262,7 @@ export function mountApp({
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status.state==='idle'?null:status;storageNotice();}},policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}

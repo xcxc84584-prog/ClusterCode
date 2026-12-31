@@ -18,7 +18,7 @@ export function storageDeviceId(){
     const id=crypto.randomUUID();localStorage.setItem(key,id);return id;
   }catch{return null;}
 }
-export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefaults,onEvent=()=>{},fetcher,openTrans,deviceId=storageDeviceId()}={}){
+export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefaults,onEvent=()=>{},onSyncStatus=()=>{},fetcher,openTrans,deviceId=storageDeviceId()}={}){
   const cloud=createCloudStorageClient({identityId:owner,fetcher});
   const sync=await createBlockSync(owner,{policy,onEvent,fetcher,openTrans,deviceId});
   const controller=new AbortController(),signal=controller.signal;
@@ -85,24 +85,28 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
     if(active)return active;if(closed||globalThis.navigator?.onLine===false)return;
     active=(async()=>{
       const started=Date.now();
+      onSyncStatus({state:'running',done:0,total:null});
       try{
         await reconcile();
         if(quotaPaused){
           const usage=await cloud.usage({signal});
-          if(!usage.lruEnabled&&usage.usedBytes+usage.reservedBytes>=usage.totalBytes){delay=30000;return {paused:'QUOTA_EXCEEDED'};}
+          if(!usage.lruEnabled&&usage.usedBytes+usage.reservedBytes>=usage.totalBytes){delay=30000;onSyncStatus({state:'paused',code:'QUOTA_EXCEEDED'});return {paused:'QUOTA_EXCEEDED'};}
           quotaPaused=false;
         }
         const entries=await local.recordOutbox();
-        let failed=0;
+        let failed=0,done=0,lastCode=null;
+        const batch=entries.slice(0,storageProtocol.maxPage);
+        onSyncStatus({state:'running',done,total:entries.length});
         // Leave conflicted/unsynced journal entries durable; no false ACK.
-        for(const entry of entries.slice(0,storageProtocol.maxPage)){
+        for(const entry of batch){
           signal.throwIfAborted();
-          try{await publish(entry);}catch(e){failed++;if(e.code==='QUOTA_EXCEEDED')quotaPaused=true;onEvent('storage.outbox.flush',{outcome:'failed',durationMs:0});if(['QUOTA_EXCEEDED','CAPABILITY_UNAVAILABLE','STORAGE_UNAVAILABLE','BACKPRESSURE','PATH_ERASED'].includes(e.code))break;}
+          try{await publish(entry);done++;onSyncStatus({state:'running',done,total:entries.length});}catch(e){failed++;lastCode=e.code??'STORAGE_UNAVAILABLE';if(e.code==='QUOTA_EXCEEDED')quotaPaused=true;onEvent('storage.outbox.flush',{outcome:'failed',durationMs:0});if(['QUOTA_EXCEEDED','CAPABILITY_UNAVAILABLE','STORAGE_UNAVAILABLE','BACKPRESSURE','PATH_ERASED'].includes(e.code))break;}
         }
         delay=failed?Math.min(30000,Math.max(policy().storageOutboxBaseMs??1000,delay*2)):0;
         onEvent('storage.outbox.flush',{outcome:failed?'failed':'ok',durationMs:Date.now()-started});
-        return {pending:(await local.recordOutbox()).length,failed};
-      }catch(e){delay=Math.min(30000,Math.max(policy().storageOutboxBaseMs??1000,delay*2));throw e;}
+        const pending=(await local.recordOutbox()).length;onSyncStatus(failed?{state:'paused',code:lastCode}:{state:pending?'queued':'idle',done,total:entries.length});
+        return {pending,failed};
+      }catch(e){onSyncStatus({state:'paused',code:e.code??'STORAGE_UNAVAILABLE'});delay=Math.min(30000,Math.max(policy().storageOutboxBaseMs??1000,delay*2));throw e;}
     })();
     try{return await active;}finally{
       active=null;
