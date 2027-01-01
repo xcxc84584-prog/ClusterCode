@@ -22,7 +22,7 @@ export const runtimePolicyDefaults=Object.freeze({
   localStorageWarningPercent:80,localRoomCacheLimit:4,
   storageUserQuotaGB:5,storageMember1QuotaGB:10,storagePageSize:50,storageConcurrency:4,
   chatWindowSize:30,storageMaxDirectBytes:67108864,storageOutboxMaxRetries:8,storageOutboxBaseMs:1000,
-  storageReplayHorizonHours:24,storagePerPrincipalMaxActive:4,storageLruBatchMs:5000,localCacheWarningMB:256
+  storageReplayHorizonHours:24,storageDeletedRetentionHours:24,storagePerPrincipalMaxActive:4,storageLruBatchMs:5000,localCacheWarningMB:256
 });
 export const runtimePolicyFields=Object.freeze([
   ['iamConcurrency',1,8192,'IAM admission per edge instance'],
@@ -72,6 +72,7 @@ export const runtimePolicyFields=Object.freeze([
   ['storageMaxDirectBytes',1048576,268435456,'Maximum authorized direct object upload size (bytes)'],
   ['storageOutboxMaxRetries',1,32,'Durable client sync outbox retry cap'],
   ['storageOutboxBaseMs',100,30000,'Outbox exponential backoff base delay (ms)'],
+  ['storageDeletedRetentionHours',1,720,'Deleted chat and file retention before automatic permanent purge (hours)'],
   ['storageReplayHorizonHours',1,720,'Aborted operation tombstone retention horizon (hours)'],
   ['storagePerPrincipalMaxActive',1,64,'Per-principal bounded storage concurrency fairness cap'],
   ['storageLruBatchMs',500,60000,'Batched LRU access-time flush interval (ms)'],

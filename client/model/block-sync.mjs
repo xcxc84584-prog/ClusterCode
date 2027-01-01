@@ -10,7 +10,7 @@ import {createCloudStorageClient} from './cloud-storage.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 const initial=()=>({generation:0,local:null,baseline:null,pending:null});
 const terminal=new Set(['REVISION_CONFLICT','QUOTA_EXCEEDED','OPERATION_EXPIRED','PATH_ERASED']);
-const retryable=new Set(['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','TIMEOUT','OUTCOME_UNKNOWN']);
+const retryable=new Set(['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','TIMEOUT','OUTCOME_UNKNOWN','OPERATION_PENDING']);
 
 function isRetryableError(err){
   if(!err?.code)return true; // Network/lost response failures are retryable.
@@ -138,7 +138,8 @@ export async function createBlockSync(identityId,{
       const result=await cloud.commit(path,op.bytes,{expected:op.expected,id:op.id,recordOrder:op.recordOrder??null,signal});
       if(result.state!=='committed'||result.revision!==expectedRevision)throw fail('INVALID_COMMIT_ACK');
       await settle(path,op,result.revision);
-      return result;
+      const latest=await get(path);
+      return {...result,superseded:latest.local?.hash!==op.hash};
     }catch(e){
       if(terminal.has(e.code))await clear(path,op);
       throw e;
@@ -168,10 +169,11 @@ export async function createBlockSync(identityId,{
     const r=await get(path);
     const {head}=await cloud.head(path,{signal});
     if(!head)return {conflict:false,reason:'NO_REMOTE_HEAD'};
+    const conflictPath=path+'.conflict-'+head.revision.slice(0,8);
+    if((await get(conflictPath)).local?.hash===head.hash)return {conflict:true,conflictPath,remoteRevision:head.revision,localPreserved:true};
     const remoteBytes=await cloud.read(path,{revision:head.revision,signal});
     const remoteHash=await sha256(remoteBytes);
     if(remoteHash!==head.hash)throw fail('CORRUPT_BLOCK');
-    const conflictPath=path+'.conflict-'+head.revision.slice(0,8);
     await write(conflictPath,remoteBytes,{signal});
     onEvent('storage.conflict.preserved',{outcome:'ok',durationMs:0});
     return {conflict:true,conflictPath,remoteRevision:head.revision,localPreserved:true};

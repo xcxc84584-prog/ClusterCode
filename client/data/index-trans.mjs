@@ -47,7 +47,7 @@ function buildMetaIndex(key,encodedValue,hash){
   if(parts[0]!=='chat'||parts.length!==4)return null;
   const [,room,kind,rawId]=parts;
   if(kind==='messages'){
-    const order=readScalar(unwrapTag(encodedValue,'persistOrder'));
+    const order=readScalar(unwrapTag(encodedValue,'timestamp'))??readScalar(unwrapTag(encodedValue,'persistOrder'));
     const id=readScalar(unwrapTag(encodedValue,'id'))??decodeURIComponent(rawId);
     const favorite=Boolean(readScalar(unwrapTag(encodedValue,'favorite')));
     const text=String(readScalar(unwrapTag(encodedValue,'text'))??'');
@@ -427,6 +427,12 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
               if((kind!=='chat'&&kind!=='agents')||!room||checkedRooms.has(room))continue;
               checkedRooms.add(room);
               if(await request(metaStore.get('erased-room:'+room)))throw Object.assign(Error('Room was permanently erased'),{code:'ROOM_ERASED'});
+            }
+            for(const [key,value] of changes){
+              if(/^agents\/[^/]+$/.test(key)){
+                const marker='deleted-room:'+key.split('/')[1];
+                if(value===null)metaStore.put(true,marker);else metaStore.delete(marker);
+              }
             }
             const valueMap=new Map(values);
             // Immutable content-addressed records: do not clone/write existing payloads.

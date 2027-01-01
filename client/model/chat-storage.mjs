@@ -71,7 +71,7 @@ export async function createChatStorage(scope,options={}){
         messages.get(roomId).push({...value,files});
       }
     }
-    for(const items of messages.values())items.sort((a,b)=>a.persistOrder-b.persistOrder);
+    for(const items of messages.values())items.sort((a,b)=>(a.timestamp??a.persistOrder)-(b.timestamp??b.persistOrder)||String(a.id).localeCompare(String(b.id)));
     return {agents,messages,drafts};
   }
 
@@ -148,7 +148,7 @@ export async function createChatStorage(scope,options={}){
       ?new Map(await local.readAll({keys:keysToLoad,signal}))
       :new Map();
     const decoded=decode(objects,new Set(id===null?[]:['agents/'+roomKey]));
-    const messages=(decoded.messages.get(id)??[]).sort((a,b)=>a.persistOrder-b.persistOrder);
+    const messages=(decoded.messages.get(id)??[]).sort((a,b)=>(a.timestamp??a.persistOrder)-(b.timestamp??b.persistOrder)||String(a.id).localeCompare(String(b.id)));
     options.onEvent?.('storage.window.load',{outcome:'ok',durationMs:Date.now()-started});
     return {
       messages,
@@ -323,6 +323,10 @@ export async function createChatStorage(scope,options={}){
     syncDirectoryFromCloud,
     resolveVirtualPath:(p,opts)=>resolver().resolve(p,opts),
     displayVirtualPath:p=>resolver().display(p),
-    planRoomDeletion
+    planRoomDeletion,
+    async syncRoom(id,{limit,onRecord}={}){
+      if(!recordSync||id===null||await local.roomLogicallyDeleted(id))return {hasMore:false};
+      return recordSync.window(id,{limit,onRecord});
+    }
   };
 }

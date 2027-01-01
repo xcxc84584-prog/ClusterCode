@@ -21,7 +21,7 @@ const runtimeOwners={
  localRoomCacheLimit:'storage',storageUserQuotaGB:'storage',storageMember1QuotaGB:'storage',
  storagePageSize:'storage',storageConcurrency:'storage',chatWindowSize:'storage',
  storageMaxDirectBytes:'storage',storageOutboxMaxRetries:'storage',storageOutboxBaseMs:'storage',
- storageReplayHorizonHours:'storage',storagePerPrincipalMaxActive:'storage',
+ storageReplayHorizonHours:'storage',storageDeletedRetentionHours:'storage',storagePerPrincipalMaxActive:'storage',
  storageLruBatchMs:'storage',localCacheWarningMB:'storage'
 };
 const baseResetTargets=[

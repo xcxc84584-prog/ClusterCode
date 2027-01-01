@@ -6,7 +6,10 @@
     "vendor/katex.css": "katex/dist/katex.min.css",
     "vendor/licenses/marked.txt": "marked/LICENSE.md",
     "vendor/licenses/dompurify.txt": "dompurify/LICENSE",
-    "vendor/licenses/katex.txt": "katex/LICENSE"
+    "vendor/licenses/katex.txt": "katex/LICENSE",
+    "vendor/mermaid.esm.min.mjs": "mermaid/dist/mermaid.esm.min.mjs",
+    "vendor/licenses/mermaid.txt": "mermaid/LICENSE"
   },
-  "fonts": "katex/dist/fonts"
+  "fonts": "katex/dist/fonts",
+  "mermaidChunks": "mermaid/dist/chunks/mermaid.esm.min"
 }

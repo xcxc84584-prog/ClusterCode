@@ -343,6 +343,9 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       return first(await sql`SELECT cc_storage_direct_abort(${owner}::uuid,${id}::uuid) AS changed`)?.changed===true;
     },
 
+    async purgeDue(limit,ctx){
+      return Number(first(await sqlFor(ctx)`SELECT cc_storage_purge_due(${limit}::integer) AS count`)?.count??0);
+    },
     async pruneAborted(horizonHours,ctx){
       const sql=sqlFor(ctx);
       return first(await sql`SELECT cc_storage_prune_aborted(${horizonHours}) AS removed`)?.removed??0;
@@ -482,6 +485,10 @@ export function createShardedStorageStore(shards){
     async expiredDirectUploads(limit,ctx){
       const rows=await Promise.all(shards.map(s=>s.expiredDirectUploads(limit,ctx)));
       return rows.flat().slice(0,limit);
+    },
+    async purgeDue(limit,ctx){
+      const counts=await Promise.all(shards.map(s=>s.purgeDue(Math.max(1,Math.floor(limit/shards.length)),ctx)));
+      return counts.reduce((n,v)=>n+v,0);
     },
     async pruneAborted(hours,ctx){
       const counts=await Promise.all(shards.map(s=>s.pruneAborted(hours,ctx)));

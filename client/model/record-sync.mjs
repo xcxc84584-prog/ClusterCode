@@ -36,7 +36,8 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
       const sum=await sha256(bytes),part=path+'/.parts/'+hash+'/'+i;
       const {head}=await cloud.head(part,{signal});
       if(head&&head.hash!==sum)throw fail('CORRUPT_BLOCK');
-      if(!head)await cloud.commit(part,bytes,{signal});
+      if(!head){await sync.write(part,bytes,{signal});await sync.push(part,{signal});}
+      await sync.eraseLedger([part],{signal});
       entries.push({path:part,hash:sum,size:bytes.length});
     }
     return entries;
@@ -45,28 +46,29 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
     const key=entry.path.slice(13),row=await local.readRecord(key);
     if(row.hash!==entry.hash)return; // superseded by a newer atomic journal entry
     const observed=await sync.observe(entry.path,{signal});
-    if(!observed.pending&&(observed.code==='010'||observed.code==='110'||observed.code==='000'&&observed.head))throw fail('REVISION_CONFLICT');
+    if(!observed.pending&&(observed.code==='010'||observed.code==='110'||observed.code==='000'&&observed.head)){await preserveRemoteRecord(key,entry.path);throw fail('REVISION_CONFLICT');}
     let descriptor={version:1,deleted:row.value===null};
     let order=null;
     if(row.value!==null){
       const prepared=await prepareValue(row.value,{signal});
       if(prepared.hash!==entry.hash)throw fail('CORRUPT_VALUE');
       const data=encode(prepared.data);
-      descriptor={version:1,data:prepared.data,blobs:[]};
+      descriptor={version:1,recordHash:prepared.hash,data:prepared.data,blobs:[]};
       if(data.length>storageProtocol.blockBytes/2){
         delete descriptor.data;
         descriptor.parts=await storeChunks(entry.path,new Blob([data]),prepared.hash);
       }
       for(const [hash,blob] of prepared.blobs)descriptor.blobs.push({hash,parts:await storeChunks(entry.path,blob,hash)});
-      if(key.includes('/messages/')&&Number.isSafeInteger(row.value.persistOrder))order=row.value.persistOrder;
+      const chronology=row.value.timestamp??row.value.persistOrder;
+      if(key.includes('/messages/')&&Number.isSafeInteger(chronology))order=chronology;
     }else if(key.includes('/messages/')){
       order=(await cloud.head(entry.path,{signal})).head?.recordOrder??null;
     }
     const bytes=encode(descriptor);
     if(bytes.length>storageProtocol.blockBytes)throw fail('INVALID_BLOCK');
     await sync.write(entry.path,bytes,{signal});
-    try{await sync.push(entry.path,{signal,recordOrder:order});}
-    catch(e){if(e.code==='REVISION_CONFLICT')await sync.preserveConflict(entry.path,{signal});throw e;}
+    try{const result=await sync.push(entry.path,{signal,recordOrder:order});if(result.superseded)throw fail('OUTCOME_UNKNOWN');}
+    catch(e){if(e.code==='REVISION_CONFLICT')await preserveRemoteRecord(key,entry.path);throw e;}
     await local.acknowledgeRecord(entry);
   }
   async function reconcile(){
@@ -110,7 +112,7 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
           }
         }
         const refreshed=done?await local.recordOutbox():entries;
-        const eligible=refreshed.filter(e=>e.lastError!=='PATH_ERASED'&&(manual||e.state!=='terminal'&&(e.nextRunAt??0)<=Date.now()));
+        const eligible=refreshed.filter(e=>e.lastError!=='PATH_ERASED'&&(manual||e.state==='terminal'&&e.lastError==='OPERATION_PENDING'||e.state!=='terminal'&&(e.nextRunAt??0)<=Date.now()));
         const batch=eligible.slice(0,storageProtocol.maxPage);
         onSyncStatus({state:'running',done,total:entries.length});
         // Leave conflicted/unsynced journal entries durable; no false ACK.
@@ -134,8 +136,8 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
             }
             failed++;lastCode=e.code??'STORAGE_UNAVAILABLE';
             if(e.code==='QUOTA_EXCEEDED')quotaPaused=true;
-            const attempts=(manual?0:entry.attempts??0)+1;
-            const retryable=['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','OUTCOME_UNKNOWN','TIMEOUT','QUOTA_EXCEEDED'].includes(lastCode);
+            const attempts=(manual||entry.state==='terminal'&&entry.lastError==='OPERATION_PENDING'?0:entry.attempts??0)+1;
+            const retryable=['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','OUTCOME_UNKNOWN','TIMEOUT','QUOTA_EXCEEDED','OPERATION_PENDING','OPERATION_EXPIRED'].includes(lastCode);
             const ms=Math.min(60000,Math.max(e.retryAfterMs??0,cfg.storageOutboxBaseMs*2**Math.min(attempts-1,6))+Math.floor(Math.random()*250));
             await local.deferRecord?.(entry,{attempts,state:retryable&&attempts<cfg.storageOutboxMaxRetries?'retry':'terminal',lastError:lastCode,nextRunAt:Date.now()+ms});
             if(lastCode==='BACKPRESSURE')blockedUntil=Date.now()+ms;
@@ -147,7 +149,7 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
         onEvent('storage.outbox.flush',{outcome:failed?'failed':'ok',durationMs:Date.now()-started});
         const remaining=await local.recordOutbox(),pending=remaining.length;const terminal=remaining.find(e=>e.state==='terminal'&&e.lastError!=='PATH_ERASED');
         const fenced=remaining.filter(e=>e.lastError==='PATH_ERASED').length;
-        onSyncStatus(failed||terminal?{state:'paused',code:lastCode??terminal.lastError??'RETRY_LIMIT'}
+        onSyncStatus(failed&&['OPERATION_PENDING','OPERATION_EXPIRED'].includes(lastCode)&&!terminal?{state:'queued',done,total:entries.length}:failed||terminal?{state:'paused',code:lastCode??terminal.lastError??'RETRY_LIMIT'}
           :remaining.some(e=>e.lastError!=='PATH_ERASED')?{state:'queued',done,total:entries.length}
           :fenced?{state:'partial',code:'PATH_ERASED',count:fenced,done,total:entries.length}
           :{state:'idle',done,total:entries.length});
@@ -173,24 +175,53 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
     }
     return new Blob(blobs);
   }
-  async function pullRecord(key){
-    const existing=await local.readRecord(key);
-    const path='virtual path/'+key;
-    if((await local.recordOutbox()).some(e=>e.path===path))return existing.value;
-    if(existing.hash!==null){
-      const observed=await sync.observe(path,{signal});
-      if(observed.code!=='010')return existing.value;
-    }
-    const found=await sync.pull(path,{signal});
-    if(!found.found)return null;
-    const descriptor=decode(await sync.local(path));
+  async function decodeDescriptor(path,descriptor){
     if(descriptor.version!==1)throw fail('CORRUPT_VALUE');
-    if(descriptor.deleted){if(existing.hash!==null)await local.importRecord(key,null,{expectedHash:existing.hash});return null;}
+    if(descriptor.deleted)return null;
     const data=descriptor.data??decode(new Uint8Array(await (await readParts(path,descriptor.parts)).arrayBuffer()));
     const blobMap=new Map((descriptor.blobs??[]).map(b=>[b.hash,b.parts]));
     const value=await decodeValue(data,hash=>readParts(path,blobMap.get(hash)),{verify:true,signal});
-    if(existing.hash!==null)await local.importRecord(key,value,{expectedHash:existing.hash});
+    if(descriptor.recordHash&&await sha256(JSON.stringify(data))!==descriptor.recordHash)throw fail('CORRUPT_VALUE');
     return value;
+  }
+  async function preserveRemoteRecord(key,path){
+    const conflict=await sync.preserveConflict(path,{signal});
+    if(!conflict.conflict||!local.preserveRemoteBranch||await local.hasRemoteBranch(conflict.remoteRevision))return;
+    const value=await decodeDescriptor(path,decode(await sync.local(conflict.conflictPath)));
+    const records=new Map([[key,value]]);
+    if(value&&key.includes('/messages/')){
+      const root=key.split('/').slice(0,2).join('/');
+      for(const id of value.files??[]){
+        const fileKey=root+'/files/'+encodeURIComponent(id),filePath='virtual path/'+fileKey;
+        const {head}=await cloud.head(filePath,{signal});
+        if(!head)throw fail('CORRUPT_ATTACHMENT');
+        const file=await decodeDescriptor(filePath,decode(await cloud.read(filePath,{revision:head.revision,signal})));
+        if(!file)throw fail('CORRUPT_ATTACHMENT');records.set(fileKey,file);
+      }
+    }
+    await local.preserveRemoteBranch(conflict.remoteRevision,records,{signal});
+  }
+  async function pullRecord(key,{beforeImport}={}){
+    const roomKey=key.split('/')[1];
+    if(roomKey&&await local.roomLogicallyDeleted?.(decodeURIComponent(roomKey)))return null;
+    const existing=await local.readRecord(key);
+    const path='virtual path/'+key;
+    if((await local.recordOutbox()).some(e=>e.path===path)){
+      const observed=await sync.observe(path,{signal});
+      if(observed.head&&['000','010','110'].includes(observed.code)&&!observed.pending)await preserveRemoteRecord(key,path);
+      return existing.value;
+    }
+    const found=await sync.pull(path,{signal});
+    if(!found.found)return existing.value; // Absence is not an authoritative deletion.
+    const descriptor=decode(await sync.local(path));
+    if(descriptor.version!==1)throw fail('CORRUPT_VALUE');
+    if(descriptor.deleted){if(existing.hash!==null)await local.importRecord(key,null,{expectedHash:existing.hash});return null;}
+    const recordHash=descriptor.recordHash??(descriptor.data?await sha256(JSON.stringify(descriptor.data)):descriptor.parts?.[0]?.path?.split('/').at(-2));
+    if(existing.hash!==null&&existing.hash===recordHash)return existing.value;
+    const value=await decodeDescriptor(path,descriptor);
+    await beforeImport?.(value);
+    const imported=await local.importRecord(key,value,{expectedHash:existing.hash});
+    return imported?value:(await local.readRecord(key)).value;
   }
   async function directory({onProgress}={}){
     await reconcile();
@@ -200,30 +231,35 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
       generation=page.generation;
       for(const item of page.items??[]){
         if(item.path.split('/').length!==2||await local.roomRetired?.(decodeURIComponent(item.path.split('/')[1])))continue;
-        const value=await pullRecord(item.path);
-        if(value)await local.importRecord(item.path,value);
+        await pullRecord(item.path);
       }
       after=page.nextCursor??null;onProgress?.(++pages);
     }while(after);
     return {pages};
   }
-  async function window(room,{limit,before=null}={}){
+  async function window(room,{limit,before=null,onRecord}={}){
+    if(room===null||await local.roomLogicallyDeleted?.(room))return {hasMore:false};
     if(globalThis.navigator?.onLine===false)return {hasMore:false};
     const root='chat/'+encodeURIComponent(room===null?'~draft':room);
     const state=before?roomCursors.get(root):null;
     if(before&&(!state||!state.after))return {hasMore:false};
     const page=await cloud.page('virtual path/'+root+'/messages/',{after:state?.after??null,limit,chronological:true,signal});
     for(const item of page.items??[]){
-      const value=await pullRecord(item.path);
-      if(!value)continue;
-      for(const id of value.files??[]){
-        const key=root+'/files/'+encodeURIComponent(id),file=await pullRecord(key);
-        if(!file)throw fail('CORRUPT_ATTACHMENT');
-        await local.importRecord(key,file);
-      }
-      await local.importRecord(item.path,value);
+      const files=[];
+      const dependencies=async value=>{
+        for(const id of value.files??[]){
+          const file=await pullRecord(root+'/files/'+encodeURIComponent(id));
+          if(!file)throw fail('CORRUPT_ATTACHMENT');
+          files.push(file);
+        }
+      };
+      await local.flush?.();
+      const value=await pullRecord(item.path,{beforeImport:dependencies});
+      if(!value){await onRecord?.(null,decodeURIComponent(item.path.split('/').at(-1)));continue;}
+      if(!files.length)await dependencies(value);
+      await onRecord?.({...value,files},value.id);
     }
-    if(!before){const key=root+'/draft',draft=await pullRecord(key);if(draft)await local.importRecord(key,draft);}
+    if(!before)await pullRecord(root+'/draft');
     roomCursors.set(root,{after:page.nextCursor??null});
     return {hasMore:Boolean(page.nextCursor)};
   }

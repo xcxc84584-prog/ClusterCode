@@ -213,8 +213,12 @@ with sync_playwright() as pw:
             break
         page.wait_for_timeout(25)
     assert state["id"] and state["id"]!=old_room and state["retired"] and not state["oldExists"] and state["attached"]=="after.txt", state
-    page.locator('[data-act="fresh"]').click()
-    page.locator('[data-act="fresh"]').click()
+    # Repeated New Chat presses and draft-mode toggles must not materialize an agent.
+    for _ in range(10):
+        page.locator('[data-act="fresh"]').click()
+    page.wait_for_timeout(700)
+    empty_state=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const h=await m.hydrate();await m.close();return h.agents.map(a=>a.id);}""")
+    assert empty_state==[state["id"]], empty_state
     page.locator("#draft").fill("another independent room")
     page.locator('[data-act="submit"]').click()
     expect(page.locator("#messageList")).to_contain_text("another independent room")
@@ -225,6 +229,27 @@ with sync_playwright() as pw:
         page.wait_for_timeout(25)
     assert new_state["id"] and new_state["id"]!=state["id"] and new_state["id"]!=old_room, new_state
     assert len(set(new_state["ids"]))==len(new_state["ids"])
+    assert set(new_state["ids"])=={state["id"],new_state["id"]}, new_state
+    # User reproduction: send -> reload -> history -> delete once.
+    page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    expect(page.locator("#draft")).to_be_enabled()
+    page.locator('[data-act="past"]').click()
+    row=page.locator('[data-history-room="'+new_state["id"]+'"]')
+    expect(row).to_be_visible()
+    row.press("Delete")
+    page.locator('[data-act="historyBegin"]').click()
+    page.locator('[data-act="historyConfirm"]').click()
+    page.locator('[data-act="historyDelete"]').click()
+    expect(page.locator("#historyRows")).not_to_contain_text("another independent room")
+    expect(page.locator("#historyRows")).to_contain_text("new room after permanent erase")
+    deleted=page.evaluate("""async(id)=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const h=await m.hydrate();const retired=await m.roomLogicallyDeleted(id);const imported=await m.importRecord('agents/'+id,{id,name:'stale cloud room'});await m.close();return retired&&!imported&&!h.agents.some(a=>a.id===id)&&!h.messages.has(id);}""",new_state["id"])
+    assert deleted, "history list refreshed before local deletion committed"
+    page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    page.locator('[data-act="past"]').click()
+    expect(page.locator("#historyRows")).not_to_contain_text("another independent room")
+    expect(page.locator("#historyRows")).to_contain_text("new room after permanent erase")
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result
@@ -263,6 +288,7 @@ with sync_playwright() as pw:
       if(!roomId)throw Error('no active room');
       for(let i=10;i<55;i++)active.room(roomId,'win-m-'+i,{id:'win-m-'+i,role:'user',text:'window-item-'+i,persistOrder:i});
       await active.flush();await active.close();
+      localStorage.setItem('cc.chat.last-room:static-preview',JSON.stringify(roomId));
       return true;
     }""")
     assert win_result
@@ -285,6 +311,33 @@ with sync_playwright() as pw:
     expected_top=before["top"]+(after["h"]-before["h"])
     assert abs(after["top"]-expected_top)<=80, (before,after,expected_top)
     assert after["top"]>0, (before,after)
+    # Conflict versions are canonical IndexedDB branches, deduplicated across reopening.
+    assert page.evaluate("""async()=>{
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const id='branch-test-'+crypto.randomUUID(),key='chat/r/messages/m',revision='b'.repeat(64);
+      let m=await createLocalStorageModel(id);
+      m.stage(key,{id:'m',text:'local'});await m.flush();
+      if(!await m.preserveRemoteBranch(revision,new Map([[key,{id:'m',text:'remote'}]])))throw Error('branch missing');
+      if(await m.preserveRemoteBranch(revision,new Map([[key,{id:'m',text:'remote'}]])))throw Error('duplicate branch');
+      if((await m.readRecord(key)).value.text!=='local')throw Error('main overwritten');
+      await m.close();m=await createLocalStorageModel(id);
+      if((await m.verify()).integrity!=='PASS'||Object.keys(await m.branch('list')).length!==2)throw Error('branch lost on reload');
+      await m.branch('select','cloud-'+revision,{confirm:true});
+      if((await m.readRecord(key)).value.text!=='remote')throw Error('branch not restorable');
+      await m.close();return true;
+    }""")
+    # Actual attachment viewer renders local Mermaid bundle with an isolated SVG image.
+    page.evaluate("""async()=>{
+      const {openMarkdownFile}=await import('./ui/markdown-viewer.mjs');
+      await openMarkdownFile({name:'diagram.md',file:new File(['# Diagram\\n\\n```mermaid\\nflowchart TD\\nA[Start] --> B[End]\\n```'],'diagram.md',{type:'text/markdown'})},{t:k=>k});
+    }""")
+    expect(page.locator("#mdDocumentBody .md-mermaid")).to_be_visible(timeout=15000)
+    assert page.locator("#mdDocumentBody .md-mermaid").evaluate("(img)=>img.src.startsWith('data:image/svg+xml')")
+    page.wait_for_function("document.querySelector('#mdDocumentBody .md-mermaid').naturalWidth > 0")
+    page.locator("#mdMode").click()
+    expect(page.locator("#mdSource")).to_be_visible()
+    assert "flowchart TD" in page.locator("#mdSource").input_value()
     browser.close()
 server.shutdown()
 print("Local storage browser regression passed.")
+
