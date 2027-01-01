@@ -346,13 +346,15 @@ with sync_playwright() as pw:
     folder_page.evaluate("window.testFolderName='repository-b'")
     mount.click()
     expect(folder_page.locator("#account-folder-status")).to_contain_text("repository-b")
-    assert folder_page.locator("#account-local-folder").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    geom=folder_page.locator("#account-local-folder").evaluate("el=>({width:el.clientWidth,scroll:el.scrollWidth,children:[...el.querySelectorAll('.row,.account-folder-text,.account-folder-actions')].map(c=>({width:c.clientWidth,scroll:c.scrollWidth}))})")
+    assert geom["scroll"]<=geom["width"],geom
     folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{
       const m=await tx.getMount();const app=await m.handle.getDirectoryHandle(m.directory);await app.removeEntry('mount.json');
       }finally{tx.close();}}""")
     folder_page.reload()
     expect(folder_page.locator("#globalLoader")).not_to_be_visible()
     folder_page.locator("#account-local-folder summary").click()
+    expect(folder_page.locator("#account-folder-status")).to_contain_text("資料夾損壞")
     expect(detach).not_to_be_visible()
     expect(mount).to_be_enabled()
     assert folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{return !(await tx.getMount());}finally{tx.close();}}""")

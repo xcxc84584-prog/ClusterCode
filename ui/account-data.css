@@ -60,12 +60,16 @@
 #account-local-folder summary .icon{transition:transform var(--motion-normal) var(--motion-ease)}
 #account-local-folder[open] summary .icon{transform:rotate(180deg)}
 .account-folder-body{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
-.account-folder-text{min-width:0;display:grid;gap:4px}
+.account-folder-body>.row{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:6px}
+.account-folder-text{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.account-folder-actions{display:flex;gap:3px;flex-shrink:0;align-items:center}
+.account-folder-text>*{min-width:0;max-width:100%}
 .account-folder-text strong{font-size:14px;font-weight:500}
 .account-folder-text span{display:block}
 #account-folder-button:disabled,#account-unmount-button:disabled{opacity:.55}
 #account-unmount-button[hidden]{display:none}
 .account-folder-text strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:360px){.account-folder-body>.row{gap:4px}.account-folder-actions{gap:2px}.account-folder-actions .iconbtn{width:28px;height:32px}}
 .account-local-quota{margin:12px 0 6px}
 .storage-permission-dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(360px,calc(100% - 32px));padding:22px;box-shadow:0 10px 40px #0004}
 .storage-permission-dialog::backdrop{background:#0008}
