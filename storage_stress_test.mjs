@@ -232,13 +232,19 @@ test('stress: T37 bounded parallel independent VPs keep sibling VPs & IAM unbloc
     async remove(s,k){if(s==='metadata')metaStore.delete(k);},
     async keys(s){return s==='versions'?[...versions.keys()]:s==='values'?[...values.keys()]:s==='blobs'?[...blobs.keys()]:[...metaStore.keys()];},
     async fileDagGet(p){return structuredClone(fileDag.get(p)??null);},
-    async fileDagList(){return [...fileDag.entries()].map(([k,v])=>[k,structuredClone(v)]);},
+    async fileDagList({after=null,limit=200}={}){
+      const keys=[...fileDag.keys()].sort().filter(k=>after===null||k>after).slice(0,limit);
+      return keys.map(k=>[k,structuredClone(fileDag.get(k))]);
+    },
     async devicePointerGet(p){return structuredClone(devPtr.get(p)??null);},
-    async devicePointerList(){return [...devPtr.entries()].map(([k,v])=>[k,structuredClone(v)]);},
+    async devicePointerList({after=null,limit=200}={}){
+      const keys=[...devPtr.keys()].sort().filter(k=>after===null||k>after).slice(0,limit);
+      return keys.map(k=>({path:k,pointer:structuredClone(devPtr.get(k))}));
+    },
     async devicePointerPut(p,v){devPtr.set(p,structuredClone(v));},
     async devicePointerDelete(p){devPtr.delete(p);},
-    async deviceIdentityGet(){return null;},
-    async deviceIdentityPut(){},
+    async deviceIdentityGet(){return structuredClone(devIdInfo);},
+    async deviceIdentityPut(info){devIdInfo=structuredClone(info);},
     async syncGet(k){return structuredClone(syncMap.get(k));},
     async syncCAS(k,g,row){
       const cur=syncMap.get(k)?.generation??0;
@@ -257,18 +263,25 @@ test('stress: T37 bounded parallel independent VPs keep sibling VPs & IAM unbloc
       for(const [k,v] of p.blobs??[])blobs.set(k,v);
       for(const n of p.versions??[])versions.set(n.hash,n);
       for(const [k,v] of p.changes??[]){if(v===null)objects.delete(k);else objects.set(k,v);}
-      for(const [k,v] of p.recordChanges??[])outbox.set('rec:'+k,{id:'rec:'+k,kind:'record',path:'virtual path/'+k,hash:v,token:crypto.randomUUID(),state:'pending',attempts:0,nextRunAt:0});
+      for(const [k,v] of p.recordChanges??[])outbox.set('record:'+k,{id:'record:'+k,kind:'record',path:'virtual path/'+k,hash:v,token:crypto.randomUUID(),state:'queued',attempts:0,nextRunAt:0});
       for(const [k,upd] of p.fileUpdates??[]){if(upd.dag)fileDag.set(k,structuredClone(upd.dag));if(upd.pointer)devPtr.set(k,structuredClone(upd.pointer));}
       for(const k of p.eraseFileMeta??[]){fileDag.delete(k);devPtr.delete(k);}
+      if(p.ackRecord&&outbox.get(p.ackRecord.id)?.token===p.ackRecord.token)outbox.delete(p.ackRecord.id);
+      for(const k of p.eraseRecords??[])outbox.delete('record:'+k);
       meta={...structuredClone(p.meta),generation:expected+1};
     }
   });
-  const rows=new Map(),heads=new Map(),cloudObjects=new Map(),branches=new Map();
+  let devIdInfo=null,pointerSeq=0;
+  const rows=new Map(),heads=new Map(),cloudObjects=new Map(),branches=new Map(),devices=new Map(),pointers=new Map();
   const metadata={
     async usage(){return {totalBytes:5e9,usedBytes:0,reservedBytes:0,lruEnabled:true,generation:0};},
     async find(owner,p,rev=null,_ctx=null,br=null){
       if(rev)return rows.get(owner+':'+rev)??null;
-      const bHead=br?branches.get(owner+':'+p+':'+br):heads.get(owner+':'+p);
+      if(br){
+        const brHead=branches.get(owner+':'+p+':'+br);
+        return brHead?rows.get(owner+':'+brHead)??null:null;
+      }
+      const bHead=heads.get(owner+':'+p);
       return bHead?rows.get(owner+':'+bHead)??null:null;
     },
     async reserve(owner,b){
@@ -278,11 +291,55 @@ test('stress: T37 bounded parallel independent VPs keep sibling VPs & IAM unbloc
       rows.set(owner+':'+b.id,r);rows.set(owner+':'+b.revision,r);return 'reserved';
     },
     async commit(owner,id){const r=rows.get(owner+':'+id);r.state='committed';heads.set(owner+':'+r.path,r.revision);branches.set(owner+':'+r.path+':main',r.revision);return 'committed';},
-    async reserveBranch(owner,b){return metadata.reserve(owner,b);},
-    async commitBranch(owner,id){const st=await metadata.commit(owner,id);const r=rows.get(owner+':'+id);return {state:st,revision:r.revision,branchId:r.branchId,committedAt:r.committedAt,tombstone:false};},
-    async registerDevice(_o,devId){return {state:'active',deviceId:devId,registeredSeq:0};},
+    async reserveBranch(owner,b){
+      if(rows.has(owner+':'+b.id))return rows.get(owner+':'+b.id).state==='committed'?'committed':'OPERATION_PENDING';
+      const branchId=b.branchId??'main';
+      const brHead=branches.get(owner+':'+b.path+':'+branchId)??(branchId==='main'?heads.get(owner+':'+b.path)??null:null);
+      if(b.crudOp==='11'&&brHead!==null)return 'ALREADY_EXISTS';
+      if(brHead===null&&branchId!=='main'&&b.expected!==null){
+        if(!rows.has(owner+':'+b.expected))return 'REVISION_CONFLICT';
+      }else if(brHead!==b.expected)return 'REVISION_CONFLICT';
+      const r={owner,operation:b.id,...b,branchId,state:'reserved',committedAt:new Date().toISOString()};
+      rows.set(owner+':'+b.id,r);rows.set(owner+':'+b.revision,r);return 'reserved';
+    },
+    async commitBranch(owner,id,devId=null,tokenHash=null){
+      if(devId){
+        const d=devices.get(owner+':'+devId);
+        if(!d)return {state:'DEVICE_UNREGISTERED'};
+        if(d.revokedAt)return {state:'DEVICE_REVOKED'};
+        if(d.tokenHash&&tokenHash!==d.tokenHash)return {state:'DEVICE_UNAUTHORIZED'};
+      }
+      const r=rows.get(owner+':'+id);
+      r.state='committed';r.committedAt=new Date().toISOString();
+      branches.set(owner+':'+r.path+':'+r.branchId,r.revision);
+      if(r.branchId==='main')heads.set(owner+':'+r.path,r.revision);
+      pointerSeq++;
+      if(devId)pointers.set(owner+':'+devId+':'+r.path,{deviceId:devId,path:r.path,branchId:r.branchId,headRevision:r.revision,baselineRevision:r.revision,generation:pointerSeq,accountIntentGeneration:0});
+      return {state:'committed',revision:r.revision,branchId:r.branchId,committedAt:r.committedAt,tombstone:false,pointerGeneration:pointerSeq};
+    },
+    async registerDevice(owner,devId,tokenHash=null){
+      const d=devices.get(owner+':'+devId);
+      if(d?.revokedAt)return {state:'DEVICE_REVOKED',deviceId:devId};
+      if(d?.tokenHash&&tokenHash!==d.tokenHash)return {state:'DEVICE_UNAUTHORIZED',deviceId:devId};
+      if(d)return {state:'active',deviceId:devId,registeredSeq:d.registeredSeq};
+      const entry={deviceId:devId,registeredSeq:pointerSeq,revokedAt:null,tokenHash};
+      devices.set(owner+':'+devId,entry);
+      return {state:'active',deviceId:devId,registeredSeq:entry.registeredSeq};
+    },
+    async resolvePointer(owner,devId,p,tokenHash=null,role='user'){
+      const d=devices.get(owner+':'+devId);
+      if(!d)return {state:'DEVICE_UNREGISTERED'};
+      if(role!=='admin'&&d.tokenHash&&tokenHash!==d.tokenHash)return {state:'DEVICE_UNAUTHORIZED'};
+      const ptr=pointers.get(owner+':'+devId+':'+p)??null;
+      return {state:ptr?'ok':'uninitialized',erased:false,pointer:ptr,latest:null,pendingIntent:null};
+    },
     async ackDelete(){return {pendingPaths:[]};},
-    async ackPointerOps(){return {state:'ok',pendingOps:[]};},
+    async ackPointerOps(owner,devId,_ops,tokenHash=null){
+      const d=devices.get(owner+':'+devId);
+      if(!d)return {state:'DEVICE_UNREGISTERED'};
+      if(d.tokenHash&&tokenHash!==d.tokenHash)return {state:'DEVICE_UNAUTHORIZED'};
+      return {state:'ok',pendingOps:[]};
+    },
     async cancel(){return true;},
     async release(){return true;}
   };
@@ -292,9 +349,9 @@ test('stress: T37 bounded parallel independent VPs keep sibling VPs & IAM unbloc
   // Seed a conflicting remote revision on vp-0 before client flush.
   const prep=await prepareValue({id:'vp-0',text:'remote-vp-0'});
   const remoteDesc=new TextEncoder().encode(JSON.stringify({version:1,recordHash:prep.hash,data:prep.data,blobs:[]}));
-  const remoteRev=await service.handlers['storage.block.commit']({path:'virtual path/chat/stress/messages/vp-0',id:crypto.randomUUID(),hash:await sha(remoteDesc),bytes:remoteDesc},{actor:user});
+  const remoteRev=await service.handlers['storage.block.commit']({path:'virtual path/chat/stress/messages/vp-0',id:crypto.randomUUID(),hash:await sha(remoteDesc),bytes:remoteDesc,contentHash:prep.hash},{actor:user});
   const inflight=new Set(),latencies=[],siblingStart=new Map();
-  let peakParallel=0,vp0Delayed=false;
+  let peakParallel=0,vp0Delayed=false,vp1TimedOut=false;
   const parallelCap=4,vpCount=24;
   const fetcher=async(url,init)=>{
     const isBlockPost=url.endsWith('/api/storage/block')&&init?.method==='POST';
@@ -302,6 +359,10 @@ test('stress: T37 bounded parallel independent VPs keep sibling VPs & IAM unbloc
     let vpTag=null;
     if(isBlockPost){
       vpTag=decodeURIComponent(init.headers?.['X-CC-Path']??'');
+      if(vpTag.endsWith('/vp-1')&&!vp1TimedOut){
+        vp1TimedOut=true;
+        return new Response(JSON.stringify({code:'TIMEOUT'}),{status:408,headers:{'Content-Type':'application/json'}});
+      }
       inflight.add(vpTag);
       peakParallel=Math.max(peakParallel,inflight.size);
       siblingStart.set(vpTag,performance.now());
@@ -335,11 +396,17 @@ test('stress: T37 bounded parallel independent VPs keep sibling VPs & IAM unbloc
     assert.equal(iamRes.status,200);
     assert.ok(iamMs<200,`expected IAM/usage <200ms, got ${iamMs.toFixed(1)}ms`);
     assert.equal(vp0Delayed,true);
+    assert.equal(vp1TimedOut,true);
     assert.ok(peakParallel>=2&&peakParallel<=parallelCap,`expected 2 <= peakParallel <= ${parallelCap}, got ${peakParallel}`);
-    // vp-0 conflict branch is preserved without overwriting local Main or stalling siblings.
-    assert.ok((await local.fileBranches('chat/stress/messages/vp-0')).branches.some(b=>b.branchId==='cloud-'+remoteRev.revision));
+    // vp-0 auto-forked to branch-dev-stress-* and preserved remote cloud-<rev> without blocking siblings.
+    const vp0Branches=(await local.fileBranches('chat/stress/messages/vp-0')).branches.map(b=>b.branchId);
+    assert.ok(vp0Branches.some(b=>b==='cloud-'+remoteRev.revision));
+    assert.ok(vp0Branches.some(b=>b.startsWith('branch-dev-stress-')),`expected auto-fork branch, got ${vp0Branches}`);
     assert.equal((await local.readRecord('chat/stress/messages/vp-0')).value.text,'local-0');
-    for(let i=1;i<vpCount;i++)assert.ok(heads.has(user.id+':chat/stress/messages/vp-'+i),`missing cloud commit for vp-${i}`);
+    assert.equal((await local.recordOutbox()).some(e=>e.path.endsWith('/vp-0')),false);
+    // vp-1 hit TIMEOUT, while vp-2..vp-23 ALL completed in the SAME flush (P1-04).
+    assert.equal((await local.recordOutbox()).some(e=>e.path.endsWith('/vp-1')),true);
+    for(let i=2;i<vpCount;i++)assert.ok(heads.has(user.id+':chat/stress/messages/vp-'+i),`missing cloud commit for vp-${i}`);
     const sorted=latencies.sort((a,b)=>a-b);
     const throughput=((vpCount-1)/(elapsedMs/1000)).toFixed(1);
     const rssMb=(process.memoryUsage().rss/1048576).toFixed(1);

@@ -9,7 +9,7 @@ import {createCloudStorageClient} from './cloud-storage.mjs';
 
 const fail=code=>Object.assign(Error(code),{code});
 const initial=()=>({generation:0,local:null,baseline:null,pending:null,branchId:'main',pointerGeneration:0});
-const terminal=new Set(['REVISION_CONFLICT','QUOTA_EXCEEDED','OPERATION_EXPIRED','PATH_ERASED','DEVICE_REVOKED','ALREADY_EXISTS']);
+const terminal=new Set(['REVISION_CONFLICT','QUOTA_EXCEEDED','OPERATION_EXPIRED','PATH_ERASED','DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED','ALREADY_EXISTS']);
 const retryable=new Set(['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','TIMEOUT','OUTCOME_UNKNOWN','OPERATION_PENDING']);
 
 function isRetryableError(err){
@@ -31,13 +31,14 @@ export async function createBlockSync(identityId,{
   fetcher,
   policy=()=>runtimePolicyDefaults,
   deviceId=null,
+  deviceToken=null,
   onEvent=()=>{}
 }={}){
   if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(identityId)){
     throw fail('INVALID_IDENTITY');
   }
   const it=await openTrans(identityId);
-  const cloud=createCloudStorageClient({identityId,fetcher});
+  const cloud=createCloudStorageClient({identityId,fetcher,deviceId,deviceToken});
   const pathOf=path=>{
     const p=storagePath(path,{allowTimestamp:true});
     const canonical=canonicalVirtualPath(path,{prefix:'virtual path/',allowTimestamp:true});
@@ -127,7 +128,31 @@ export async function createBlockSync(identityId,{
     }
   }
 
-  async function push(path,{signal,recordOrder=null,branchId=null,tombstone=false,contentHash=null,dependencyRefs=null,crudOp=null}={}){
+  async function setBranchBaseline(path,{branchId='main',bytes=null,cloudRevision=null,signal}={}){
+    const canonical=pathOf(path);
+    let local=null,hash=null;
+    if(bytes!==null){
+      if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>storageProtocol.blockBytes){
+        throw fail('INVALID_BLOCK');
+      }
+      const copy=bytes.slice();
+      hash=await sha256(copy);
+      local={hash,bytes:copy};
+    }
+    const baseline=local?{local:hash,cloud:cloudRevision}:(cloudRevision?{local:null,cloud:cloudRevision}:null);
+    for(let i=0;i<4;i++){
+      signal?.throwIfAborted();
+      const r=await get(canonical);
+      try{
+        await put(canonical,r,{branchId:branchId??'main',local,baseline,pending:null});
+        return {hash,branchId:branchId??'main',cloudRevision};
+      }catch(e){
+        if(e.code!=='REVISION_CONFLICT'||i===3)throw e;
+      }
+    }
+  }
+
+  async function push(path,{signal,recordOrder=null,branchId=null,tombstone=false,contentHash=null,dependencyRefs=null,crudOp=null,expectedOverride=undefined}={}){
     const canonical=pathOf(path);
     let r=await get(canonical);
     signal?.throwIfAborted();
@@ -136,16 +161,28 @@ export async function createBlockSync(identityId,{
       if(!r.local)throw fail('LOCAL_BLOCK_NOT_LOADED');
       const targetBranch=branchId??r.branchId??'main';
       const {head}=await cloud.head(canonical,{branchId:targetBranch!=='main'?targetBranch:null,deviceId,signal});
+      const sameDedup=head&&(head.branchId??'main')===targetBranch&&(
+        head.hash===r.local.hash||
+        (tombstone&&Boolean(head.tombstone))||
+        (contentHash&&!tombstone&&!head.tombstone&&head.contentHash===contentHash)
+      );
       // PRD-13 / LCS 111: identical canonical content or duplicate tombstone deduplicates without branching!
-      if(head&&head.hash===r.local.hash&&(head.branchId??'main')===targetBranch){
+      if(sameDedup){
         await put(canonical,r,{branchId:targetBranch,baseline:{local:r.local.hash,cloud:head.revision},pending:null});
         return {state:'committed',revision:head.revision,branchId:targetBranch,deduplicated:true,code:'001'};
       }
-      if(r.baseline===null&&head!==null||r.baseline!==null&&(head?.revision??null)!==r.baseline.cloud){
-        throw fail('REVISION_CONFLICT');
+      const isNewSecondaryBranch=targetBranch!=='main'&&head===null;
+      let expected;
+      if(isNewSecondaryBranch){
+        expected=expectedOverride!==undefined?expectedOverride:(r.baseline?.cloud??null);
+      }else{
+        if(r.baseline===null&&head!==null||r.baseline!==null&&(head?.revision??null)!==r.baseline.cloud){
+          throw fail('REVISION_CONFLICT');
+        }
+        if(r.baseline?.local===r.local.hash&&(r.branchId??'main')===targetBranch)return {unchanged:true,code:'001'};
+        expected=head?.revision??null;
       }
-      if(r.baseline?.local===r.local.hash&&(r.branchId??'main')===targetBranch)return {unchanged:true,code:'001'};
-      op={id:crypto.randomUUID(),hash:r.local.hash,bytes:r.local.bytes,expected:head?.revision??null,recordOrder,branchId:targetBranch,tombstone:Boolean(tombstone),contentHash,dependencyRefs,crudOp};
+      op={id:crypto.randomUUID(),hash:r.local.hash,bytes:r.local.bytes,expected,recordOrder,branchId:targetBranch,tombstone:Boolean(tombstone),contentHash,dependencyRefs,crudOp};
       signal?.throwIfAborted();
       await put(canonical,r,{pending:op,branchId:targetBranch});
     }
@@ -346,6 +383,8 @@ export async function createBlockSync(identityId,{
   };
 
   return {
+    setDeviceToken:tok=>cloud.setDeviceToken?.(deviceId,tok),
+    setBranchBaseline,
     write:tracked('write',write),
     push:tracked('push',push),
     pull:tracked('pull',pull),

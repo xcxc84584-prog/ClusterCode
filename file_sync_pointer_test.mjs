@@ -41,13 +41,14 @@ function makeMemoryTrans(){
   let meta={generation:0,head:null,main:'main',branches:{main:{head:null,state:'MAIN'}},full:null,depth:0};
   const openTrans=async()=>({
     close(){},
-    async state({keys,prefix,metadataOnly=false}={}){
+    async state({keys,prefix,metadataOnly=false,includeSnapshot=false}={}){
       const refs=new Map();
       if(!metadataOnly){
         if(keys){for(const k of keys)if(objects.has(k))refs.set(k,objects.get(k));}
         else{for(const [k,v] of objects)if(prefix===undefined||k.startsWith(prefix))refs.set(k,v);}
       }
-      return {meta:structuredClone(meta),refs};
+      const snapshot=includeSnapshot?structuredClone(metaStore.get('full')):undefined;
+      return {meta:structuredClone(meta),refs,...(includeSnapshot?{snapshot}:{})};
     },
     async get(s,k){
       if(s==='blobs')return blobs.get(k);
@@ -59,9 +60,15 @@ function makeMemoryTrans(){
     async put(s,k,v){if(s==='metadata')metaStore.set(k,structuredClone(v));},
     async remove(s,k){if(s==='metadata')metaStore.delete(k);},
     async fileDagGet(p){return structuredClone(fileDag.get(p)??null);},
-    async fileDagList(){return [...fileDag.entries()].map(([k,v])=>[k,structuredClone(v)]);},
+    async fileDagList({after=null,limit=200}={}){
+      const keys=[...fileDag.keys()].sort().filter(k=>after===null||k>after).slice(0,limit);
+      return keys.map(k=>[k,structuredClone(fileDag.get(k))]);
+    },
     async devicePointerGet(p){return structuredClone(devPtr.get(p)??null);},
-    async devicePointerList(){return [...devPtr.entries()].map(([k,v])=>[k,structuredClone(v)]);},
+    async devicePointerList({after=null,limit=200}={}){
+      const keys=[...devPtr.keys()].sort().filter(k=>after===null||k>after).slice(0,limit);
+      return keys.map(k=>({path:k,pointer:structuredClone(devPtr.get(k))}));
+    },
     async devicePointerPut(p,v){devPtr.set(p,structuredClone(v));},
     async devicePointerDelete(p){devPtr.delete(p);},
     async deviceIdentityGet(){return structuredClone(devIdInfo);},
@@ -87,46 +94,78 @@ function makeMemoryTrans(){
       for(const [k,v] of p.values??[])values.set(k,v);
       for(const [k,v] of p.blobs??[])blobs.set(k,v);
       for(const n of p.versions??[])versions.set(n.hash,n);
+      for(const k of p.removeVersions??[])versions.delete(k);
+      for(const k of p.removeValues??[])values.delete(k);
+      for(const k of p.removeBlobs??[])blobs.delete(k);
       for(const [k,v] of p.changes??[]){if(v===null)objects.delete(k);else objects.set(k,v);}
       for(const [k,v] of p.recordChanges??[]){
-        const id='rec:'+k;
-        outbox.set(id,{id,kind:'record',path:'virtual path/'+k,hash:v,token:crypto.randomUUID(),state:'pending',attempts:0,nextRunAt:0});
+        const id='record:'+k;
+        outbox.set(id,{id,kind:'record',path:'virtual path/'+k,hash:v,token:crypto.randomUUID(),state:'queued',attempts:0,nextRunAt:0});
       }
       for(const [k,upd] of p.fileUpdates??[]){
-        if(upd.dag)fileDag.set(k,structuredClone(upd.dag));
-        if(upd.pointer)devPtr.set(k,structuredClone(upd.pointer));
+        if(upd.dag===null)fileDag.delete(k);
+        else if(upd.dag!==undefined)fileDag.set(k,structuredClone(upd.dag));
+        if(upd.pointer===null)devPtr.delete(k);
+        else if(upd.pointer!==undefined)devPtr.set(k,structuredClone(upd.pointer));
       }
-      for(const k of p.eraseFileMeta??[]){fileDag.delete(k);devPtr.delete(k);}
-      if(p.ackRecord)outbox.delete(p.ackRecord.id);
+      for(const sel of p.eraseFileMeta??[]){
+        if(sel.endsWith('/')){
+          for(const k of [...fileDag.keys()])if(k.startsWith(sel))fileDag.delete(k);
+          for(const k of [...devPtr.keys()])if(k.startsWith(sel))devPtr.delete(k);
+        }else{
+          fileDag.delete(sel);devPtr.delete(sel);
+        }
+      }
+      if(p.ackRecord){
+        const cur=outbox.get(p.ackRecord.id);
+        if(cur?.token===p.ackRecord.token)outbox.delete(p.ackRecord.id);
+      }
+      for(const k of p.eraseRecords??[])outbox.delete('record:'+k);
       if(p.deferRecord){const cur=outbox.get(p.deferRecord.id);if(cur)outbox.set(p.deferRecord.id,{...cur,...p.deferPatch});}
+      if(p.snapshot)metaStore.set('full',structuredClone(p.snapshot));
       meta={...structuredClone(p.meta),generation:expected+1};
     }
   });
-  return {openTrans,objects,fileDag,devPtr,metaStore,syncMap,outbox};
+  return {openTrans,objects,values,blobs,versions,fileDag,devPtr,metaStore,syncMap,outbox};
 }
 
 // In-memory cloud metadata store implementing migration 010 pointer/branch/device semantics.
 function makeCloudFixture(){
   const objects=new Map(),rows=new Map(),heads=new Map(),branches=new Map(),devices=new Map();
   const pointers=new Map(),intents=new Map(),ops=new Map(),tombstones=new Map();
-  let pointerSeq=0,generation=0;
+  let pointerSeq=0,generation=0,tick=0;
   const branchKey=(o,p,b)=>o+':'+p+':'+b;
   const ptrKey=(o,d,p)=>o+':'+d+':'+p;
   const headKey=(o,p)=>o+':'+p;
+  const checkDevice=(owner,devId,tokenHash=null,role='user')=>{
+    const d=devices.get(owner+':'+devId);
+    if(!d)return {err:'DEVICE_UNREGISTERED'};
+    if(d.revokedAt)return {err:'DEVICE_REVOKED'};
+    if(role!=='admin'&&d.tokenHash&&tokenHash!==d.tokenHash)return {err:'DEVICE_UNAUTHORIZED'};
+    return {dev:d};
+  };
   const latestOf=(owner,p)=>{
     if(tombstones.has(headKey(owner,p)))return {erased:true,latest:null};
-    const matches=[...rows.values()].filter(r=>r.owner===owner&&r.path===p&&r.state==='committed');
-    matches.sort((a,b)=>b.committedAt.localeCompare(a.committedAt)||b.revision.localeCompare(a.revision));
+    const matches=[...rows.values()].filter(r=>{
+      if(r.owner!==owner||r.path!==p||r.state!=='committed')return false;
+      const br=branches.get(branchKey(owner,p,r.branchId));
+      return !br||br.state==='active';
+    });
+    matches.sort((a,b)=>(b.tick-a.tick)||b.revision.localeCompare(a.revision));
     const top=matches[0]??null;
-    return {erased:false,latest:top?{revision:top.revision,branchId:top.branchId,hash:top.hash,size:top.size,tombstone:Boolean(top.tombstone),committedAt:top.committedAt}:null};
+    return {erased:false,latest:top?{revision:top.revision,branchId:top.branchId,hash:top.hash,size:top.size,tombstone:Boolean(top.tombstone),contentHash:top.contentHash??null,committedAt:top.committedAt}:null};
   };
   const metadata={
     async usage(){return {totalBytes:5e9,usedBytes:0,reservedBytes:0,lruEnabled:true,generation};},
     async find(owner,p,rev=null,_ctx=null,branchId=null){
-      if(rev)return rows.get(owner+':'+rev)??null;
-      if(branchId){
+      if(rev){
+        const r=rows.get(owner+':'+rev)??null;
+        return r&&r.state==='committed'&&r.path===p&&(!branchId||r.branchId===branchId)?r:null;
+      }
+      if(branchId!==null&&branchId!==undefined){
         const br=branches.get(branchKey(owner,p,branchId));
-        return br?rows.get(owner+':'+br.headRevision)??null:null;
+        if(br)return br.state==='active'?rows.get(owner+':'+br.headRevision)??null:null;
+        if(branchId!=='main')return null;
       }
       const h=heads.get(headKey(owner,p));
       return h?rows.get(owner+':'+h)??null:null;
@@ -137,14 +176,14 @@ function makeCloudFixture(){
       if(existing)return existing.state==='committed'?'committed':'OPERATION_PENDING';
       const h=heads.get(headKey(owner,b.path))??null;
       if(h!==b.expected)return 'REVISION_CONFLICT';
-      const r={owner,operation:b.id,path:b.path,revision:b.revision,parent:b.expected,hash:b.hash,size:b.size,branchId:'main',state:'reserved',tombstone:Boolean(b.tombstone),committedAt:new Date().toISOString()};
+      const r={owner,operation:b.id,path:b.path,revision:b.revision,parent:b.expected,hash:b.hash,size:b.size,branchId:'main',state:'reserved',tombstone:Boolean(b.tombstone),contentHash:b.contentHash??null,committedAt:new Date().toISOString(),tick:0};
       rows.set(owner+':'+b.id,r);rows.set(owner+':'+b.revision,r);
       return 'reserved';
     },
     async commit(owner,id){
       const r=rows.get(owner+':'+id);
       if(!r)return 'NOT_FOUND';
-      r.state='committed';r.committedAt=new Date().toISOString();
+      r.state='committed';r.committedAt=new Date().toISOString();r.tick=++tick;
       heads.set(headKey(owner,r.path),r.revision);
       branches.set(branchKey(owner,r.path,'main'),{branchId:'main',headRevision:r.revision,baseRevision:r.parent,state:'active',committedAt:r.committedAt});
       generation++;pointerSeq++;
@@ -157,38 +196,45 @@ function makeCloudFixture(){
       const br=branches.get(branchKey(owner,b.path,b.branchId));
       const brHead=br?.headRevision??(b.branchId==='main'?heads.get(headKey(owner,b.path))??null:null);
       if(b.crudOp==='11'&&brHead!==null)return 'ALREADY_EXISTS';
+      if(b.crudOp==='01'&&brHead===null&&!(b.branchId!=='main'&&b.expected!==null&&rows.has(owner+':'+b.expected)))return 'NOT_FOUND';
       if(brHead===null&&b.branchId!=='main'&&b.expected!==null){
         if(!rows.has(owner+':'+b.expected))return 'REVISION_CONFLICT';
       }else if(brHead!==b.expected){
         return 'REVISION_CONFLICT';
       }
-      const r={owner,operation:b.id,path:b.path,revision:b.revision,parent:b.expected,hash:b.hash,size:b.size,branchId:b.branchId,state:'reserved',tombstone:Boolean(b.tombstone),contentHash:b.contentHash??null,crudOp:b.crudOp??null,committedAt:new Date().toISOString()};
+      const r={owner,operation:b.id,path:b.path,revision:b.revision,parent:b.expected,hash:b.hash,size:b.size,branchId:b.branchId,state:'reserved',tombstone:Boolean(b.tombstone),contentHash:b.contentHash??null,crudOp:b.crudOp??null,committedAt:new Date().toISOString(),tick:0};
       rows.set(owner+':'+b.id,r);rows.set(owner+':'+b.revision,r);
       return 'reserved';
     },
-    async commitBranch(owner,id,deviceId=null){
-      if(deviceId&&devices.get(owner+':'+deviceId)?.revokedAt)return {state:'DEVICE_REVOKED'};
+    async commitBranch(owner,id,deviceId=null,tokenHash=null){
+      if(deviceId){
+        const chk=checkDevice(owner,deviceId,tokenHash,'user');
+        if(chk.err)return {state:chk.err};
+      }
       const r=rows.get(owner+':'+id);
       if(!r)return {state:'NOT_FOUND'};
-      r.state='committed';r.committedAt=new Date().toISOString();
+      r.state='committed';r.committedAt=new Date().toISOString();r.tick=++tick;
       branches.set(branchKey(owner,r.path,r.branchId),{branchId:r.branchId,headRevision:r.revision,baseRevision:r.parent,state:'active',committedAt:r.committedAt});
       if(r.branchId==='main')heads.set(headKey(owner,r.path),r.revision);
       generation++;pointerSeq++;
       if(deviceId){
-        if(!devices.has(owner+':'+deviceId))devices.set(owner+':'+deviceId,{deviceId,registeredSeq:pointerSeq-1,revokedAt:null});
         pointers.set(ptrKey(owner,deviceId,r.path),{deviceId,path:r.path,branchId:r.branchId,headRevision:r.revision,baselineRevision:r.revision,generation:pointerSeq,accountIntentGeneration:0});
       }
       return {state:'committed',revision:r.revision,branchId:r.branchId,committedAt:r.committedAt,tombstone:r.tombstone,pointerGeneration:pointerSeq};
     },
     async cancel(){return true;},
     async release(){return true;},
-    async registerDevice(owner,devId){
+    async registerDevice(owner,devId,tokenHash=null){
       const d=devices.get(owner+':'+devId);
       if(d?.revokedAt)return {state:'DEVICE_REVOKED',deviceId:devId};
-      if(d)return {state:'active',deviceId:devId,registeredSeq:d.registeredSeq};
-      const entry={deviceId:devId,registeredSeq:pointerSeq,revokedAt:null};
+      if(d?.tokenHash&&tokenHash!==d.tokenHash)return {state:'DEVICE_UNAUTHORIZED',deviceId:devId};
+      if(d){
+        if(!d.tokenHash&&tokenHash)d.tokenHash=tokenHash;
+        return {state:'active',deviceId:devId,registeredSeq:d.registeredSeq};
+      }
+      const entry={deviceId:devId,registeredSeq:pointerSeq,revokedAt:null,tokenHash:typeof tokenHash==='string'?tokenHash:null};
       devices.set(owner+':'+devId,entry);
-      return {state:'active',...entry};
+      return {state:'active',deviceId:devId,registeredSeq:entry.registeredSeq};
     },
     async revokeDevice(owner,devId){
       const d=devices.get(owner+':'+devId);
@@ -198,7 +244,7 @@ function makeCloudFixture(){
       return {state:'revoked',deviceId:devId};
     },
     async listDevices(owner){
-      return [...devices.entries()].filter(([k])=>k.startsWith(owner+':')).map(([,v])=>v);
+      return [...devices.entries()].filter(([k])=>k.startsWith(owner+':')).map(([,v])=>({deviceId:v.deviceId,registeredSeq:v.registeredSeq,revokedAt:v.revokedAt}));
     },
     async listBranches(owner,p,includeArchived=false){
       return [...branches.entries()].filter(([k,v])=>k.startsWith(owner+':'+p+':')&&(includeArchived||v.state==='active')).map(([,v])=>v);
@@ -211,13 +257,14 @@ function makeCloudFixture(){
     },
     async latestRevision(owner,p){return latestOf(owner,p);},
     async readAccountIntent(owner,p){return intents.get(headKey(owner,p))??null;},
-    async resolvePointer(owner,devId,p){
-      if(devices.get(owner+':'+devId)?.revokedAt)return {state:'DEVICE_REVOKED'};
+    async resolvePointer(owner,devId,p,tokenHash=null,actorRole='user'){
+      const chk=checkDevice(owner,devId,tokenHash,actorRole);
+      if(chk.err)return {state:chk.err};
       const lat=latestOf(owner,p);
       if(lat.erased)return {state:'PATH_ERASED',erased:true,pointer:null,latest:null,pendingIntent:null};
       const ptr=pointers.get(ptrKey(owner,devId,p))??null;
       const intent=intents.get(headKey(owner,p))??null;
-      const d=devices.get(owner+':'+devId);
+      const d=chk.dev;
       const pendingOp=intent?ops.get(intent.opId):null;
       const apply=Boolean(intent&&d&&d.registeredSeq<intent.intentGeneration&&intent.intentGeneration>(ptr?.generation??0)&&['committed','pending_devices','completed'].includes(pendingOp?.state));
       return {
@@ -227,7 +274,10 @@ function makeCloudFixture(){
       };
     },
     async planPointerOp(owner,req){
-      if(req.scope==='device'&&devices.get(owner+':'+req.deviceId)?.revokedAt)return {state:'DEVICE_REVOKED'};
+      if(req.scope==='device'){
+        const chk=checkDevice(owner,req.deviceId,req.tokenHash??null,req.actorRole??'user');
+        if(chk.err)return {state:chk.err};
+      }
       if(tombstones.has(headKey(owner,req.path)))return {state:'PATH_ERASED'};
       const lat=latestOf(owner,req.path);
       const targetBranch=req.opKind==='reset'?(lat.latest?.branchId??'main'):req.branchId;
@@ -240,21 +290,45 @@ function makeCloudFixture(){
       ops.set(req.id,{...req,owner,targetBranch,targetRevision,expectedGen,state:'preview',pendingDevices:[],confirmedDevices:[],failedDevices:[],expiresAt});
       return {state:'preview',planId:req.id,confirmRequired:true,expiresAt,preview:{scope:req.scope,opKind:req.opKind,path:req.path,targetBranch,targetRevision,expectedGeneration:expectedGen,devices:devs,newDeviceRule:'latest'}};
     },
-    async commitPointerOp(owner,planId,idemKey){
-      if(idemKey){
-        const prev=[...ops.values()].find(o=>o.owner===owner&&o.idempotencyKey===idemKey&&['pending_devices','completed'].includes(o.state));
-        if(prev)return {state:prev.state,idempotent:true,opId:prev.id,result:prev.result};
+    async commitPointerOp(owner,reqOrPlanId,idemKey=null){
+      const req=typeof reqOrPlanId==='string'?{planId:reqOrPlanId,idempotencyKey:idemKey}:reqOrPlanId;
+      const ik=req.idempotencyKey??null;
+      if(ik){
+        const prev=[...ops.values()].find(o=>o.owner===owner&&o.idempotencyKey===ik&&['pending_devices','completed'].includes(o.state));
+        if(prev){
+          if((req.actorId&&prev.actorId!==req.actorId)||(req.scope&&prev.scope!==req.scope)||(req.opKind&&prev.opKind!==req.opKind)||(req.path&&prev.path!==req.path)||(req.deviceId&&prev.deviceId!==req.deviceId)||(req.branchId&&prev.targetBranch!==req.branchId)){
+            return {state:'OPERATION_CONFLICT'};
+          }
+          return {state:prev.state,idempotent:true,opId:prev.id,result:prev.result};
+        }
       }
-      const op=ops.get(planId);
+      const op=ops.get(req.planId);
       if(!op||op.owner!==owner)return {state:'UNKNOWN_POINTER_PLAN'};
+      if(req.actorId&&op.actorId!==req.actorId)return {state:'PERMISSION_DENIED'};
+      if((req.scope&&op.scope!==req.scope)||(req.opKind&&op.opKind!==req.opKind)||(req.path&&op.path!==req.path)||(req.deviceId&&op.deviceId!==req.deviceId)){
+        return {state:'STALE_POINTER_PLAN',reason:'PREVIEW_MISMATCH'};
+      }
       if(['pending_devices','completed'].includes(op.state))return {state:op.state,idempotent:true,opId:op.id,result:op.result};
       if(op.state==='cancelled')return {state:'STALE_POINTER_PLAN'};
+      if(op.opKind==='select'){
+        if((req.branchId&&op.targetBranch!==req.branchId)||(req.revision&&op.targetRevision!==req.revision)){
+          return {state:'STALE_POINTER_PLAN',reason:'PREVIEW_TARGET_MISMATCH'};
+        }
+        const br=branches.get(branchKey(owner,op.path,op.targetBranch));
+        if(!br||br.state!=='active')return {state:'STALE_POINTER_PLAN'};
+        if(!req.revision&&br.headRevision!==op.targetRevision)return {state:'STALE_POINTER_PLAN',reason:'BRANCH_HEAD_CHANGED'};
+      }else{
+        const lat=latestOf(owner,op.path);
+        if((lat.latest?.revision??null)!==op.targetRevision)return {state:'STALE_POINTER_PLAN',reason:'LATEST_CHANGED'};
+      }
       if(op.scope==='device'){
+        const chk=checkDevice(owner,op.deviceId,req.tokenHash??null,req.actorRole??op.actorRole??'user');
+        if(chk.err)return {state:chk.err};
         const cur=pointers.get(ptrKey(owner,op.deviceId,op.path))?.generation??0;
         if(cur!==op.expectedGen)return {state:'STALE_POINTER_PLAN'};
         pointerSeq++;
         pointers.set(ptrKey(owner,op.deviceId,op.path),{deviceId:op.deviceId,path:op.path,branchId:op.targetBranch,headRevision:op.targetRevision,baselineRevision:op.targetRevision,generation:pointerSeq,accountIntentGeneration:0});
-        op.state='completed';op.idempotencyKey=idemKey;
+        op.state='completed';op.idempotencyKey=ik;
         op.result={opId:op.id,scope:'device',deviceId:op.deviceId,path:op.path,branchId:op.targetBranch,revision:op.targetRevision,generation:pointerSeq,state:'completed'};
         return op.result;
       }
@@ -263,23 +337,29 @@ function makeCloudFixture(){
       pointerSeq++;
       const pending=[...devices.entries()].filter(([k,v])=>k.startsWith(owner+':')&&!v.revokedAt&&v.registeredSeq<pointerSeq).map(([,v])=>v.deviceId);
       intents.set(headKey(owner,op.path),{path:op.path,targetBranch:op.targetBranch,targetRevision:op.targetRevision,opKind:op.opKind,intentGeneration:pointerSeq,opId:op.id});
-      op.intentGeneration=pointerSeq;op.idempotencyKey=idemKey;op.pendingDevices=[...pending];
+      op.intentGeneration=pointerSeq;op.idempotencyKey=ik;op.pendingDevices=[...pending];
       op.state=pending.length?'pending_devices':'completed';
       op.result={opId:op.id,scope:'account',path:op.path,branchId:op.targetBranch,revision:op.targetRevision,intentGeneration:pointerSeq,pendingDevices:[...pending],confirmedDevices:[],failedDevices:[],newDeviceRule:'latest',state:op.state};
       return op.result;
     },
-    async ackPointerOps(owner,devId,items=[]){
-      if(devices.get(owner+':'+devId)?.revokedAt)return {state:'DEVICE_REVOKED'};
+    async ackPointerOps(owner,devId,items=[],tokenHash=null){
+      const chk=checkDevice(owner,devId,tokenHash,'user');
+      if(chk.err)return {state:chk.err};
       for(const item of items){
         const op=ops.get(item.opId);
-        if(!op||op.owner!==owner||!op.pendingDevices.includes(devId))continue;
+        if(!op||op.owner!==owner||op.scope!=='account'||op.state!=='pending_devices'||!op.pendingDevices.includes(devId))continue;
+        if(item.applied){
+          if((Object.hasOwn(item,'branchId')&&item.branchId!==op.targetBranch)||(Object.hasOwn(item,'revision')&&item.revision!==op.targetRevision)){
+            return {state:'INVALID_REQUEST',reason:'ACK_TARGET_MISMATCH'};
+          }
+        }
         op.pendingDevices=op.pendingDevices.filter(d=>d!==devId);
         if(item.failed){if(!op.failedDevices.includes(devId))op.failedDevices.push(devId);}
         else{
           if(!op.confirmedDevices.includes(devId))op.confirmedDevices.push(devId);
           const pk=ptrKey(owner,devId,op.path),ptr=pointers.get(pk);
           if(item.applied&&op.intentGeneration>(ptr?.generation??0)){
-            pointers.set(pk,{deviceId:devId,path:op.path,branchId:item.branchId??op.targetBranch,headRevision:item.revision??op.targetRevision,baselineRevision:item.revision??op.targetRevision,generation:op.intentGeneration,accountIntentGeneration:op.intentGeneration});
+            pointers.set(pk,{deviceId:devId,path:op.path,branchId:op.targetBranch,headRevision:op.targetRevision,baselineRevision:op.targetRevision,generation:op.intentGeneration,accountIntentGeneration:op.intentGeneration});
           }
         }
         if(!op.pendingDevices.length)op.state='completed';
@@ -439,10 +519,11 @@ test('T25-T32: single-VP branch select isolation, 100x dedup, offline edit prese
     if((init?.method??'GET')==='GET'&&url.includes('/api/storage/block'))getCount++;
     return gateway(new Request(origin+url,{...init,headers:{...init?.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
   };
-  const sync=await createBlockSync(userA.id,{fetcher,openTrans:mem.openTrans,deviceId:'dev-a'});
+  const regDevA=await f.service.handlers['storage.device.register']({deviceId:'dev-a'},{actor:userA});
+  const sync=await createBlockSync(userA.id,{fetcher,openTrans:mem.openTrans,deviceId:'dev-a',deviceToken:regDevA.deviceToken});
   const vp='vp/chat/r1/doc.md';
   await sync.write(vp,new TextEncoder().encode('hello'));
-  await sync.push(vp,{deviceId:'dev-a'});
+  await sync.push(vp);
   const obs1=await sync.observe(vp);
   assert.equal(obs1.code,'001');
   getCount=0;
@@ -464,19 +545,19 @@ test('T35-T36/T39: Section 5.1 CLI, Diagnosis storage handlers, security & read-
   assert.equal(isLocalCommand('version pointer "vp/chat/r1/f1.md" -Device'),true);
   assert.equal(isLocalCommand('storage device list'),true);
 
-  const cli=createVersionCLI(async()=>userA.id,{fetcher,openTrans:mem.openTrans,deviceId:'dev-a',cloudAllowed:()=>true});
+  const regA=await f.service.handlers['storage.device.register']({deviceId:'dev-a'},{actor:userA});
+  const regB=await f.service.handlers['storage.device.register']({deviceId:'dev-b'},{actor:userA});
+  const cli=createVersionCLI(async()=>userA.id,{fetcher,openTrans:mem.openTrans,deviceId:'dev-a',deviceToken:regA.deviceToken,cloudAllowed:()=>true});
   const local=await createLocalStorageModel(userA.id,{openTrans:mem.openTrans,cloudEnabled:false});
   local.stage('chat/r1/messages/f1',{id:'f1',text:'v1'});
   await local.flush();
   await local.close();
 
-  // Seed cloud branches for dev-a and dev-b via storage service.
+  // Seed cloud branches for dev-a and dev-b via storage service with device tokens.
   const b1=new TextEncoder().encode('v1'),h1=await sha(b1);
   const b2=new TextEncoder().encode('v2'),h2=await sha(b2);
-  await f.service.handlers['storage.device.register']({deviceId:'dev-a'},{actor:userA});
-  await f.service.handlers['storage.device.register']({deviceId:'dev-b'},{actor:userA});
-  const c1=await f.service.handlers['storage.block.commit']({path:'vp/chat/r1/messages/f1',id:crypto.randomUUID(),hash:h1,bytes:b1,branchId:'main',deviceId:'dev-a',crudOp:'11'},{actor:userA});
-  const c2=await f.service.handlers['storage.block.commit']({path:'vp/chat/r1/messages/f1',id:crypto.randomUUID(),hash:h2,bytes:b2,expected:c1.revision,branchId:'cloud-alt',deviceId:'dev-b',crudOp:'01'},{actor:userA});
+  const c1=await f.service.handlers['storage.block.commit']({path:'vp/chat/r1/messages/f1',id:crypto.randomUUID(),hash:h1,bytes:b1,branchId:'main',deviceId:'dev-a',crudOp:'11'},{actor:userA,deviceToken:regA.deviceToken});
+  await f.service.handlers['storage.block.commit']({path:'vp/chat/r1/messages/f1',id:crypto.randomUUID(),hash:h2,bytes:b2,expected:c1.revision,branchId:'cloud-alt',deviceId:'dev-b',crudOp:'01'},{actor:userA,deviceToken:regB.deviceToken});
 
   // Device default pointer query & branch list accept vp/ with timestamp annotation.
   const ptrDev=await cli('version pointer "vp/chat/r1/messages/f1(1735689600)"');
@@ -490,7 +571,7 @@ test('T35-T36/T39: Section 5.1 CLI, Diagnosis storage handlers, security & read-
   const preview=await cli('version branch select "vp/chat/r1/messages/f1" cloud-alt -Account');
   assert.equal(preview.state,'preview');
   assert.equal(preview.confirmRequired,true);
-  assert.equal((await f.metadata.resolvePointer(userA.id,'dev-a','chat/r1/messages/f1')).pointer.branchId,'main');
+  assert.equal((await f.metadata.resolvePointer(userA.id,'dev-a','chat/r1/messages/f1',null,'admin')).pointer.branchId,'main');
 
   // Account select WITH -Confirm commits & reports pending_devices; status & cancel work.
   const committed=await cli('version branch select "vp/chat/r1/messages/f1" cloud-alt -Account -Confirm');
@@ -514,7 +595,7 @@ test('T35-T36/T39: Section 5.1 CLI, Diagnosis storage handlers, security & read-
   const revPreview=await cli('storage device revoke dev-b');
   assert.equal(revPreview.confirmRequired,true);
   await cli('storage device revoke dev-b -Confirm');
-  await assert.rejects(f.service.handlers['storage.pointer.get']({path:'vp/chat/r1/messages/f1',scope:'device',deviceId:'dev-b'},{actor:userA}),e=>e.code==='DEVICE_REVOKED');
+  await assert.rejects(f.service.handlers['storage.pointer.get']({path:'vp/chat/r1/messages/f1',scope:'device',deviceId:'dev-b'},{actor:userA,deviceToken:regB.deviceToken}),e=>e.code==='DEVICE_REVOKED');
 
   // Server Diagnosis storage commands enforce agent storage.read/storage.write scopes.
   const pwHash=await hashEdgePassword('independent-test-password-only');
@@ -538,12 +619,15 @@ test('T35-T36/T39: Section 5.1 CLI, Diagnosis storage handlers, security & read-
   await assert.rejects(async()=>rt.invoke('diagnosis.storage.pointer.get',{path:'vp/chat/r1/messages/f1',scope:'device',device:'dev-a'},{actor:admin}),e=>e.code==='INVALID_REQUEST');
 });
 
-test('multi-device A/B/C record-sync, W/D & D/W conflict preservation, permanent fence, and retention_purge job',async()=>{
-  const {prepareValue}=await import('./client/data/version.mjs');
+test('P0-01/P1-02/P0-03: real A/B/C auto-fork, W/W & D/D dedup, W/D & D/W conflicts, offline-5 Account switch, and crash-before-ACK',async()=>{
   const f=makeCloudFixture();
   const origin='https://cluster.example';
+  let getCount=0;
   const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:userA}:f.service.handlers[id](args,ctx)});
-  const fetcher=(url,init)=>gateway(new Request(origin+url,{...init,headers:{...init?.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  const fetcher=async(url,init)=>{
+    if((init?.method??'GET')==='GET'&&url.includes('/api/storage/block'))getCount++;
+    return gateway(new Request(origin+url,{...init,headers:{...init?.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  };
   const memA=makeMemoryTrans(),memB=makeMemoryTrans(),memC=makeMemoryTrans();
   const cfg=()=>({localFlushMs:10000,localSnapshotEvery:512,storageSyncMaxParallelVPs:4,storageOutboxBaseMs:1,storageOutboxMaxRetries:3});
   const localA=await createLocalStorageModel(userA.id,{openTrans:memA.openTrans,cloudEnabled:true,policy:cfg});
@@ -554,96 +638,265 @@ test('multi-device A/B/C record-sync, W/D & D/W conflict preservation, permanent
   const syncC=await createRecordSync(userA.id,localC,{openTrans:memC.openTrans,fetcher,policy:cfg,deviceId:'dev-c'});
 
   try{
-    const m1='chat/r1/messages/m1',m2='chat/r1/messages/m2',mSparse='chat/r1/messages/m-sparse';
-    // Register A, B, C cleanly.
-    await f.service.handlers['storage.device.register']({deviceId:'dev-a'},{actor:userA});
-    await f.service.handlers['storage.device.register']({deviceId:'dev-b'},{actor:userA});
-    await f.service.handlers['storage.device.register']({deviceId:'dev-c'},{actor:userA});
-
-    // A writes m1 ("from-A") and sibling m2 ("sibling-A") on main.
+    const m1='chat/r1/messages/m1',m2='chat/r1/messages/m2',mSame='chat/r1/messages/m-same';
+    const mWD='chat/r1/messages/m-wd',mDW='chat/r1/messages/m-dw',mDD='chat/r1/messages/m-dd';
+    // Normal user flow: Device A stages & flushes m1, m2, mSame, mWD, mDW, mDD.
     localA.stage(m1,{id:'m1',text:'from-A'});
     localA.stage(m2,{id:'m2',text:'sibling-A'});
+    localA.stage(mSame,{id:'m-same',text:'identical'});
+    localA.stage(mWD,{id:'m-wd',text:'base-wd'});
+    localA.stage(mDW,{id:'m-dw',text:'base-dw'});
+    localA.stage(mDD,{id:'m-dd',text:'base-dd'});
     await localA.flush();
     await syncA.flush({manual:true});
-    const revA=(await f.metadata.find(userA.id,m1,null,null,'main')).revision;
+    assert.equal((await localA.recordOutbox()).length,0);
 
-    // B commits branch cloud-b for m1 ("from-B") AND mSparse v1/v2.
-    const descB=new TextEncoder().encode(JSON.stringify({version:1,data:(await prepareValue({id:'m1',text:'from-B'})).data,blobs:[]}));
-    const revB=(await f.service.handlers['storage.block.commit']({path:'vp/'+m1,id:crypto.randomUUID(),hash:await sha(descB),bytes:descB,expected:revA,branchId:'cloud-b',deviceId:'dev-b',crudOp:'01'},{actor:userA})).revision;
-    const sp1=new TextEncoder().encode(JSON.stringify({version:1,data:(await prepareValue({id:'m-sparse',text:'sparse-old'})).data,blobs:[]}));
-    const sp1Rev=(await f.service.handlers['storage.block.commit']({path:'vp/'+mSparse,id:crypto.randomUUID(),hash:await sha(sp1),bytes:sp1,branchId:'main',deviceId:'dev-a',crudOp:'11'},{actor:userA})).revision;
-    const sp2=new TextEncoder().encode(JSON.stringify({version:1,data:(await prepareValue({id:'m-sparse',text:'sparse-new'})).data,blobs:[]}));
-    await f.service.handlers['storage.block.commit']({path:'vp/'+mSparse,id:crypto.randomUUID(),hash:await sha(sp2),bytes:sp2,expected:sp1Rev,branchId:'cloud-sp',deviceId:'dev-b',crudOp:'01'},{actor:userA});
-
-    // A and B both hold valid independent pointers (main vs cloud-b).
-    assert.equal((await f.metadata.resolvePointer(userA.id,'dev-a',m1)).pointer.branchId,'main');
-    assert.equal((await f.metadata.resolvePointer(userA.id,'dev-b',m1)).pointer.branchId,'cloud-b');
-
-    // Device C has not visited m1 or mSparse yet (sparse rule: zero local pointers).
-    assert.equal(await localC.filePointer(m1),null);
-    assert.equal(await localC.filePointer(mSparse),null);
-
-    // Cold Device C resolves Latest Pointer on m1 (revB on cloud-b) via resolvePointer.
-    const cInit=await f.metadata.resolvePointer(userA.id,'dev-c',m1);
-    assert.equal(cInit.state,'uninitialized');
-    assert.equal(cInit.latest.revision,revB);
-
-    // Account select preview for m1 -> cloud-b creates zero mutations.
-    const prev=await f.service.handlers['storage.pointer.select']({path:'vp/'+m1,branchId:'cloud-b',scope:'account',confirm:false},{actor:userA});
-    assert.equal(prev.state,'preview');
-    assert.equal((await f.metadata.resolvePointer(userA.id,'dev-a',m1)).pointer.branchId,'main');
-
-    // Confirm Account select -> A makes uncommitted offline edit before reconciling!
-    const acc=await f.service.handlers['storage.pointer.select']({path:'vp/'+m1,branchId:'cloud-b',scope:'account',plan:prev.planId,confirm:true,idempotencyKey:'idem-abc-1'},{actor:userA});
-    assert.equal(acc.state,'pending_devices');
-    localA.stage(m1,{id:'m1',text:'offline-A'});
+    // Pull baseline mWD, mDW, mDD on B, then go "offline" and produce divergent/identical edits.
+    await syncB.pullRecord(mWD);
+    await syncB.pullRecord(mDW);
+    await syncB.pullRecord(mDD);
+    // A edits mWD, deletes mDW and mDD.
+    localA.stage(mWD,{id:'m-wd',text:'A-writes-wd'});
+    localA.stageDeletes([mDW,mDD]);
     await localA.flush();
+    await syncA.flush({manual:true});
+    // B concurrently edits m1 (different -> auto-fork), mSame (identical -> 111->001 dedup),
+    // deletes mWD (W/D -> auto-fork), edits mDW (D/W -> auto-fork), deletes mDD (D/D -> 111->001 dedup).
+    localB.stage(m1,{id:'m1',text:'from-B'});
+    localB.stage(mSame,{id:'m-same',text:'identical'});
+    localB.stageDeletes([mWD,mDD]);
+    localB.stage(mDW,{id:'m-dw',text:'B-writes-dw'});
+    await localB.flush();
+    await syncB.flush({manual:true});
+    assert.equal((await localB.recordOutbox()).length,0,'auto-fork and dedup must drain outbox cleanly');
+
+    const b1=(await f.metadata.listBranches(userA.id,m1)).map(b=>b.branchId);
+    const bSame=(await f.metadata.listBranches(userA.id,mSame)).map(b=>b.branchId);
+    const bWD=(await f.metadata.listBranches(userA.id,mWD)).map(b=>b.branchId);
+    const bDW=(await f.metadata.listBranches(userA.id,mDW)).map(b=>b.branchId);
+    const bDD=(await f.metadata.listBranches(userA.id,mDD)).map(b=>b.branchId);
+    assert.ok(b1.includes('main')&&b1.some(id=>id.startsWith('branch-dev-b-')),`expected auto-fork on m1, got ${b1}`);
+    assert.deepEqual(bSame,['main'],'W/W identical content must deduplicate with zero secondary branches');
+    assert.ok(bWD.includes('main')&&bWD.some(id=>id.startsWith('branch-dev-b-')),`expected auto-fork on W/D, got ${bWD}`);
+    assert.ok(bDW.includes('main')&&bDW.some(id=>id.startsWith('branch-dev-b-')),`expected auto-fork on D/W, got ${bDW}`);
+    assert.deepEqual(bDD,['main'],'D/D duplicate tombstone must deduplicate with zero secondary branches');
+    assert.equal((await localB.readRecord(mDW)).value.text,'B-writes-dw','D/W must preserve local write without silent wipe');
+
+    const b1Branch=b1.find(id=>id.startsWith('branch-dev-b-'));
+    const revB=(await f.metadata.find(userA.id,m1,null,null,b1Branch)).revision;
+
+    // Cold Device C pulls m1 via real pullRecord (gets Latest "from-B"), m2 remains sparse (null), revisit GET=0.
+    assert.equal(await localC.filePointer(m1),null);
+    getCount=0;
+    const cVal=await syncC.pullRecord(m1);
+    assert.equal(cVal.text,'from-B');
+    assert.equal(await localC.filePointer(m2),null);
+    getCount=0;
+    const cAgain=await syncC.pullRecord(m1);
+    assert.equal(cAgain.text,'from-B');
+    assert.equal(getCount,0,'revisit of synced 001 VP must issue 0 block GETs');
+
+    // P0-03: Device A performs 5 offline local edits (localSeq >> cloudGeneration), then Account switches m1 -> b1Branch!
+    for(let i=1;i<=5;i++){
+      localA.stage(m1,{id:'m1',text:'offline-A-'+i});
+      await localA.flush();
+    }
+    const ptrABefore=await localA.filePointer(m1);
+    assert.ok(ptrABefore.localSeq>=5);
+    const prev=await f.service.handlers['storage.pointer.select']({path:'vp/'+m1,branchId:b1Branch,scope:'account',confirm:false},{actor:userA});
+    assert.equal(prev.state,'preview');
+    assert.equal((await f.metadata.resolvePointer(userA.id,'dev-a',m1,null,'admin')).pointer.branchId,'main');
+    const acc=await f.service.handlers['storage.pointer.select']({path:'vp/'+m1,branchId:b1Branch,scope:'account',plan:prev.planId,confirm:true,idempotencyKey:'idem-abc-1'},{actor:userA});
+    assert.equal(acc.state,'pending_devices');
     await syncA.reconcilePointerIntents();
-    const branchesA=(await localA.fileBranches(m1)).branches;
-    assert.ok(branchesA.some(b=>b.branchId.startsWith('local-')),'offline edit must be preserved in local-* branch');
+    const ptrAAfter=await localA.filePointer(m1);
+    assert.equal(ptrAAfter.branchId,b1Branch);
+    assert.equal(ptrAAfter.accountIntentGeneration,acc.intentGeneration);
     assert.equal((await localA.readRecord(m1)).value.text,'from-B');
     assert.equal((await localA.readRecord(m2)).value.text,'sibling-A');
+    assert.equal((await localA.recordOutbox()).some(e=>e.path==='virtual path/'+m1),false,'superseded outbox must clear');
+    const branchesA=(await localA.fileBranches(m1)).branches;
+    assert.ok(branchesA.some(b=>b.branchId.startsWith('local-')),'edit #5 must be preserved in local-* branch');
+    assert.equal((await localA.verify()).integrity,'PASS');
 
-    // Account select mSparse -> main (older sp1Rev), Device C ACKs without visiting (sparse), op completes,
-    // then Device C visits mSparse later and STILL receives the confirmed Account intent!
-    const spPrev=await f.service.handlers['storage.pointer.select']({path:'vp/'+mSparse,branchId:'main',scope:'account',confirm:false},{actor:userA});
-    const spAcc=await f.service.handlers['storage.pointer.select']({path:'vp/'+mSparse,branchId:'main',scope:'account',plan:spPrev.planId,confirm:true,idempotencyKey:'idem-sp-1'},{actor:userA});
-    await syncC.reconcilePointerIntents();
-    assert.equal(await localC.filePointer(mSparse),null); // Stayed sparse!
-    await f.metadata.ackPointerOps(userA.id,'dev-a',[{opId:spAcc.opId,applied:false}]);
-    await f.metadata.ackPointerOps(userA.id,'dev-b',[{opId:spAcc.opId,applied:false}]);
-    const spLater=await f.metadata.resolvePointer(userA.id,'dev-c',mSparse);
-    assert.equal(spLater.state,'pending_intent');
-    assert.equal(spLater.pendingIntent.branchId,'main');
-    assert.equal(spLater.pendingIntent.revision,sp1Rev);
+    // Crash-before-ACK idempotency: replay reconcilePointerIntents with same pending op -> stays on b1Branch without duplicating local-*.
+    await syncA.reconcilePointerIntents();
+    assert.equal((await localA.readRecord(m1)).value.text,'from-B');
+    assert.equal((await localA.verify()).integrity,'PASS');
 
-    // W/D & D/W conflict branch preservation (tombstone:true and tombstone:false) + permanent fence override.
-    const wdRev='c'.repeat(64),dwRev='d'.repeat(64);
-    assert.equal(await localA.preserveFileConflict(m2,{revisionId:wdRev,tombstone:true,value:null}),true);
-    assert.equal(await localA.preserveFileConflict(m2,{revisionId:dwRev,tombstone:false,value:{id:'m2',text:'reborn'}}),true);
-    assert.equal((await localA.readRecord(m2)).value.text,'sibling-A');
-    assert.equal((await localA.fileBranches(m2)).branches.filter(b=>b.branchId==='cloud-'+wdRev||b.branchId==='cloud-'+dwRev).length,2);
-    f.tombstones.set(userA.id+':'+m2,true);
-    assert.equal((await f.metadata.resolvePointer(userA.id,'dev-a',m2)).state,'PATH_ERASED');
-    await assert.rejects(f.service.handlers['storage.block.commit']({path:'vp/'+m2,id:crypto.randomUUID(),hash:await sha(descB),bytes:descB,branchId:'main',deviceId:'dev-a',crudOp:'01'},{actor:userA}),e=>e.code==='PATH_ERASED');
-
-    // retention.purge rejects non-admin user actor, allows internal & admin, and runs via storage-jobs runner.
+    // Retention purge RBAC & job runner.
     await assert.rejects(f.service.handlers['storage.retention.purge']({accountId:userA.id},{actor:userA}),e=>e.code==='PERMISSION_DENIED');
     const purgedAdmin=await f.service.handlers['storage.retention.purge']({accountId:userA.id,retentionHours:24},{actor:admin});
     assert.equal(purgedAdmin.purged,1);
     let claimed=false;
     const runner=createStorageJobRunner({
-      call:async(id,args,ctx)=>{
+      call:async(id,args)=>{
         if(id==='storage.job.claim'){if(claimed)return null;claimed=true;return {id:'j-ret',principalId:userA.id,kind:'retention_purge',revision:1,checkpoint:{retentionHours:24}};}
         if(id==='storage.retention.purge')return f.service.handlers['storage.retention.purge'](args,{});
         if(id==='storage.job.save')return {id:args.id,state:args.state};
       }
     });
-    const runRes=await runner({maxJobs:2});
-    assert.equal(runRes.results[0].state,'completed');
+    assert.equal((await runner({maxJobs:2})).results[0].state,'completed');
+    assert.ok(revB);
   }finally{
     await syncA.close();await syncB.close();await syncC.close();
     await localA.close();await localB.close();await localC.close();
   }
+});
+
+test('P0-02: selectFileBranch, mergeFileBranch, and restoreFileRevision preserve global chain integrity and backup roundtrip',async()=>{
+  const mem=makeMemoryTrans();
+  const local=await createLocalStorageModel(userA.id,{openTrans:mem.openTrans,cloudEnabled:false});
+  try{
+    const vp='chat/r1/messages/m1',rev='e'.repeat(64);
+    local.stage('agents/r1',{id:'r1',name:'Room 1'});
+    local.stage(vp,{id:'m1',text:'v1',persistOrder:0});await local.flush();
+    const firstRev=(await local.filePointer(vp)).headRevision;
+    local.stage(vp,{id:'m1',text:'v2',persistOrder:0});await local.flush();
+    await local.preserveFileConflict(vp,{revisionId:rev,branchId:'cloud-alt',value:{id:'m1',text:'alt',persistOrder:0}});
+    await local.selectFileBranch(vp,'cloud-alt',{confirm:true});
+    assert.equal((await local.readRecord(vp)).value.text,'alt');
+    assert.equal((await local.verify()).integrity,'PASS');
+    await local.selectFileBranch(vp,'main',{confirm:true});
+    assert.equal((await local.readRecord(vp)).value.text,'v2');
+    assert.equal((await local.verify()).integrity,'PASS');
+    await local.restoreFileRevision(vp,firstRev,{confirm:true});
+    assert.equal((await local.readRecord(vp)).value.text,'v1');
+    assert.equal((await local.verify()).integrity,'PASS');
+    await local.mergeFileBranch(vp,'cloud-alt',{confirm:true});
+    assert.equal((await local.readRecord(vp)).value.text,'alt');
+    assert.equal((await local.verify()).integrity,'PASS');
+    const bk=await local.download(['virtual path/chat/r1/']);
+    const mem2=makeMemoryTrans();
+    const dst=await createLocalStorageModel(userA.id,{openTrans:mem2.openTrans,cloudEnabled:false});
+    try{
+      const plan=await dst.uploadrecover(bk.file);
+      await dst.uploadrecover(bk.file,{confirm:true,expectedHash:plan.hash,expectedGeneration:plan.generation});
+      assert.equal((await dst.verify()).integrity,'PASS');
+      assert.equal((await dst.readRecord(vp)).value.text,'alt');
+    }finally{await dst.close();}
+  }finally{await local.close();}
+});
+
+test('P0-04 & P1-01: forged device/token/confirm/ACK rejected and unknown/archived branch never falls back to main',async()=>{
+  const f=makeCloudFixture();
+  const b1=new TextEncoder().encode('hello'),h1=await sha(b1);
+  const reg=await f.service.handlers['storage.device.register']({deviceId:'dev-a'},{actor:userA});
+  await assert.rejects(f.service.handlers['storage.device.register']({deviceId:'dev-a',deviceToken:'x'.repeat(43)},{actor:userA}),e=>e.code==='DEVICE_UNAUTHORIZED');
+  await assert.rejects(f.service.handlers['storage.block.commit']({path:'vp/files/a.md',id:crypto.randomUUID(),hash:h1,bytes:b1,branchId:'main',deviceId:'dev-ghost',crudOp:'11'},{actor:userA,deviceToken:reg.deviceToken}),e=>e.code==='DEVICE_UNREGISTERED');
+  await assert.rejects(f.service.handlers['storage.block.commit']({path:'vp/files/a.md',id:crypto.randomUUID(),hash:h1,bytes:b1,branchId:'main',deviceId:'dev-a',crudOp:'11'},{actor:userA,deviceToken:'y'.repeat(43)}),e=>e.code==='DEVICE_UNAUTHORIZED');
+  await assert.rejects(f.service.handlers['storage.pointer.get']({path:'vp/files/a.md',scope:'device',deviceId:'dev-a'},{actor:userA}),e=>e.code==='DEVICE_UNAUTHORIZED');
+  const c1=await f.service.handlers['storage.block.commit']({path:'vp/files/a.md',id:crypto.randomUUID(),hash:h1,bytes:b1,branchId:'main',deviceId:'dev-a',crudOp:'11'},{actor:userA,deviceToken:reg.deviceToken});
+  const b2=new TextEncoder().encode('alt'),h2=await sha(b2);
+  const c2=await f.service.handlers['storage.block.commit']({path:'vp/files/a.md',id:crypto.randomUUID(),hash:h2,bytes:b2,expected:c1.revision,branchId:'cloud-alt',deviceId:'dev-a',crudOp:'01'},{actor:userA,deviceToken:reg.deviceToken});
+  // P1-01: missing & archived secondary branch return null / NOT_FOUND (never main!).
+  assert.equal(await f.metadata.find(userA.id,'files/a.md',null,null,'missing-br'),null);
+  await f.service.handlers['storage.file.branch.archive']({path:'vp/files/a.md',branchId:'cloud-alt',action:'archive'},{actor:userA});
+  await assert.rejects(f.service.handlers['storage.block.read']({path:'vp/files/a.md',branchId:'cloud-alt'},{actor:userA}),e=>e.code==='NOT_FOUND');
+  await f.service.handlers['storage.file.branch.archive']({path:'vp/files/a.md',branchId:'cloud-alt',action:'recover'},{actor:userA});
+  // Full confirm verification rejects mismatched path/branch/actor.
+  const prev=await f.service.handlers['storage.pointer.select']({path:'vp/files/a.md',branchId:'cloud-alt',scope:'account',confirm:false},{actor:userA});
+  await assert.rejects(f.service.handlers['storage.pointer.select']({path:'vp/files/other.md',branchId:'cloud-alt',scope:'account',plan:prev.planId,confirm:true},{actor:userA}),e=>e.code==='STALE_POINTER_PLAN');
+  await assert.rejects(f.service.handlers['storage.pointer.select']({path:'vp/files/a.md',branchId:'main',scope:'account',plan:prev.planId,confirm:true},{actor:userA}),e=>e.code==='STALE_POINTER_PLAN');
+  await assert.rejects(f.service.handlers['storage.pointer.select']({path:'vp/files/a.md',branchId:'cloud-alt',scope:'account',plan:prev.planId,confirm:true},{actor:userB}),e=>e.code==='UNKNOWN_POINTER_PLAN');
+  await assert.rejects(f.service.handlers['storage.pointer.select']({path:'vp/files/a.md',branchId:'cloud-alt',scope:'account',plan:prev.planId,confirm:true,accountId:userA.id},{actor:userB}),e=>e.code==='PERMISSION_DENIED');
+  await f.service.handlers['storage.pointer.select']({path:'vp/files/a.md',branchId:'cloud-alt',scope:'account',plan:prev.planId,confirm:true,idempotencyKey:'idem-ok'},{actor:userA});
+  // Forged ACK branch/revision rejected.
+  await assert.rejects(f.service.handlers['storage.pointer.ack']({deviceId:'dev-a',ops:[{opId:prev.planId,applied:true,branchId:'main',revision:c1.revision}]},{actor:userA,deviceToken:reg.deviceToken}),e=>e.code==='INVALID_REQUEST');
+  assert.ok(c2.revision);
+});
+
+test('P0-06: >2,100 file DAGs and device pointers are paginated cleanly during checkpoint GC and permanentErase',async()=>{
+  const mem=makeMemoryTrans();
+  const local=await createLocalStorageModel(userA.id,{openTrans:mem.openTrans,cloudEnabled:false,policy:()=>({localFlushMs:10000,localSnapshotEvery:1})});
+  try{
+    // Seed 2,105 DAG entries & Device Pointers protecting a retained value hash at index 2104 (past old 2,000 cap).
+    local.stage('files/target-tail.md',{id:'tail',text:'must-survive-gc'});
+    await local.flush();
+    const tailPtr=await local.filePointer('files/target-tail.md');
+    const tailDag=await local.fileDagGet?.('files/target-tail.md')??mem.fileDag.get('files/target-tail.md');
+    const tailValHash=tailDag.nodes[tailPtr.headRevision].valueHash;
+    assert.ok(mem.values.has(tailValHash));
+    // Re-key tail under 'files/z-tail-2105.md' (last lexicographically) and archive main branch to trigger full GC.
+    for(let i=0;i<2104;i++){
+      const p='files/pad-'+String(i).padStart(4,'0')+'.md';
+      const r=String(i).padStart(64,'0');
+      mem.fileDag.set(p,{path:p,branches:{main:{head:r,base:null,state:'active',updatedAt:1}},nodes:{[r]:{revisionId:r,parentRevisionId:null,valueHash:null,tombstone:true}}});
+      mem.devPtr.set(p,{deviceId:'dev-a',path:p,branchId:'main',headRevision:r,baselineRevision:r,cloudGeneration:0,generation:0,localSeq:0,pinned:false});
+    }
+    const zRev='f'.repeat(64),zPath='files/z-tail-2105.md';
+    mem.fileDag.set(zPath,{path:zPath,branches:{'cloud-keep':{head:zRev,base:null,state:'active',updatedAt:1}},nodes:{[zRev]:{revisionId:zRev,parentRevisionId:null,valueHash:tailValHash,tombstone:false}}});
+    mem.devPtr.set(zPath,{deviceId:'dev-a',path:zPath,branchId:'cloud-keep',headRevision:zRev,baselineRevision:zRev,cloudGeneration:0,generation:0,localSeq:0,pinned:true});
+    // Remove 'files/target-tail.md' from live refs so only z-tail-2105's secondary branch protects tailValHash.
+    local.stageDeletes(['files/target-tail.md']);
+    await local.flush();
+    // Create and archive a competing global branch to force full mark-and-sweep GC.
+    const raw=await mem.openTrans();
+    const {meta}=await raw.state({metadataOnly:true});
+    meta.branches['old-archived']={head:meta.head,state:'ARCHIVED'};
+    await raw.apply(meta.generation,{meta});
+    raw.close();
+    local.stage('files/trigger-gc.md',{id:'gc',text:'now'});
+    await local.flush();
+    assert.equal(mem.values.has(tailValHash),true,'GC must paginate beyond 2,000 DAGs/pointers and protect item #2105');
+    await local.permanentErase(['virtual path/files/z-tail-2105.md']);
+    assert.equal(mem.fileDag.has(zPath),false);
+    assert.equal(mem.devPtr.has(zPath),false);
+  }finally{await local.close();}
+});
+
+test('P1-03: CLI version branch archive/recover, select -Device, and pointer reset -Device unify local and cloud',async()=>{
+  const f=makeCloudFixture(),mem=makeMemoryTrans(),origin='https://cluster.example';
+  const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:userA}:f.service.handlers[id](args,ctx)});
+  const fetcher=(url,init)=>gateway(new Request(origin+url,{...init,headers:{...init?.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  const regA=await f.service.handlers['storage.device.register']({deviceId:'dev-a'},{actor:userA});
+  const regB=await f.service.handlers['storage.device.register']({deviceId:'dev-b'},{actor:userA});
+  const {prepareValue}=await import('./client/data/version.mjs');
+  const vp='chat/r1/messages/cli1';
+  const d1=new TextEncoder().encode(JSON.stringify({version:1,data:(await prepareValue({id:'cli1',text:'main-v1'})).data,blobs:[]}));
+  const d2=new TextEncoder().encode(JSON.stringify({version:1,data:(await prepareValue({id:'cli1',text:'alt-v2'})).data,blobs:[]}));
+  const c1=await f.service.handlers['storage.block.commit']({path:'vp/'+vp,id:crypto.randomUUID(),hash:await sha(d1),bytes:d1,branchId:'main',deviceId:'dev-a',crudOp:'11'},{actor:userA,deviceToken:regA.deviceToken});
+  await f.service.handlers['storage.block.commit']({path:'vp/'+vp,id:crypto.randomUUID(),hash:await sha(d2),bytes:d2,expected:c1.revision,branchId:'cloud-alt',deviceId:'dev-b',crudOp:'01'},{actor:userA,deviceToken:regB.deviceToken});
+  const cli=createVersionCLI(async()=>userA.id,{fetcher,openTrans:mem.openTrans,deviceId:'dev-a',deviceToken:regA.deviceToken,cloudAllowed:()=>true});
+  const sel=await cli('version branch select "vp/'+vp+'" cloud-alt -Device -Confirm');
+  assert.equal(sel.local.branchId,'cloud-alt');
+  assert.equal(sel.cloud.branchId,'cloud-alt');
+  const arch=await cli('version branch archive "vp/'+vp+'" cloud-alt -Confirm');
+  assert.equal(arch.cloud.state,'archived');
+  assert.equal(arch.local.state,'archived');
+  const rec=await cli('version branch recover "vp/'+vp+'" cloud-alt -Confirm');
+  assert.equal(rec.cloud.state,'active');
+  assert.equal(rec.local.state,'active');
+  const rst=await cli('version pointer reset "vp/'+vp+'" -Device -Confirm');
+  assert.equal(rst.cloud.branchId,'cloud-alt');
+  assert.equal(rst.local.branchId,'cloud-alt');
+});
+
+test('P1-04: single VP retryable TIMEOUT isolates failure so sibling VPs complete in the same flush',async()=>{
+  const f=makeCloudFixture(),mem=makeMemoryTrans(),origin='https://cluster.example';
+  const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:userA}:f.service.handlers[id](args,ctx)});
+  let timedOut=false;
+  const fetcher=async(url,init)=>{
+    if(url.endsWith('/api/storage/block')&&init?.method==='POST'){
+      const p=decodeURIComponent(init.headers?.['X-CC-Path']??'');
+      if(p.endsWith('/vp-0')&&!timedOut){
+        timedOut=true;
+        return new Response(JSON.stringify({code:'TIMEOUT'}),{status:408,headers:{'Content-Type':'application/json'}});
+      }
+    }
+    return gateway(new Request(origin+url,{...init,headers:{...init?.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  };
+  const cfg=()=>({localFlushMs:10000,localSnapshotEvery:512,storageSyncMaxParallelVPs:4,storageOutboxBaseMs:1,storageOutboxMaxRetries:3});
+  const local=await createLocalStorageModel(userA.id,{openTrans:mem.openTrans,cloudEnabled:true,policy:cfg});
+  const sync=await createRecordSync(userA.id,local,{openTrans:mem.openTrans,fetcher,policy:cfg,deviceId:'dev-a'});
+  try{
+    for(let i=0;i<=10;i++)local.stage('chat/r1/messages/vp-'+i,{id:'vp-'+i,text:'ok-'+i});
+    await local.flush();
+    await sync.flush({manual:true});
+    assert.equal(timedOut,true);
+    const remaining=(await local.recordOutbox()).map(e=>e.path);
+    assert.deepEqual(remaining,['virtual path/chat/r1/messages/vp-0']);
+    for(let i=1;i<=10;i++)assert.ok(await f.metadata.find(userA.id,'chat/r1/messages/vp-'+i,null,null,'main'));
+  }finally{await sync.close();await local.close();}
 });
 

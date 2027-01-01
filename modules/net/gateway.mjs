@@ -1,6 +1,6 @@
 import {storageProtocol} from '../../contracts/public/storage-apis.mjs';
 import {readTelemetry} from './telemetry.mjs';
-const names={visitor:'__Host-cc_visitor',user:'__Host-cc_user',oauth:'__Host-cc_oauth'};
+const names={visitor:'__Host-cc_visitor',user:'__Host-cc_user',oauth:'__Host-cc_oauth',device:'__Host-cc_device'};
 const cookies=req=>Object.fromEntries((req.headers.get('cookie')||'').split(';').map(s=>s.trim().split('=')).filter(([k,v])=>Object.values(names).includes(k)&&/^[A-Za-z0-9_-]{43}$/.test(v??'')));
 const set=(name,value,age)=>name+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+Math.max(0,Math.floor(age));
 const storageError=(code)=>Object.assign(Error(code),{code});
@@ -35,7 +35,9 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
         if(!principal||principal.type==='blacklist'||(req.headers.has('X-CC-Identity')&&req.headers.get('X-CC-Identity')!==principal.id)){
           return response(403,{code:'PERMISSION_DENIED'});
         }
-        const sc={...ctx,actor:principal};
+        const rawDevTok=req.headers.get('X-CC-Device-Token')||jar[names.device]||null;
+        const deviceToken=typeof rawDevTok==='string'&&/^[A-Za-z0-9_-]{32,128}$/.test(rawDevTok)?rawDevTok:null;
+        const sc={...ctx,actor:principal,deviceToken};
         const op=url.pathname.slice('/api/storage/'.length);
         const readJson=async(max=65536)=>{
           let data;
@@ -130,7 +132,10 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
             };
             if(Object.hasOwn(jsonRoutes,op)){
               const [apiId,maxBytes]=jsonRoutes[op];
-              return response(200,await invoke(apiId,await readJson(maxBytes),sc));
+              const result=await invoke(apiId,await readJson(maxBytes),sc);
+              const extra=op==='device/register'&&result?.deviceToken
+                ?{'Set-Cookie':set(names.device,result.deviceToken,31536000)}:{};
+              return response(200,result,extra);
             }
           }
           return response(404,{code:'NOT_FOUND'});
@@ -139,6 +144,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
             INVALID_REQUEST:400,INVALID_PATH:400,INVALID_BRANCH:400,FILE_SCOPE_REQUIRED:400,
             INVALID_MANIFEST:400,INVALID_BACKUP:400,INVALID_REVISION:400,BACKUP_LIMIT:413,
             BODY_LIMIT:413,PERMISSION_DENIED:403,QUOTA_UNAVAILABLE:403,DEVICE_REVOKED:403,
+            DEVICE_UNREGISTERED:403,DEVICE_UNAUTHORIZED:403,
             QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,ALREADY_EXISTS:409,
             OPERATION_PENDING:409,OPERATION_EXPIRED:409,INDEX_SNAPSHOT_EXPIRED:409,
             STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,STALE_POINTER_PLAN:409,

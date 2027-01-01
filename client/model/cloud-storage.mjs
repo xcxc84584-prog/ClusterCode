@@ -7,13 +7,30 @@ async function sha256Hex(bytes){
 
 // Shared across clients in this document, bounded and keyed by verified account.
 const cooldowns=new Map();
+const deviceTokens=new Map();
 function retryMs(response){
   const value=response.headers?.get?.('retry-after');
   const seconds=Number(value);
   return value&&Number.isFinite(seconds)?Math.min(60000,Math.max(1000,seconds*1000)):5000;
 }
-export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={}){
+function rememberDeviceToken(identityId,devId,token){
+  if(!devId||typeof token!=='string'||!/^[A-Za-z0-9_-]{32,128}$/.test(token))return;
+  const key=(identityId??'anonymous')+':'+devId;
+  if(!deviceTokens.has(key)&&deviceTokens.size>=128)deviceTokens.delete(deviceTokens.keys().next().value);
+  deviceTokens.set(key,token);
+}
+function recallDeviceToken(identityId,devId){
+  if(!devId)return null;
+  return deviceTokens.get((identityId??'anonymous')+':'+devId)??null;
+}
+export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,deviceId:defaultDeviceId=null,deviceToken:initialDeviceToken=null}={}){
   const identityHeaders=identityId?{'X-CC-Identity':identityId}:{};
+  if(defaultDeviceId&&initialDeviceToken)rememberDeviceToken(identityId,defaultDeviceId,initialDeviceToken);
+  const deviceHeaders=(devId,explicitToken=null)=>{
+    const id=devId??defaultDeviceId;
+    const tok=explicitToken??recallDeviceToken(identityId,id);
+    return tok?{'X-CC-Device-Token':tok}:{};
+  };
   async function request(route,options,decode,{readOnly=false}={}){
     const lane=/^(jobs(?:\?|$)|usage$|file\/delete$|device\/|pointer\/)/.test(route)?'control':'bulk';
     const key=(identityId??'anonymous')+':'+lane,time=Date.now();
@@ -47,15 +64,17 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
   }
 
 
-  async function json(route,body,signal){
+  async function json(route,body,signal,{deviceId=null,deviceToken=null}={}){
     return request(route,{
       method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',signal,
-      headers:{...identityHeaders,...(body===undefined?{}:{'Content-Type':'application/json'})},
+      headers:{...identityHeaders,...deviceHeaders(deviceId,deviceToken),...(body===undefined?{}:{'Content-Type':'application/json'})},
       ...(body===undefined?{}:{body:JSON.stringify(body)})
     },response=>response.json(),{readOnly:body===undefined||['index','head','manifest/read','lru/plan','file/download','file/branches','file/latest','pointer/get','device/list','pointer/op'].includes(route)});
   }
 
   return {
+    setDeviceToken:(devId,token)=>rememberDeviceToken(identityId,devId??defaultDeviceId,token),
+
     usage:({signal}={})=>json('usage',undefined,signal),
 
     page:(prefix='virtual path/',{after=null,limit=storageProtocol.defaultPage,generation=null,chronological=false,signal}={})=>{
@@ -65,7 +84,7 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
 
     head:(path,{branchId=null,deviceId=null,signal}={})=>{
       storagePath(path);
-      return json('head',{path,...(branchId?{branchId}:{}),...(deviceId?{deviceId}:{})},signal);
+      return json('head',{path,...(branchId?{branchId}:{}),...(deviceId?{deviceId}:{})},signal,{deviceId});
     },
 
     state:syncState,
@@ -90,7 +109,12 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
 
     finalizeDirect:(uploadId,{signal}={})=>json('direct/finalize',{uploadId},signal),
 
-    registerDevice:(deviceId,{signal}={})=>json('device/register',{deviceId},signal),
+    async registerDevice(deviceId,{deviceToken=null,signal}={}){
+      const tok=deviceToken??recallDeviceToken(identityId,deviceId);
+      const res=await json('device/register',{deviceId,...(tok?{deviceToken:tok}:{})},signal,{deviceId,deviceToken:tok});
+      if(res?.deviceToken)rememberDeviceToken(identityId,deviceId,res.deviceToken);
+      return res;
+    },
     revokeDevice:(deviceId,{accountId=null,signal}={})=>json('device/revoke',{deviceId,...(accountId?{accountId}:{})},signal),
     listDevices:({accountId=null,signal}={})=>json('device/list',{...(accountId?{accountId}:{})},signal),
 
@@ -109,27 +133,27 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
 
     getPointer:(path,{scope='device',deviceId=null,accountId=null,signal}={})=>{
       storagePath(path,{allowTimestamp:true});
-      return json('pointer/get',{path,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{})},signal);
+      return json('pointer/get',{path,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{})},signal,{deviceId});
     },
     selectPointer:({path,branchId,revision=null,scope='device',deviceId=null,accountId=null,plan=null,confirm=false,idempotencyKey=null,signal})=>{
       storagePath(path,{allowTimestamp:true});
-      return json('pointer/select',{path,branchId,revision,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{}),...(plan?{plan}:{}),confirm,...(idempotencyKey?{idempotencyKey}:{})},signal);
+      return json('pointer/select',{path,branchId,revision,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{}),...(plan?{plan}:{}),confirm,...(idempotencyKey?{idempotencyKey}:{})},signal,{deviceId});
     },
     resetPointer:({path,scope='device',deviceId=null,accountId=null,plan=null,confirm=false,idempotencyKey=null,signal})=>{
       storagePath(path,{allowTimestamp:true});
-      return json('pointer/reset',{path,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{}),...(plan?{plan}:{}),confirm,...(idempotencyKey?{idempotencyKey}:{})},signal);
+      return json('pointer/reset',{path,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{}),...(plan?{plan}:{}),confirm,...(idempotencyKey?{idempotencyKey}:{})},signal,{deviceId});
     },
-    ackPointerOps:(deviceId,ops=[],{signal}={})=>json('pointer/ack',{deviceId,ops},signal),
+    ackPointerOps:(deviceId,ops=[],{signal}={})=>json('pointer/ack',{deviceId,ops},signal,{deviceId}),
     pointerOpStatus:(id,{accountId=null,signal}={})=>json(accountId?'pointer/op':'pointer/op?id='+encodeURIComponent(id),accountId?{id,accountId}:undefined,signal),
     pointerOpCancel:(id,{accountId=null,signal}={})=>json('pointer/op/cancel',{id,...(accountId?{accountId}:{})},signal),
 
     downloadBackup:(paths,{signal}={})=>json('file/download',{paths},signal),
 
-    previewDelete:(paths,{deviceId=null,signal}={})=>json('file/delete',{paths,confirm:false,deviceId},signal),
+    previewDelete:(paths,{deviceId=null,signal}={})=>json('file/delete',{paths,confirm:false,deviceId},signal,{deviceId}),
 
-    confirmDelete:(paths,{plan,deviceId=null,signal}={})=>json('file/delete',{paths,plan,confirm:true,deviceId},signal),
+    confirmDelete:(paths,{plan,deviceId=null,signal}={})=>json('file/delete',{paths,plan,confirm:true,deviceId},signal,{deviceId}),
 
-    ackDelete:(deviceId,paths=[],{signal}={})=>json('file/delete/ack',{deviceId,paths},signal),
+    ackDelete:(deviceId,paths=[],{signal}={})=>json('file/delete/ack',{deviceId,paths},signal,{deviceId}),
 
     uploadRecover:({target='virtual path/',backup,plan=null,confirm=false,signal})=>
       json('file/uploadrecover',{target,backup,plan,confirm},signal),
@@ -146,6 +170,7 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
       const hash=await sha256Hex(bytes);
       const headers={
         ...identityHeaders,
+        ...deviceHeaders(deviceId),
         'Content-Type':'application/octet-stream',
         'X-CC-Path':encodeURIComponent(path),
         'X-CC-Expected':expected??'',

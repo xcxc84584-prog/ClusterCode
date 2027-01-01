@@ -90,23 +90,48 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
 
     async find(owner,path,revision,ctx,branchId=null){
       const sql=sqlFor(ctx);
+      if(revision!==null&&revision!==undefined){
+        return first(await sql`
+          SELECT b.operation,b.revision,b.hash,b.size,b.record_order::text AS "recordOrder",
+                 b.branch_id AS "branchId",b.tombstone,b.content_hash AS "contentHash",
+                 b.dependency_refs AS "dependencyRefs",b.crud_op AS "crudOp",
+                 b.committed_at AS "committedAt",b.deleted_at AS "deletedAt"
+          FROM cc_storage_block b
+          WHERE b.principal_id=${owner}::uuid
+            AND b.path=${path}
+            AND b.state='committed'
+            AND b.revision=${revision}::text
+            AND (${branchId}::text IS NULL OR b.branch_id=${branchId}::text)
+        `);
+      }
+      if(branchId!==null&&branchId!==undefined){
+        const branchRow=first(await sql`
+          SELECT b.operation,b.revision,b.hash,b.size,b.record_order::text AS "recordOrder",
+                 b.branch_id AS "branchId",b.tombstone,b.content_hash AS "contentHash",
+                 b.dependency_refs AS "dependencyRefs",b.crud_op AS "crudOp",
+                 b.committed_at AS "committedAt",b.deleted_at AS "deletedAt"
+          FROM cc_storage_file_branch fb
+          JOIN cc_storage_block b
+            ON b.principal_id=fb.principal_id AND b.path=fb.path AND b.revision=fb.head_revision AND b.state='committed'
+          WHERE fb.principal_id=${owner}::uuid AND fb.path=${path} AND fb.branch_id=${branchId}::text AND fb.state='active'
+        `);
+        if(branchRow)return branchRow;
+        if(branchId!=='main')return null;
+        const hasAnyMain=first(await sql`
+          SELECT 1 AS hit FROM cc_storage_file_branch
+          WHERE principal_id=${owner}::uuid AND path=${path} AND branch_id='main' LIMIT 1
+        `);
+        if(hasAnyMain)return null;
+      }
       return first(await sql`
         SELECT b.operation,b.revision,b.hash,b.size,b.record_order::text AS "recordOrder",
                b.branch_id AS "branchId",b.tombstone,b.content_hash AS "contentHash",
                b.dependency_refs AS "dependencyRefs",b.crud_op AS "crudOp",
                b.committed_at AS "committedAt",b.deleted_at AS "deletedAt"
-        FROM cc_storage_block b
-        WHERE b.principal_id=${owner}::uuid
-          AND b.path=${path}
-          AND b.state='committed'
-          AND b.revision=COALESCE(
-            ${revision}::text,
-            CASE WHEN ${branchId}::text IS NOT NULL THEN
-              (SELECT fb.head_revision FROM cc_storage_file_branch fb
-                WHERE fb.principal_id=${owner}::uuid AND fb.path=${path} AND fb.branch_id=${branchId}::text AND fb.state='active')
-            ELSE NULL END,
-            (SELECT h.revision FROM cc_storage_head h WHERE h.principal_id=${owner}::uuid AND h.path=${path})
-          )
+        FROM cc_storage_head h
+        JOIN cc_storage_block b
+          ON b.principal_id=h.principal_id AND b.path=h.path AND b.revision=h.revision AND b.state='committed'
+        WHERE h.principal_id=${owner}::uuid AND h.path=${path}
       `);
     },
 
@@ -255,9 +280,11 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       return first(await sql`SELECT cc_storage_lru_reclaim(${owner}::uuid,${neededBytes}::bigint,false) AS result`)?.result;
     },
 
-    async registerDevice(owner,deviceId,ctx){
-      const sql=sqlFor(ctx);
-      return first(await sql`SELECT cc_storage_device_register(${owner}::uuid,${deviceId}) AS result`)?.result;
+    async registerDevice(owner,deviceId,tokenHash=null,ctx=undefined){
+      const realCtx=tokenHash&&typeof tokenHash==='object'?tokenHash:ctx;
+      const hash=typeof tokenHash==='string'?tokenHash:null;
+      const sql=sqlFor(realCtx);
+      return first(await sql`SELECT cc_storage_device_register(${owner}::uuid,${deviceId},${hash}) AS result`)?.result;
     },
 
     async revokeDevice(owner,deviceId,ctx){
@@ -315,14 +342,19 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       `);
     },
 
-    async commitBranch(owner,id,deviceId,ctx){
-      const sql=sqlFor(ctx);
-      return first(await sql`SELECT cc_storage_commit_branch(${owner}::uuid,${id}::uuid,${deviceId??null}) AS result`)?.result;
+    async commitBranch(owner,id,deviceId,tokenHash=null,ctx=undefined){
+      const realCtx=tokenHash&&typeof tokenHash==='object'?tokenHash:ctx;
+      const hash=typeof tokenHash==='string'?tokenHash:null;
+      const sql=sqlFor(realCtx);
+      return first(await sql`SELECT cc_storage_commit_branch(${owner}::uuid,${id}::uuid,${deviceId??null},${hash}) AS result`)?.result;
     },
 
-    async resolvePointer(owner,deviceId,path,ctx){
-      const sql=sqlFor(ctx);
-      return first(await sql`SELECT cc_storage_pointer_resolve(${owner}::uuid,${deviceId??''},${path}) AS result`)?.result;
+    async resolvePointer(owner,deviceId,path,tokenHash=null,actorRole='user',ctx=undefined){
+      const realCtx=tokenHash&&typeof tokenHash==='object'?tokenHash:(actorRole&&typeof actorRole==='object'?actorRole:ctx);
+      const hash=typeof tokenHash==='string'?tokenHash:null;
+      const role=typeof actorRole==='string'?actorRole:'user';
+      const sql=sqlFor(realCtx);
+      return first(await sql`SELECT cc_storage_pointer_resolve(${owner}::uuid,${deviceId??''},${path},${hash},${role}) AS result`)?.result;
     },
 
     async readAccountIntent(owner,path,ctx){
@@ -342,19 +374,35 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
         SELECT cc_storage_pointer_plan(
           ${owner}::uuid,${plan.id}::uuid,${plan.actorId}::uuid,${plan.actorRole},
           ${plan.scope},${plan.deviceId??null},${plan.path},${plan.opKind},
-          ${plan.branchId??null},${plan.revision??null},${plan.idempotencyKey??null},${plan.ttlSeconds}
+          ${plan.branchId??null},${plan.revision??null},${plan.idempotencyKey??null},${plan.ttlSeconds},
+          ${plan.tokenHash??null}
         ) AS result
       `)?.result;
     },
 
-    async commitPointerOp(owner,planId,idempotencyKey,ctx){
-      const sql=sqlFor(ctx);
-      return first(await sql`SELECT cc_storage_pointer_commit(${owner}::uuid,${planId}::uuid,${idempotencyKey??null}) AS result`)?.result;
+    async commitPointerOp(owner,req,idempotencyKeyOrCtx=undefined,ctx=undefined){
+      if(typeof req==='string'){
+        const realCtx=idempotencyKeyOrCtx&&typeof idempotencyKeyOrCtx==='object'?idempotencyKeyOrCtx:ctx;
+        const idem=typeof idempotencyKeyOrCtx==='string'?idempotencyKeyOrCtx:null;
+        const sql=sqlFor(realCtx);
+        return first(await sql`SELECT cc_storage_pointer_commit(${owner}::uuid,${req}::uuid,${idem}) AS result`)?.result;
+      }
+      const sql=sqlFor(idempotencyKeyOrCtx);
+      return first(await sql`
+        SELECT cc_storage_pointer_commit(
+          ${owner}::uuid,${req.planId}::uuid,${req.idempotencyKey??null},
+          ${req.actorId??null}::uuid,${req.actorRole??null},${req.scope??null},${req.opKind??null},
+          ${req.path??null},${req.deviceId??null},${req.branchId??null},${req.revision??null},
+          ${req.tokenHash??null}
+        ) AS result
+      `)?.result;
     },
 
-    async ackPointerOps(owner,deviceId,ops,ctx){
-      const sql=sqlFor(ctx);
-      return first(await sql`SELECT cc_storage_pointer_ack(${owner}::uuid,${deviceId},${JSON.stringify(ops??[])}::jsonb) AS result`)?.result;
+    async ackPointerOps(owner,deviceId,ops,tokenHash=null,ctx=undefined){
+      const realCtx=tokenHash&&typeof tokenHash==='object'?tokenHash:ctx;
+      const hash=typeof tokenHash==='string'?tokenHash:null;
+      const sql=sqlFor(realCtx);
+      return first(await sql`SELECT cc_storage_pointer_ack(${owner}::uuid,${deviceId},${JSON.stringify(ops??[])}::jsonb,${hash}) AS result`)?.result;
     },
 
     async pointerOpStatus(owner,id,ctx){

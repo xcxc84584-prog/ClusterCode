@@ -394,8 +394,12 @@ export function createStorageService({
           return {head:null,erased:erased===true};
         }
         const r=await db(s=>s.find(owner,rel,null,ctx,branch),ctx);
+        const tokenHash=dev?await tokenHashOf(ctx.deviceToken??null):null;
         const ptr=dev&&typeof (await resolveMetadata(ctx))?.resolvePointer==='function'
-          ?await db(s=>s.resolvePointer(owner,dev,rel,ctx),ctx):null;
+          ?await db(s=>s.resolvePointer(owner,dev,rel,tokenHash,'user',ctx),ctx):null;
+        if(['DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED'].includes(ptr?.state)){
+          fail(ptr.state,'Device pointer access denied');
+        }
         return {
           head:r?{
             revision:r.revision,hash:r.hash,size:r.size,
@@ -465,10 +469,11 @@ export function createStorageService({
         }
         if(state==='committed')return {revision,state,branchId:branch};
         if(state!=='reserved'&&state!=='OPERATION_PENDING')fail(state??'STORAGE_UNAVAILABLE','Storage reservation rejected');
+        const tokenHash=ctx.deviceToken?await sha256Hex(new TextEncoder().encode(ctx.deviceToken)):null;
         try{
           await objectStore(o=>o.put(blockKey(owner,id),bytes),ctx);
           if(doBranch){
-            const committed=await db(s=>s.commitBranch(owner,id,dev,ctx),ctx);
+            const committed=await db(s=>s.commitBranch(owner,id,dev,tokenHash,ctx),ctx);
             if(committed?.state!=='committed')fail(committed?.state??'STORAGE_UNAVAILABLE','Storage commit rejected');
             return committed;
           }
@@ -835,13 +840,16 @@ export function createStorageService({
       return db(s=>s.jobSave({id,lease,revision,state,checkpoint,result,errorCode,leaseSeconds},ctx),ctx);
     },
 
-    'storage.device.register':async({deviceId},ctx)=>{
+    'storage.device.register':async({deviceId,deviceToken=null},ctx)=>{
       const {owner}=await requireAccess(ctx);
       const dev=normalizeDeviceId(deviceId);
       if(!dev)fail('INVALID_REQUEST','deviceId is required');
-      const res=await db(s=>s.registerDevice(owner,dev,ctx),ctx);
-      if(res?.state==='DEVICE_REVOKED')fail('DEVICE_REVOKED','Device was revoked');
-      return res??{state:'active',deviceId:dev};
+      const supplied=typeof deviceToken==='string'&&/^[A-Za-z0-9_-]{32,128}$/.test(deviceToken)?deviceToken:(ctx.deviceToken??null);
+      const rawTok=supplied??mintDeviceToken();
+      const tokenHash=await tokenHashOf(rawTok);
+      const res=await db(s=>s.registerDevice(owner,dev,tokenHash,ctx),ctx);
+      if(['DEVICE_REVOKED','DEVICE_UNAUTHORIZED'].includes(res?.state))fail(res.state,'Device registration rejected');
+      return {...(res??{state:'active',deviceId:dev}),...(res?.state==='active'||!res?{deviceToken:rawTok}:{})};
     },
 
     'storage.device.revoke':async({deviceId,accountId=null},ctx)=>{
@@ -896,8 +904,11 @@ export function createStorageService({
       }
       const dev=normalizeDeviceId(deviceId);
       if(!dev)fail('INVALID_REQUEST','deviceId is required for device pointer scope');
-      const res=await db(st=>st.resolvePointer(owner,dev,rel,ctx),ctx);
-      if(res?.state==='DEVICE_REVOKED')fail('DEVICE_REVOKED','Device was revoked');
+      const actor=requireActor(ctx);
+      const isAdmin=actor.role==='admin'&&actor.actorType==='admin';
+      const tokenHash=isAdmin?null:await tokenHashOf(ctx.deviceToken??null);
+      const res=await db(st=>st.resolvePointer(owner,dev,rel,tokenHash,isAdmin?'admin':'user',ctx),ctx);
+      if(['DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED'].includes(res?.state))fail(res.state,'Device pointer access denied');
       return {scope:'device',deviceId:dev,path:rel,...res};
     },
 
@@ -944,8 +955,9 @@ export function createStorageService({
           ...(o.revision&&isStorageHash(o.revision)?{revision:o.revision}:{})
         };
       });
-      const res=await db(s=>s.ackPointerOps(owner,dev,clean,ctx),ctx);
-      if(res?.state==='DEVICE_REVOKED')fail('DEVICE_REVOKED','Device was revoked');
+      const tokenHash=await tokenHashOf(ctx.deviceToken??null);
+      const res=await db(s=>s.ackPointerOps(owner,dev,clean,tokenHash,ctx),ctx);
+      if(['DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED','INVALID_REQUEST'].includes(res?.state))fail(res.state,'Pointer ACK rejected');
       return res;
     },
 
@@ -983,6 +995,16 @@ export function createStorageService({
     }
   };
 
+  function mintDeviceToken(){
+    const buf=new Uint8Array(32);
+    crypto.getRandomValues(buf);
+    return btoa(String.fromCharCode(...buf)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+  }
+
+  async function tokenHashOf(tok){
+    return tok?await sha256Hex(new TextEncoder().encode(tok)):null;
+  }
+
   async function resolvePointerOwner(ctx,accountId){
     const a=requireActor(ctx);
     if(a.role==='admin'&&a.actorType==='admin'){
@@ -997,11 +1019,13 @@ export function createStorageService({
   async function handlePointerOp(owner,{opKind,scope,deviceId,path,branchId,revision,plan,confirm,idempotencyKey},ctx){
     const ttl=getPolicy().storagePointerPlanSeconds??defaults.storagePointerPlanSeconds;
     const actor=requireActor(ctx);
+    const actorRole=actor.role??actor.type??'user';
+    const tokenHash=actorRole==='admin'&&actor.actorType==='admin'?null:await tokenHashOf(ctx.deviceToken??null);
     if(!confirm){
       const planId=plan&&uuidPattern.test(plan)?plan:crypto.randomUUID();
       const preview=await db(s=>s.planPointerOp(owner,{
-        id:planId,actorId:actor.id,actorRole:actor.role??actor.type??'user',
-        scope,deviceId,path,opKind,branchId,revision,idempotencyKey,ttlSeconds:ttl
+        id:planId,actorId:actor.id,actorRole,
+        scope,deviceId,path,opKind,branchId,revision,idempotencyKey,ttlSeconds:ttl,tokenHash
       },ctx),ctx);
       if(!preview||preview.state!=='preview')fail(preview?.state??'STORAGE_UNAVAILABLE','Pointer preview rejected');
       return preview;
@@ -1011,15 +1035,16 @@ export function createStorageService({
       if(scope==='account')fail('CONFIRM_REQUIRED','Account scope confirm requires a preview plan UUID');
       // Convenience for single-step confirmed device selection: plan then commit atomically under CAS.
       const autoPlan=await db(s=>s.planPointerOp(owner,{
-        id:crypto.randomUUID(),actorId:actor.id,actorRole:actor.role??actor.type??'user',
-        scope,deviceId,path,opKind,branchId,revision,idempotencyKey,ttlSeconds:ttl
+        id:crypto.randomUUID(),actorId:actor.id,actorRole,
+        scope,deviceId,path,opKind,branchId,revision,idempotencyKey,ttlSeconds:ttl,tokenHash
       },ctx),ctx);
       if(!autoPlan||autoPlan.state!=='preview')fail(autoPlan?.state??'STORAGE_UNAVAILABLE','Pointer plan rejected');
       targetPlan=autoPlan.planId;
     }
     if(typeof targetPlan!=='string'||!uuidPattern.test(targetPlan))fail('INVALID_REQUEST','Invalid pointer plan UUID');
-    const committed=await db(s=>s.commitPointerOp(owner,targetPlan,idempotencyKey,ctx),ctx);
-    if(!committed||['UNKNOWN_POINTER_PLAN','STALE_POINTER_PLAN','PATH_ERASED','DEVICE_REVOKED','NOT_FOUND','INVALID_BRANCH','INVALID_REVISION'].includes(committed.state)){
+    const commitReq={planId:targetPlan,idempotencyKey,actorId:actor.id,actorRole,scope,opKind,path,deviceId,branchId,revision,tokenHash};
+    const committed=await db(s=>s.commitPointerOp(owner,commitReq,ctx),ctx);
+    if(!committed||['UNKNOWN_POINTER_PLAN','STALE_POINTER_PLAN','PATH_ERASED','DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED','PERMISSION_DENIED','OPERATION_CONFLICT','NOT_FOUND','INVALID_BRANCH','INVALID_REVISION'].includes(committed.state)){
       fail(committed?.state??'STORAGE_UNAVAILABLE','Pointer confirmation rejected');
     }
     return committed;

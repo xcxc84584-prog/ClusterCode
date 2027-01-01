@@ -316,12 +316,15 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
 
         // File-level immutable version DAG, sparse Device Pointer, and account-scoped Device ID.
         fileDagGet:path=>get('metadata','filedag:'+path),
-        async fileDagList({prefix='',limit=200,signal}={}){
+        async fileDagList({prefix='',after=null,limit=200,signal}={}){
           signal?.throwIfAborted();
           const base='filedag:'+prefix;
+          const range=after!==null&&after!==undefined
+            ?IDBKeyRange.bound('filedag:'+after,base+'\uffff',true,false)
+            :IDBKeyRange.bound(base,base+'\uffff');
           return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
             const items=[];
-            const r=s('metadata').openCursor(IDBKeyRange.bound(base,base+'\uffff'));
+            const r=s('metadata').openCursor(range);
             r.onerror=()=>no(r.error);
             r.onsuccess=()=>{
               if(signal?.aborted){no(signal.reason);return;}
@@ -333,12 +336,15 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
         devicePointerGet:path=>get('metadata','devptr:'+path),
-        async devicePointerList({prefix='',limit=200,signal}={}){
+        async devicePointerList({prefix='',after=null,limit=200,signal}={}){
           signal?.throwIfAborted();
           const base='devptr:'+prefix;
+          const range=after!==null&&after!==undefined
+            ?IDBKeyRange.bound('devptr:'+after,base+'\uffff',true,false)
+            :IDBKeyRange.bound(base,base+'\uffff');
           return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
             const items=[];
-            const r=s('metadata').openCursor(IDBKeyRange.bound(base,base+'\uffff'));
+            const r=s('metadata').openCursor(range);
             r.onerror=()=>no(r.error);
             r.onsuccess=()=>{
               if(signal?.aborted){no(signal.reason);return;}
@@ -450,7 +456,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
 
-        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[],erasedRooms=[],fileUpdates=[],eraseFileMeta=[]}){
+        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[],erasedRooms=[],fileUpdates=[],eraseFileMeta=[],ackRecord=null}){
           return transact(stores,'readwrite',async s=>{
             const old=(await request(s('metadata').get('state')))??initial();
             if(old.generation!==expected){
@@ -528,6 +534,11 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
                   r.onsuccess=()=>{const c=r.result;if(!c||!String(c.key).startsWith(target)){ok();return;}metaStore.delete(c.key);c.continue();};
                 });
               }
+            }
+            if(ackRecord){
+              const oKey='outbox:'+ackRecord.id;
+              const oldOutbox=await request(metaStore.get(oKey));
+              if(oldOutbox?.token===ackRecord.token)metaStore.delete(oKey);
             }
             for(const key of eraseRecords)metaStore.delete('outbox:record:'+key);
             for(const room of erasedRooms)metaStore.put(true,'erased-room:'+room);

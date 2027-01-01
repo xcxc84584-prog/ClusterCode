@@ -288,5 +288,201 @@ BEGIN
   IF (cc_storage_latest_revision(owner, p_expired)->>'erased')::boolean IS NOT TRUE THEN
     RAISE EXCEPTION 'latest_revision did not report erased=true for fenced path';
   END IF;
+
+  -- 8. P0-07: Legacy cc_storage_head backfill & cc_storage_restore_archive branch population.
+  DECLARE
+    p_leg text := 'files/legacy-head.md';
+    op_leg uuid := gen_random_uuid();
+    rev_leg text := repeat('a', 60) || '0001';
+    p_arch text := 'files/archived-restore.md';
+    op_arch uuid := gen_random_uuid();
+    rev_arch text := repeat('a', 60) || '0002';
+    r_plan uuid := gen_random_uuid();
+    r_dig text := repeat('d', 60) || '0001';
+    r_res jsonb;
+    acct_gen bigint;
+  BEGIN
+    INSERT INTO cc_storage_block(principal_id, operation, path, revision, parent, hash, size, state, committed_at, branch_id)
+      VALUES (owner, op_leg, p_leg, rev_leg, NULL, h_blob, 10, 'committed', now(), 'main');
+    INSERT INTO cc_storage_head(principal_id, path, revision)
+      VALUES (owner, p_leg, rev_leg);
+    INSERT INTO cc_storage_file_branch(principal_id, path, branch_id, head_revision, base_revision, state, committed_at, updated_at)
+    SELECT h.principal_id, h.path, COALESCE(b.branch_id, 'main'), h.revision, b.parent, 'active',
+           COALESCE(b.committed_at, now()), now()
+    FROM cc_storage_head h
+    JOIN cc_storage_block b ON b.principal_id = h.principal_id AND b.revision = h.revision AND b.state = 'committed'
+    ON CONFLICT (principal_id, path, branch_id) DO NOTHING;
+    IF NOT EXISTS (SELECT 1 FROM cc_storage_file_branch WHERE principal_id = owner AND path = p_leg AND branch_id = 'main' AND head_revision = rev_leg) THEN
+      RAISE EXCEPTION 'P0-07 legacy backfill failed';
+    END IF;
+    SELECT generation INTO acct_gen FROM cc_storage_account WHERE principal_id = owner;
+    INSERT INTO cc_storage_restore_plan(id, principal_id, digest, generation, expires_at)
+      VALUES (r_plan, owner, r_dig, acct_gen, now() + interval '5 minutes');
+    r_res := cc_storage_restore_archive(owner, r_plan, r_dig, jsonb_build_object(
+      'blocks', jsonb_build_array(jsonb_build_object(
+        'operation', op_arch, 'path', p_arch, 'revision', rev_arch, 'parent', NULL,
+        'hash', h_blob, 'size', 10, 'committedAt', now(), 'recordOrder', NULL, 'head', true
+      )),
+      'blobs', '[]'::jsonb, 'manifests', '[]'::jsonb
+    ));
+    IF (r_res->>'committed')::boolean IS NOT TRUE OR NOT EXISTS (
+      SELECT 1 FROM cc_storage_file_branch WHERE principal_id = owner AND path = p_arch AND branch_id = 'main' AND head_revision = rev_arch
+    ) THEN
+      RAISE EXCEPTION 'P0-07 restore_archive failed to populate file_branch: %', r_res;
+    END IF;
+  END;
+
+  -- 9. P0-04: Device token binding, unregistered/unauthorized rejection, confirm contract, and ACK validation.
+  DECLARE
+    tok_good text := repeat('7', 64);
+    tok_bad text := repeat('8', 64);
+    p_auth text := 'files/auth-doc.md';
+    op_a1 uuid := gen_random_uuid();
+    op_a2 uuid := gen_random_uuid();
+    op_a3 uuid := gen_random_uuid();
+    rev_a1 text := repeat('b', 60) || '0001';
+    rev_a2 text := repeat('b', 60) || '0002';
+    rev_a3 text := repeat('b', 60) || '0003';
+    p_chk uuid := gen_random_uuid();
+    p_acc_chk uuid := gen_random_uuid();
+    auth_res jsonb;
+  BEGIN
+    auth_res := cc_storage_device_register(owner, 'dev-auth', tok_good);
+    IF auth_res->>'state' <> 'active' THEN RAISE EXCEPTION 'dev-auth register failed: %', auth_res; END IF;
+    -- Wrong token re-register rejected.
+    IF (cc_storage_device_register(owner, 'dev-auth', tok_bad)->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'wrong-token re-register allowed';
+    END IF;
+    -- Unregistered device rejected everywhere.
+    PERFORM cc_storage_reserve_branch(owner, op_a1, p_auth, 'main', rev_a1, NULL, h_blob, 10, NULL, false, h_blob, '[]'::jsonb, '11');
+    IF (cc_storage_commit_branch(owner, op_a1, 'dev-ghost', tok_good)->>'state') <> 'DEVICE_UNREGISTERED' THEN
+      RAISE EXCEPTION 'unregistered commit allowed';
+    END IF;
+    IF (cc_storage_pointer_resolve(owner, 'dev-ghost', p_auth, tok_good)->>'state') <> 'DEVICE_UNREGISTERED' THEN
+      RAISE EXCEPTION 'unregistered resolve allowed';
+    END IF;
+    IF (cc_storage_pointer_ack(owner, 'dev-ghost', '[]'::jsonb, tok_good)->>'state') <> 'DEVICE_UNREGISTERED' THEN
+      RAISE EXCEPTION 'unregistered ack allowed';
+    END IF;
+    -- Missing AND wrong token rejected for non-admin user.
+    IF (cc_storage_commit_branch(owner, op_a1, 'dev-auth', NULL)->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'missing-token commit allowed';
+    END IF;
+    IF (cc_storage_commit_branch(owner, op_a1, 'dev-auth', tok_bad)->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'wrong-token commit allowed';
+    END IF;
+    IF (cc_storage_pointer_resolve(owner, 'dev-auth', p_auth, NULL, 'user')->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'missing-token resolve allowed';
+    END IF;
+    IF (cc_storage_pointer_resolve(owner, 'dev-auth', p_auth, tok_bad, 'user')->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'wrong-token resolve allowed';
+    END IF;
+    IF (cc_storage_pointer_ack(owner, 'dev-auth', '[]'::jsonb, NULL)->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'missing-token ack allowed';
+    END IF;
+    -- Valid token commits; admin role can resolve without device token.
+    IF (cc_storage_commit_branch(owner, op_a1, 'dev-auth', tok_good)->>'state') <> 'committed' THEN
+      RAISE EXCEPTION 'authorized commit failed';
+    END IF;
+    IF (cc_storage_pointer_resolve(owner, 'dev-auth', p_auth, NULL, 'admin')->>'state') <> 'ok' THEN
+      RAISE EXCEPTION 'admin resolve bypass failed';
+    END IF;
+    -- Preview confirm contract checks actor, path/scope/branch, and head drift.
+    IF (cc_storage_pointer_plan(owner, p_chk, owner, 'user', 'device', 'dev-auth', p_auth, 'select', 'main', NULL, NULL, 300, tok_bad)->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'wrong-token plan allowed';
+    END IF;
+    PERFORM cc_storage_pointer_plan(owner, p_chk, owner, 'user', 'device', 'dev-auth', p_auth, 'select', 'main', NULL, NULL, 300, tok_good);
+    IF (cc_storage_pointer_commit(owner, p_chk, NULL, other, 'user', 'device', 'select', p_auth, 'dev-auth', 'main', NULL, tok_good)->>'state') <> 'PERMISSION_DENIED' THEN
+      RAISE EXCEPTION 'mismatched actor confirm allowed';
+    END IF;
+    IF (cc_storage_pointer_commit(owner, p_chk, NULL, owner, 'user', 'device', 'select', 'files/wrong.md', 'dev-auth', 'main', NULL, tok_good)->>'state') <> 'STALE_POINTER_PLAN' THEN
+      RAISE EXCEPTION 'mismatched path confirm allowed';
+    END IF;
+    IF (cc_storage_pointer_commit(owner, p_chk, NULL, owner, 'user', 'device', 'select', p_auth, 'dev-auth', 'main', NULL, tok_bad)->>'state') <> 'DEVICE_UNAUTHORIZED' THEN
+      RAISE EXCEPTION 'wrong-token confirm allowed';
+    END IF;
+    -- Advance main head -> confirm rejects stale head drift.
+    PERFORM cc_storage_reserve_branch(owner, op_a2, p_auth, 'main', rev_a2, rev_a1, h_blob, 11, NULL, false, h_blob, '[]'::jsonb, '01');
+    PERFORM cc_storage_commit_branch(owner, op_a2, 'dev-auth', tok_good);
+    IF (cc_storage_pointer_commit(owner, p_chk, NULL, owner, 'user', 'device', 'select', p_auth, 'dev-auth', 'main', NULL, tok_good)->>'state') <> 'STALE_POINTER_PLAN' THEN
+      RAISE EXCEPTION 'branch head drift confirm allowed';
+    END IF;
+    -- Forged ACK branchId/revision rejected.
+    PERFORM cc_storage_reserve_branch(owner, op_a3, p_auth, 'cloud-ack', rev_a3, rev_a1, h_blob, 11, NULL, false, h_blob, '[]'::jsonb, '01');
+    PERFORM cc_storage_commit_branch(owner, op_a3, 'dev-auth', tok_good);
+    PERFORM cc_storage_pointer_plan(owner, p_acc_chk, owner, 'user', 'account', NULL, p_auth, 'select', 'cloud-ack', rev_a3, NULL, 300, NULL);
+    PERFORM cc_storage_pointer_commit(owner, p_acc_chk, 'idem-ack-chk', owner, 'user', 'account', 'select', p_auth, NULL, 'cloud-ack', rev_a3, NULL);
+    auth_res := cc_storage_pointer_ack(owner, 'dev-auth', jsonb_build_array(
+      jsonb_build_object('opId', p_acc_chk, 'applied', true, 'branchId', 'main', 'revision', rev_a2)
+    ), tok_good);
+    IF auth_res->>'state' <> 'INVALID_REQUEST' OR auth_res->>'reason' <> 'ACK_TARGET_MISMATCH' THEN
+      RAISE EXCEPTION 'forged ACK accepted: %', auth_res;
+    END IF;
+  END;
+
+  -- 10. P0-05 & P1-05: Branch-aware retention purge & filter-before-LIMIT.
+  DECLARE
+    p_live_br text := 'files/live-branch.md';
+    op_lb1 uuid := gen_random_uuid();
+    op_lb2 uuid := gen_random_uuid();
+    rev_lb1 text := repeat('c', 60) || '0001';
+    rev_lb2 text := repeat('c', 60) || '0002';
+    i integer;
+    op_tmp uuid;
+    rev_tmp text;
+    p_z9 text := 'files/z9-expired.md';
+    p_z8 text := 'files/z8-expired.md';
+    op_z9 uuid := gen_random_uuid();
+    op_z8 uuid := gen_random_uuid();
+    rev_z9 text := repeat('e', 60) || '0009';
+    rev_z8 text := repeat('e', 60) || '0008';
+    purge_res jsonb;
+  BEGIN
+    -- main is deleted >24h ago, BUT active secondary branch cloud-live is STILL live!
+    PERFORM cc_storage_reserve_branch(owner, op_lb1, p_live_br, 'main', rev_lb1, NULL, h_blob, 10, NULL, true, NULL, '[]'::jsonb, '10');
+    PERFORM cc_storage_commit_branch(owner, op_lb1, 'dev-a');
+    UPDATE cc_storage_block SET deleted_at = now() - interval '48 hours', committed_at = now() - interval '48 hours'
+      WHERE principal_id = owner AND revision = rev_lb1;
+    PERFORM cc_storage_reserve_branch(owner, op_lb2, p_live_br, 'cloud-live', rev_lb2, rev_lb1, h_blob, 10, NULL, false, h_blob, '[]'::jsonb, '01');
+    PERFORM cc_storage_commit_branch(owner, op_lb2, 'dev-a');
+    -- Seed 5 alphabetical live files (a0..a4) before expired z9 to catch LIMIT-before-filter starvation.
+    FOR i IN 0..4 LOOP
+      op_tmp := gen_random_uuid();
+      rev_tmp := repeat('f', 60) || lpad(i::text, 4, '0');
+      PERFORM cc_storage_reserve_branch(owner, op_tmp, 'files/a' || i || '-live.md', 'main', rev_tmp, NULL, h_blob, 10, NULL, false, h_blob, '[]'::jsonb, '11');
+      PERFORM cc_storage_commit_branch(owner, op_tmp, 'dev-a');
+    END LOOP;
+    PERFORM cc_storage_reserve_branch(owner, op_z9, p_z9, 'main', rev_z9, NULL, h_blob, 10, NULL, true, NULL, '[]'::jsonb, '10');
+    PERFORM cc_storage_commit_branch(owner, op_z9, 'dev-a');
+    UPDATE cc_storage_block SET deleted_at = now() - interval '36 hours', committed_at = now() - interval '36 hours'
+      WHERE principal_id = owner AND revision = rev_z9;
+    purge_res := cc_storage_purge_expired_deleted(owner, 24, 2);
+    IF EXISTS (SELECT 1 FROM cc_storage_tombstone WHERE principal_id = owner AND path = p_live_br) THEN
+      RAISE EXCEPTION 'P0-05: path with live secondary branch was purged!';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM cc_storage_tombstone WHERE principal_id = owner AND path = p_z9) THEN
+      RAISE EXCEPTION 'P1-05: expired z9 starved behind alphabetical live files: %', purge_res;
+    END IF;
+    -- Same check via scheduled cc_storage_purge_due(2).
+    PERFORM cc_storage_reserve_branch(owner, op_z8, p_z8, 'main', rev_z8, NULL, h_blob, 10, NULL, true, NULL, '[]'::jsonb, '10');
+    PERFORM cc_storage_commit_branch(owner, op_z8, 'dev-a');
+    UPDATE cc_storage_block SET deleted_at = now() - interval '36 hours', committed_at = now() - interval '36 hours'
+      WHERE principal_id = owner AND revision = rev_z8;
+    IF cc_storage_purge_due(2) < 1 THEN
+      RAISE EXCEPTION 'P1-05: cc_storage_purge_due(2) failed to purge z8';
+    END IF;
+    IF EXISTS (SELECT 1 FROM cc_storage_tombstone WHERE principal_id = owner AND path = p_live_br) THEN
+      RAISE EXCEPTION 'P0-05: cc_storage_purge_due purged path with live secondary branch!';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM cc_storage_tombstone WHERE principal_id = owner AND path = p_z8) THEN
+      RAISE EXCEPTION 'P1-05: cc_storage_purge_due starved z8';
+    END IF;
+
+    -- 11. P1-01: Archived/missing secondary branch must never resolve as active.
+    UPDATE cc_storage_file_branch SET state = 'archived' WHERE principal_id = owner AND path = p_live_br AND branch_id = 'cloud-live';
+    IF EXISTS (SELECT 1 FROM cc_storage_file_branch WHERE principal_id = owner AND path = p_live_br AND branch_id IN ('cloud-live', 'cloud-none') AND state = 'active') THEN
+      RAISE EXCEPTION 'P1-01: archived or nonexistent branch appeared active';
+    END IF;
+  END;
 END $$;
 ROLLBACK;

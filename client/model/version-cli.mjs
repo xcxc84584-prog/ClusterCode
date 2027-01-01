@@ -2,6 +2,8 @@ import {createLocalStorageModel} from './local-storage.mjs';
 import {createCloudStorageClient} from './cloud-storage.mjs';
 import {createRecordSync} from './record-sync.mjs';
 import {createBlockSync} from './block-sync.mjs';
+import {decodeValue} from '../data/version.mjs';
+import {sha256} from '../data/stream.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
 import {storagePath,canonicalVirtualPath,storageProtocol,externalBackupsNotice} from '../../contracts/public/storage-apis.mjs';
@@ -103,6 +105,39 @@ function normCliPath(vp){
   return canonicalVirtualPath(vp,{allowTimestamp:true});
 }
 
+async function ensureLocalBranchRevision(cloud,local,vp,branchId,revisionId,signal){
+  if(!revisionId)return {branchId,remoteBytes:null};
+  const info=await local.fileBranches(vp,{includeArchived:true,signal});
+  if(info.branches?.some(b=>b.branchId===branchId&&b.headRevision===revisionId)){
+    return {branchId,remoteBytes:null};
+  }
+  const rel=storagePath(vp,{allowTimestamp:true});
+  const remoteBytes=await cloud.read(vp,{revision:revisionId,branchId:branchId!=='main'?branchId:null,signal});
+  const desc=JSON.parse(new TextDecoder().decode(remoteBytes));
+  if(desc.version!==1)throw Error('CORRUPT_VALUE');
+  let value=null;
+  if(!desc.deleted){
+    const readParts=async parts=>{
+      const blobs=[];
+      for(const p of parts??[]){
+        const bytes=await cloud.read(p.path,{signal});
+        if(bytes.length!==p.size||await sha256(bytes)!==p.hash)throw Error('CORRUPT_BLOCK');
+        blobs.push(bytes);
+      }
+      return new Blob(blobs);
+    };
+    const data=desc.data??JSON.parse(new TextDecoder().decode(new Uint8Array(await (await readParts(desc.parts)).arrayBuffer())));
+    const blobMap=new Map((desc.blobs??[]).map(b=>[b.hash,b.parts]));
+    value=await decodeValue(data,h=>readParts(blobMap.get(h)),{verify:true,signal});
+  }
+  await local.preserveFileConflict(rel,{
+    revisionId,branchId,contentHash:desc.recordHash??null,tombstone:Boolean(desc.deleted),value
+  },{signal});
+  const after=await local.fileBranches(vp,{includeArchived:true,signal});
+  const selected=after.branches?.some(b=>b.branchId===branchId&&b.headRevision===revisionId)?branchId:('cloud-'+revisionId);
+  return {branchId:selected,remoteBytes};
+}
+
 export function createVersionCLI(scope,options={}){
   let preview,recovery,recoveryTimer,deletePlan,pointerPlan;
   const clearRecovery=()=>{clearTimeout(recoveryTimer);recovery=null;};
@@ -126,7 +161,8 @@ export function createVersionCLI(scope,options={}){
     if(pointerPlan?.owner!==owner)pointerPlan=null;
     if(recovery?.owner!==owner||kind!=='storage'||op!=='uploadrecover')clearRecovery();
 
-    const cloudClient=()=>createCloudStorageClient({identityId:owner,fetcher:options.fetcher});
+    let savedDeviceToken=options.deviceToken??null;
+    const cloudClient=()=>createCloudStorageClient({identityId:owner,fetcher:options.fetcher,deviceId:options.deviceId??null,deviceToken:savedDeviceToken});
     const cloudAllowed=options.cloudAllowed?.(owner)??owner!=='static-preview';
     const requireVerified=()=>{if(!cloudAllowed)throw Error('Verified user identity required');};
 
@@ -187,6 +223,10 @@ export function createVersionCLI(scope,options={}){
     const local=await createLocalStorageModel(owner,{...options,cloudEnabled:cloudAllowed});
     try{
       signal?.throwIfAborted();
+      if(!savedDeviceToken&&options.deviceId&&local.deviceIdentityGet){
+        const saved=await local.deviceIdentityGet().catch(()=>null);
+        if(saved?.deviceId===options.deviceId&&saved?.deviceToken)savedDeviceToken=saved.deviceToken;
+      }
       if(kind==='storage'){
         if(op==='download'&&mode){
           if(!options.saveBackup)throw Error('BACKUP_DOWNLOAD_UNAVAILABLE');
@@ -395,18 +435,29 @@ export function createVersionCLI(scope,options={}){
               pointerPlan=null;
               return await cloud.selectPointer({path:vp,branchId,revision:flags.revision??null,scope:'account',plan:planId,confirm:true,idempotencyKey:idemKey,signal});
             }
-            const localRes=await local.selectFileBranch(vp,branchId,{
-              confirm:true,deviceId:options.deviceId??null,preserveUncommitted:true,pinned:true,signal
-            });
-            let cloudRes=null;
             if(cloudAllowed&&options.deviceId){
-              cloudRes=await cloudClient().selectPointer({
-                path:vp,branchId,revision:flags.revision??localRes.revision??null,
+              const cloud=cloudClient();
+              const cloudRes=await cloud.selectPointer({
+                path:vp,branchId,revision:flags.revision??null,
                 scope:'device',deviceId:options.deviceId,plan:flags.plan??null,confirm:true,
                 idempotencyKey:crypto.randomUUID(),signal
               });
+              const targetRev=cloudRes?.revision??flags.revision??null;
+              const synced=await ensureLocalBranchRevision(cloud,local,vp,branchId,targetRev,signal);
+              const localRes=await local.selectFileBranch(vp,branchId,{
+                confirm:true,deviceId:options.deviceId,cloudGeneration:cloudRes?.generation??null,
+                cloudRevision:targetRev,targetRevision:targetRev,syncBranchHead:Boolean(targetRev),
+                preserveUncommitted:true,pinned:true,clearOutbox:true,signal
+              });
+              const sync=await createBlockSync(owner,{...options,deviceToken:savedDeviceToken});
+              try{await sync.setBranchBaseline(vp,{branchId,bytes:synced.remoteBytes,cloudRevision:targetRev,signal});}
+              finally{sync.close();}
+              return {scope:'device',local:localRes,cloud:cloudRes};
             }
-            return {scope:'device',local:localRes,cloud:cloudRes};
+            const localRes=await local.selectFileBranch(vp,branchId,{
+              confirm:true,deviceId:options.deviceId??null,preserveUncommitted:true,pinned:true,signal
+            });
+            return {scope:'device',local:localRes,cloud:null};
           }
           if(['archive','recover','merge'].includes(m)){
             if(positional.length===1){
@@ -415,9 +466,18 @@ export function createVersionCLI(scope,options={}){
             }
             if(positional.length!==2||!flags.confirm)throw Error('Usage: version branch '+m+' <vp> <branchId> -Confirm');
             const vp=normCliPath(positional[0]),branchId=positional[1];
-            if(m==='archive')return await local.archiveFileBranch(vp,branchId,{confirm:true,signal});
-            if(m==='recover')return await local.recoverFileBranch(vp,branchId,{confirm:true,signal});
-            return await local.mergeFileBranch(vp,branchId,{confirm:true,signal});
+            if(m==='merge')return await local.mergeFileBranch(vp,branchId,{confirm:true,signal});
+            let cloudRes=null,localRes=null;
+            if(cloudAllowed)cloudRes=await cloudClient().archiveBranch(vp,branchId,m,{signal});
+            try{
+              localRes=m==='archive'
+                ?await local.archiveFileBranch(vp,branchId,{confirm:true,signal})
+                :await local.recoverFileBranch(vp,branchId,{confirm:true,signal});
+            }catch(e){
+              if(!cloudRes||e.code!=='INVALID_BRANCH')throw e;
+              localRes={skipped:'NOT_FOUND_LOCAL'};
+            }
+            return {path:storagePath(vp,{allowTimestamp:true}),branchId,state:m==='archive'?'archived':'active',local:localRes,cloud:cloudRes};
           }
         }
         if(op==='pointer'){
@@ -449,19 +509,36 @@ export function createVersionCLI(scope,options={}){
               pointerPlan=null;
               return await cloud.resetPointer({path:vp,scope:'account',plan:planId,confirm:true,idempotencyKey:idemKey,signal});
             }
-            let cloudRes=null;
             if(cloudAllowed&&options.deviceId){
-              cloudRes=await cloudClient().resetPointer({
+              const cloud=cloudClient();
+              const cloudRes=await cloud.resetPointer({
                 path:vp,scope:'device',deviceId:options.deviceId,plan:flags.plan??null,
                 confirm:true,idempotencyKey:crypto.randomUUID(),signal
               });
+              const targetBranch=cloudRes?.branchId??'main';
+              const targetRev=cloudRes?.revision??null;
+              const synced=targetRev?await ensureLocalBranchRevision(cloud,local,vp,targetBranch,targetRev,signal):{remoteBytes:null};
+              const localRes=targetRev
+                ?await local.selectFileBranch(vp,targetBranch,{
+                  confirm:true,deviceId:options.deviceId,cloudGeneration:cloudRes?.generation??null,
+                  cloudRevision:targetRev,targetRevision:targetRev,syncBranchHead:true,
+                  preserveUncommitted:true,pinned:false,clearOutbox:true,signal
+                })
+                :await local.setFilePointer(vp,{
+                  deviceId:options.deviceId,branchId:targetBranch,headRevision:null,baselineRevision:null,
+                  cloudRevision:null,cloudGeneration:cloudRes?.generation??0,pinned:false
+                });
+              const sync=await createBlockSync(owner,{...options,deviceToken:savedDeviceToken});
+              try{await sync.setBranchBaseline(vp,{branchId:targetBranch,bytes:synced.remoteBytes,cloudRevision:targetRev,signal});}
+              finally{sync.close();}
+              return {scope:'device',local:localRes,cloud:cloudRes};
             }
-            const targetBranch=cloudRes?.branchId??'main';
+            const targetBranch='main';
             const dagInfo=await local.fileBranches(vp,{signal});
             const localRes=dagInfo.branches.some(b=>b.branchId===targetBranch)
               ?await local.selectFileBranch(vp,targetBranch,{confirm:true,deviceId:options.deviceId??null,preserveUncommitted:true,pinned:false,signal})
-              :await local.setFilePointer(vp,{deviceId:options.deviceId??null,branchId:targetBranch,headRevision:cloudRes?.revision??null,baselineRevision:cloudRes?.revision??null,pinned:false});
-            return {scope:'device',local:localRes,cloud:cloudRes};
+              :await local.setFilePointer(vp,{deviceId:options.deviceId??null,branchId:targetBranch,headRevision:null,baselineRevision:null,pinned:false});
+            return {scope:'device',local:localRes,cloud:null};
           }
           const {positional,flags}=parseFlags([mode,...args].filter(Boolean));
           if(positional.length!==1)throw Error('Usage: version pointer <vp> [-Device|-Account]');

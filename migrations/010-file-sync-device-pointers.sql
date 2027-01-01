@@ -9,7 +9,8 @@ ALTER TABLE cc_storage_account
 
 ALTER TABLE cc_storage_device
   ADD COLUMN IF NOT EXISTS registered_seq bigint NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS revoked_at timestamptz;
+  ADD COLUMN IF NOT EXISTS revoked_at timestamptz,
+  ADD COLUMN IF NOT EXISTS token_hash text;
 
 ALTER TABLE cc_storage_block
   ADD COLUMN IF NOT EXISTS branch_id text NOT NULL DEFAULT 'main',
@@ -38,6 +39,17 @@ CREATE TABLE IF NOT EXISTS cc_storage_file_branch (
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (principal_id, path, branch_id)
 );
+
+-- P0-07: Idempotent backfill of pre-existing committed heads into cc_storage_file_branch.
+INSERT INTO cc_storage_file_branch(
+  principal_id, path, branch_id, head_revision, base_revision, state, committed_at, updated_at
+)
+SELECT h.principal_id, h.path, COALESCE(b.branch_id, 'main'), h.revision, b.parent, 'active',
+       COALESCE(b.committed_at, now()), now()
+FROM cc_storage_head h
+JOIN cc_storage_block b
+  ON b.principal_id = h.principal_id AND b.revision = h.revision AND b.state = 'committed'
+ON CONFLICT (principal_id, path, branch_id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS cc_storage_device_pointer (
   principal_id uuid NOT NULL REFERENCES cc_storage_account(principal_id),
@@ -116,8 +128,11 @@ ALTER TABLE cc_storage_job
   ADD CONSTRAINT cc_storage_job_kind_check
   CHECK (kind IN ('bulk_delete', 'bulk_recover', 'lru_reclaim', 'staging_sweep', 'orphan_reconcile', 'retention_purge'));
 
-CREATE OR REPLACE FUNCTION cc_storage_device_register(p_owner uuid, p_device_id text)
-RETURNS jsonb LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION cc_storage_device_register(
+  p_owner uuid,
+  p_device_id text,
+  p_token_hash text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   a cc_storage_account%ROWTYPE;
   d cc_storage_device%ROWTYPE;
@@ -129,7 +144,12 @@ BEGIN
     IF d.revoked_at IS NOT NULL THEN
       RETURN jsonb_build_object('state', 'DEVICE_REVOKED', 'deviceId', p_device_id, 'revokedAt', d.revoked_at);
     END IF;
-    UPDATE cc_storage_device SET last_seen_at = now()
+    IF d.token_hash IS NOT NULL AND p_token_hash IS DISTINCT FROM d.token_hash THEN
+      RETURN jsonb_build_object('state', 'DEVICE_UNAUTHORIZED', 'deviceId', p_device_id);
+    END IF;
+    UPDATE cc_storage_device
+      SET token_hash = COALESCE(token_hash, p_token_hash),
+          last_seen_at = now()
       WHERE principal_id = p_owner AND device_id = p_device_id;
     RETURN jsonb_build_object(
       'state', 'active',
@@ -138,8 +158,8 @@ BEGIN
       'generation', d.generation
     );
   END IF;
-  INSERT INTO cc_storage_device(principal_id, device_id, registered_seq, last_seen_at)
-    VALUES (p_owner, p_device_id, a.pointer_seq, now());
+  INSERT INTO cc_storage_device(principal_id, device_id, registered_seq, token_hash, last_seen_at)
+    VALUES (p_owner, p_device_id, a.pointer_seq, p_token_hash, now());
   RETURN jsonb_build_object(
     'state', 'active',
     'deviceId', p_device_id,
@@ -369,7 +389,8 @@ END $$;
 CREATE OR REPLACE FUNCTION cc_storage_commit_branch(
   p_owner uuid,
   p_op uuid,
-  p_device_id text DEFAULT NULL
+  p_device_id text DEFAULT NULL,
+  p_token_hash text DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   a cc_storage_account%ROWTYPE;
@@ -387,8 +408,14 @@ BEGIN
   IF NOT FOUND THEN RETURN jsonb_build_object('state', 'NOT_FOUND'); END IF;
   IF p_device_id IS NOT NULL THEN
     SELECT * INTO d FROM cc_storage_device WHERE principal_id = p_owner AND device_id = p_device_id;
-    IF FOUND AND d.revoked_at IS NOT NULL THEN
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('state', 'DEVICE_UNREGISTERED');
+    END IF;
+    IF d.revoked_at IS NOT NULL THEN
       RETURN jsonb_build_object('state', 'DEVICE_REVOKED');
+    END IF;
+    IF d.token_hash IS NOT NULL AND p_token_hash IS DISTINCT FROM d.token_hash THEN
+      RETURN jsonb_build_object('state', 'DEVICE_UNAUTHORIZED');
     END IF;
   END IF;
   IF b.state = 'committed' THEN
@@ -457,9 +484,8 @@ BEGIN
     WHERE principal_id = p_owner
     RETURNING pointer_seq INTO next_seq;
   IF p_device_id IS NOT NULL THEN
-    INSERT INTO cc_storage_device(principal_id, device_id, registered_seq, last_seen_at)
-      VALUES (p_owner, p_device_id, next_seq - 1, ts)
-      ON CONFLICT (principal_id, device_id) DO UPDATE SET last_seen_at = ts;
+    UPDATE cc_storage_device SET last_seen_at = ts
+      WHERE principal_id = p_owner AND device_id = p_device_id;
     INSERT INTO cc_storage_device_pointer(
       principal_id, device_id, path, branch_id, head_revision, baseline_revision, generation, updated_at
     ) VALUES (
@@ -479,8 +505,13 @@ BEGIN
   );
 END $$;
 
-CREATE OR REPLACE FUNCTION cc_storage_pointer_resolve(p_owner uuid, p_device_id text, p_path text)
-RETURNS jsonb LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION cc_storage_pointer_resolve(
+  p_owner uuid,
+  p_device_id text,
+  p_path text,
+  p_token_hash text DEFAULT NULL,
+  p_actor_role text DEFAULT 'user'
+) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   d cc_storage_device%ROWTYPE;
   ptr cc_storage_device_pointer%ROWTYPE;
@@ -493,8 +524,14 @@ DECLARE
   target_rev text;
 BEGIN
   SELECT * INTO d FROM cc_storage_device WHERE principal_id = p_owner AND device_id = p_device_id;
-  IF FOUND AND d.revoked_at IS NOT NULL THEN
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('state', 'DEVICE_UNREGISTERED');
+  END IF;
+  IF d.revoked_at IS NOT NULL THEN
     RETURN jsonb_build_object('state', 'DEVICE_REVOKED');
+  END IF;
+  IF COALESCE(p_actor_role, 'user') <> 'admin' AND d.token_hash IS NOT NULL AND p_token_hash IS DISTINCT FROM d.token_hash THEN
+    RETURN jsonb_build_object('state', 'DEVICE_UNAUTHORIZED');
   END IF;
   latest := cc_storage_latest_revision(p_owner, p_path);
   IF (latest->>'erased')::boolean THEN
@@ -582,7 +619,8 @@ CREATE OR REPLACE FUNCTION cc_storage_pointer_plan(
   p_branch_id text,
   p_revision text,
   p_idem_key text,
-  p_ttl_seconds integer
+  p_ttl_seconds integer,
+  p_token_hash text DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   a cc_storage_account%ROWTYPE;
@@ -611,7 +649,11 @@ BEGIN
   IF p_scope = 'device' THEN
     IF p_device_id IS NULL THEN RETURN jsonb_build_object('state', 'INVALID_REQUEST'); END IF;
     SELECT * INTO d FROM cc_storage_device WHERE principal_id = p_owner AND device_id = p_device_id;
-    IF FOUND AND d.revoked_at IS NOT NULL THEN RETURN jsonb_build_object('state', 'DEVICE_REVOKED'); END IF;
+    IF NOT FOUND THEN RETURN jsonb_build_object('state', 'DEVICE_UNREGISTERED'); END IF;
+    IF d.revoked_at IS NOT NULL THEN RETURN jsonb_build_object('state', 'DEVICE_REVOKED'); END IF;
+    IF p_actor_role <> 'admin' AND d.token_hash IS NOT NULL AND p_token_hash IS DISTINCT FROM d.token_hash THEN
+      RETURN jsonb_build_object('state', 'DEVICE_UNAUTHORIZED');
+    END IF;
     SELECT * INTO ptr FROM cc_storage_device_pointer WHERE principal_id = p_owner AND device_id = p_device_id AND path = p_path;
     expected_gen := COALESCE(ptr.generation, 0);
     devices := jsonb_build_array(p_device_id);
@@ -663,7 +705,16 @@ END $$;
 CREATE OR REPLACE FUNCTION cc_storage_pointer_commit(
   p_owner uuid,
   p_plan_id uuid,
-  p_idem_key text DEFAULT NULL
+  p_idem_key text DEFAULT NULL,
+  p_actor_id uuid DEFAULT NULL,
+  p_actor_role text DEFAULT NULL,
+  p_scope text DEFAULT NULL,
+  p_op_kind text DEFAULT NULL,
+  p_path text DEFAULT NULL,
+  p_device_id text DEFAULT NULL,
+  p_branch_id text DEFAULT NULL,
+  p_revision text DEFAULT NULL,
+  p_token_hash text DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   a cc_storage_account%ROWTYPE;
@@ -671,7 +722,9 @@ DECLARE
   prev_op cc_storage_pointer_op%ROWTYPE;
   ptr cc_storage_device_pointer%ROWTYPE;
   intent cc_storage_account_pointer_intent%ROWTYPE;
+  fb cc_storage_file_branch%ROWTYPE;
   d cc_storage_device%ROWTYPE;
+  latest jsonb;
   curr_gen bigint := 0;
   next_seq bigint;
   pending_devs jsonb := '[]'::jsonb;
@@ -684,11 +737,28 @@ BEGIN
     SELECT * INTO prev_op FROM cc_storage_pointer_op
       WHERE principal_id = p_owner AND idempotency_key = p_idem_key AND state IN ('committed','pending_devices','completed');
     IF FOUND THEN
+      IF (p_actor_id IS NOT NULL AND prev_op.actor_id <> p_actor_id)
+         OR (p_scope IS NOT NULL AND prev_op.scope <> p_scope)
+         OR (p_op_kind IS NOT NULL AND prev_op.op_kind <> p_op_kind)
+         OR (p_path IS NOT NULL AND prev_op.path <> p_path)
+         OR (p_device_id IS NOT NULL AND prev_op.device_id IS DISTINCT FROM p_device_id)
+         OR (p_branch_id IS NOT NULL AND prev_op.target_branch IS DISTINCT FROM p_branch_id) THEN
+        RETURN jsonb_build_object('state', 'OPERATION_CONFLICT');
+      END IF;
       RETURN jsonb_build_object('state', prev_op.state, 'idempotent', true, 'opId', prev_op.id, 'result', prev_op.result);
     END IF;
   END IF;
   SELECT * INTO op FROM cc_storage_pointer_op WHERE id = p_plan_id AND principal_id = p_owner FOR UPDATE;
   IF NOT FOUND THEN RETURN jsonb_build_object('state', 'UNKNOWN_POINTER_PLAN'); END IF;
+  IF p_actor_id IS NOT NULL AND op.actor_id <> p_actor_id THEN
+    RETURN jsonb_build_object('state', 'PERMISSION_DENIED');
+  END IF;
+  IF (p_scope IS NOT NULL AND op.scope <> p_scope)
+     OR (p_op_kind IS NOT NULL AND op.op_kind <> p_op_kind)
+     OR (p_path IS NOT NULL AND op.path <> p_path)
+     OR (p_device_id IS NOT NULL AND op.device_id IS DISTINCT FROM p_device_id) THEN
+    RETURN jsonb_build_object('state', 'STALE_POINTER_PLAN', 'reason', 'PREVIEW_MISMATCH');
+  END IF;
   IF op.state IN ('committed', 'pending_devices', 'completed') THEN
     RETURN jsonb_build_object('state', op.state, 'idempotent', true, 'opId', op.id, 'result', op.result);
   END IF;
@@ -701,25 +771,53 @@ BEGIN
   ) THEN
     RETURN jsonb_build_object('state', 'PATH_ERASED');
   END IF;
-  IF op.op_kind = 'select' AND NOT EXISTS (
-    SELECT 1 FROM cc_storage_file_branch fb
-    WHERE fb.principal_id = p_owner AND fb.path = op.path AND fb.branch_id = op.target_branch AND fb.state = 'active'
-  ) THEN
-    RETURN jsonb_build_object('state', 'STALE_POINTER_PLAN');
+  IF op.op_kind = 'select' THEN
+    IF (p_branch_id IS NOT NULL AND op.target_branch IS DISTINCT FROM p_branch_id)
+       OR (p_revision IS NOT NULL AND op.target_revision IS DISTINCT FROM p_revision) THEN
+      RETURN jsonb_build_object('state', 'STALE_POINTER_PLAN', 'reason', 'PREVIEW_TARGET_MISMATCH');
+    END IF;
+    SELECT * INTO fb FROM cc_storage_file_branch
+      WHERE principal_id = p_owner AND path = op.path AND branch_id = op.target_branch AND state = 'active';
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('state', 'STALE_POINTER_PLAN');
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM cc_storage_block b
+      WHERE b.principal_id = p_owner AND b.path = op.path AND b.revision = op.target_revision AND b.state = 'committed'
+    ) THEN
+      RETURN jsonb_build_object('state', 'STALE_POINTER_PLAN');
+    END IF;
+    IF p_revision IS NULL AND fb.head_revision IS DISTINCT FROM op.target_revision THEN
+      RETURN jsonb_build_object(
+        'state', 'STALE_POINTER_PLAN', 'reason', 'BRANCH_HEAD_CHANGED',
+        'expectedRevision', op.target_revision, 'currentRevision', fb.head_revision
+      );
+    END IF;
+  ELSIF op.op_kind = 'reset' THEN
+    latest := cc_storage_latest_revision(p_owner, op.path);
+    IF (latest->'latest'->>'revision') IS DISTINCT FROM op.target_revision THEN
+      RETURN jsonb_build_object(
+        'state', 'STALE_POINTER_PLAN', 'reason', 'LATEST_CHANGED',
+        'expectedRevision', op.target_revision, 'currentRevision', latest->'latest'->>'revision'
+      );
+    END IF;
   END IF;
 
   IF op.scope = 'device' THEN
     SELECT * INTO d FROM cc_storage_device WHERE principal_id = p_owner AND device_id = op.device_id;
-    IF FOUND AND d.revoked_at IS NOT NULL THEN RETURN jsonb_build_object('state', 'DEVICE_REVOKED'); END IF;
+    IF NOT FOUND THEN RETURN jsonb_build_object('state', 'DEVICE_UNREGISTERED'); END IF;
+    IF d.revoked_at IS NOT NULL THEN RETURN jsonb_build_object('state', 'DEVICE_REVOKED'); END IF;
+    IF COALESCE(p_actor_role, op.actor_role) <> 'admin' AND d.token_hash IS NOT NULL AND p_token_hash IS DISTINCT FROM d.token_hash THEN
+      RETURN jsonb_build_object('state', 'DEVICE_UNAUTHORIZED');
+    END IF;
     SELECT * INTO ptr FROM cc_storage_device_pointer WHERE principal_id = p_owner AND device_id = op.device_id AND path = op.path;
     curr_gen := COALESCE(ptr.generation, 0);
     IF curr_gen <> op.expected_generation THEN
       RETURN jsonb_build_object('state', 'STALE_POINTER_PLAN');
     END IF;
     UPDATE cc_storage_account SET pointer_seq = pointer_seq + 1 WHERE principal_id = p_owner RETURNING pointer_seq INTO next_seq;
-    INSERT INTO cc_storage_device(principal_id, device_id, registered_seq, last_seen_at)
-      VALUES (p_owner, op.device_id, next_seq - 1, ts)
-      ON CONFLICT (principal_id, device_id) DO UPDATE SET last_seen_at = ts;
+    UPDATE cc_storage_device SET last_seen_at = ts
+      WHERE principal_id = p_owner AND device_id = op.device_id;
     INSERT INTO cc_storage_device_pointer(
       principal_id, device_id, path, branch_id, head_revision, baseline_revision, generation, updated_at
     ) VALUES (
@@ -788,7 +886,8 @@ END $$;
 CREATE OR REPLACE FUNCTION cc_storage_pointer_ack(
   p_owner uuid,
   p_device_id text,
-  p_ops jsonb DEFAULT '[]'::jsonb
+  p_ops jsonb DEFAULT '[]'::jsonb,
+  p_token_hash text DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE
   d cc_storage_device%ROWTYPE;
@@ -802,54 +901,72 @@ DECLARE
   remaining_ops jsonb;
 BEGIN
   SELECT * INTO d FROM cc_storage_device WHERE principal_id = p_owner AND device_id = p_device_id;
-  IF FOUND AND d.revoked_at IS NOT NULL THEN
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('state', 'DEVICE_UNREGISTERED');
+  END IF;
+  IF d.revoked_at IS NOT NULL THEN
     RETURN jsonb_build_object('state', 'DEVICE_REVOKED');
+  END IF;
+  IF d.token_hash IS NOT NULL AND p_token_hash IS DISTINCT FROM d.token_hash THEN
+    RETURN jsonb_build_object('state', 'DEVICE_UNAUTHORIZED');
   END IF;
   IF jsonb_typeof(p_ops) = 'array' THEN
     FOR item IN SELECT * FROM jsonb_array_elements(p_ops) LOOP
       op_uuid := (item->>'opId')::uuid;
       SELECT * INTO op FROM cc_storage_pointer_op WHERE id = op_uuid AND principal_id = p_owner FOR UPDATE;
-      IF NOT FOUND OR op.scope <> 'account' THEN CONTINUE; END IF;
-      IF op.pending_devices ? p_device_id THEN
-        SELECT COALESCE(jsonb_agg(v), '[]'::jsonb) INTO pending
-          FROM jsonb_array_elements_text(op.pending_devices) AS v WHERE v <> p_device_id;
-        IF (item->>'failed') = 'true' THEN
-          confirmed := op.confirmed_devices;
-          failed := op.failed_devices || CASE WHEN op.failed_devices ? p_device_id THEN '[]'::jsonb ELSE jsonb_build_array(p_device_id) END;
-        ELSE
-          failed := op.failed_devices;
-          confirmed := op.confirmed_devices || CASE WHEN op.confirmed_devices ? p_device_id THEN '[]'::jsonb ELSE jsonb_build_array(p_device_id) END;
-          -- Older account op must never overwrite a newer explicit device selection (PRD-32 / line 111).
-          SELECT * INTO ptr FROM cc_storage_device_pointer
-            WHERE principal_id = p_owner AND device_id = p_device_id AND path = op.path;
-          IF (item->>'applied') = 'true' AND op.intent_generation > COALESCE(ptr.generation, 0) THEN
-            INSERT INTO cc_storage_device_pointer(
-              principal_id, device_id, path, branch_id, head_revision, baseline_revision,
-              generation, account_intent_generation, updated_at
-            ) VALUES (
-              p_owner, p_device_id, op.path,
-              COALESCE(item->>'branchId', op.target_branch, 'main'),
-              COALESCE(item->>'revision', op.target_revision),
-              COALESCE(item->>'revision', op.target_revision),
-              op.intent_generation, op.intent_generation, now()
-            )
-            ON CONFLICT (principal_id, device_id, path) DO UPDATE
-              SET branch_id = EXCLUDED.branch_id,
-                  head_revision = EXCLUDED.head_revision,
-                  baseline_revision = EXCLUDED.baseline_revision,
-                  generation = GREATEST(cc_storage_device_pointer.generation, EXCLUDED.generation),
-                  account_intent_generation = GREATEST(cc_storage_device_pointer.account_intent_generation, EXCLUDED.account_intent_generation),
-                  updated_at = now()
-              WHERE cc_storage_device_pointer.generation < EXCLUDED.generation;
-          END IF;
-        END IF;
-        UPDATE cc_storage_pointer_op
-          SET pending_devices = pending,
-              confirmed_devices = confirmed,
-              failed_devices = failed,
-              state = CASE WHEN jsonb_array_length(pending) = 0 THEN 'completed' ELSE state END
-          WHERE id = op.id;
+      IF NOT FOUND OR op.scope <> 'account' OR op.state <> 'pending_devices' OR NOT (op.pending_devices ? p_device_id) THEN
+        CONTINUE;
       END IF;
+      IF (item->>'applied') = 'true' THEN
+        IF (item ? 'branchId' AND item->>'branchId' IS DISTINCT FROM op.target_branch)
+           OR (item ? 'revision' AND item->>'revision' IS DISTINCT FROM op.target_revision) THEN
+          RETURN jsonb_build_object('state', 'INVALID_REQUEST', 'reason', 'ACK_TARGET_MISMATCH');
+        END IF;
+      END IF;
+      SELECT COALESCE(jsonb_agg(v), '[]'::jsonb) INTO pending
+        FROM jsonb_array_elements_text(op.pending_devices) AS v WHERE v <> p_device_id;
+      IF (item->>'failed') = 'true' THEN
+        confirmed := op.confirmed_devices;
+        failed := op.failed_devices || CASE WHEN op.failed_devices ? p_device_id THEN '[]'::jsonb ELSE jsonb_build_array(p_device_id) END;
+      ELSE
+        failed := op.failed_devices;
+        confirmed := op.confirmed_devices || CASE WHEN op.confirmed_devices ? p_device_id THEN '[]'::jsonb ELSE jsonb_build_array(p_device_id) END;
+        -- Older account op must never overwrite a newer explicit device selection (PRD-32).
+        SELECT * INTO ptr FROM cc_storage_device_pointer
+          WHERE principal_id = p_owner AND device_id = p_device_id AND path = op.path;
+        IF (item->>'applied') = 'true'
+           AND op.intent_generation > COALESCE(ptr.generation, 0)
+           AND (op.target_revision IS NULL OR EXISTS (
+             SELECT 1 FROM cc_storage_block b
+             WHERE b.principal_id = p_owner AND b.path = op.path
+               AND b.revision = op.target_revision AND b.state = 'committed'
+           )) THEN
+          INSERT INTO cc_storage_device_pointer(
+            principal_id, device_id, path, branch_id, head_revision, baseline_revision,
+            generation, account_intent_generation, updated_at
+          ) VALUES (
+            p_owner, p_device_id, op.path,
+            COALESCE(op.target_branch, 'main'),
+            op.target_revision,
+            op.target_revision,
+            op.intent_generation, op.intent_generation, now()
+          )
+          ON CONFLICT (principal_id, device_id, path) DO UPDATE
+            SET branch_id = EXCLUDED.branch_id,
+                head_revision = EXCLUDED.head_revision,
+                baseline_revision = EXCLUDED.baseline_revision,
+                generation = GREATEST(cc_storage_device_pointer.generation, EXCLUDED.generation),
+                account_intent_generation = GREATEST(cc_storage_device_pointer.account_intent_generation, EXCLUDED.account_intent_generation),
+                updated_at = now()
+            WHERE cc_storage_device_pointer.generation < EXCLUDED.generation;
+        END IF;
+      END IF;
+      UPDATE cc_storage_pointer_op
+        SET pending_devices = pending,
+            confirmed_devices = confirmed,
+            failed_devices = failed,
+            state = CASE WHEN jsonb_array_length(pending) = 0 THEN 'completed' ELSE state END
+        WHERE id = op.id;
     END LOOP;
   END IF;
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1163,8 +1280,8 @@ BEGIN
   );
 END $$;
 
--- Retention purge helper covering both legacy deleted descriptor hash and
--- tombstone-flagged branch heads past the configured retention horizon (PRD-37).
+-- P0-05 & P1-05: Branch-aware retention purge filtering ALL active branches
+-- (and child chat/ branches for agents/<room>) BEFORE applying LIMIT.
 CREATE OR REPLACE FUNCTION cc_storage_purge_expired_deleted(
   p_owner uuid,
   p_retention_hours integer,
@@ -1180,44 +1297,232 @@ DECLARE
   purged integer := 0;
   ret_hours integer := GREATEST(1, LEAST(720, COALESCE(p_retention_hours, 24)));
   jobs jsonb := '[]'::jsonb;
+  deleted_hash text := '8ee4f0df3ee75f6bc9365eb02a064c1231dda04b8dc89d62d00bcc1d7d6f1b18';
 BEGIN
   SELECT * INTO a FROM cc_storage_account WHERE principal_id = p_owner FOR UPDATE;
   IF NOT FOUND OR NOT a.lru_enabled THEN
     RETURN jsonb_build_object('purged', 0, 'reason', CASE WHEN NOT FOUND THEN 'NO_ACCOUNT' ELSE 'AUTO_CLEANUP_DISABLED' END, 'jobs', '[]'::jsonb);
   END IF;
   FOR cand IN
-    SELECT DISTINCT ON (b.path) b.path, b.revision, b.tombstone, b.hash, COALESCE(b.deleted_at, b.committed_at) AS del_at
-    FROM cc_storage_block b
-    LEFT JOIN cc_storage_file_branch fb
-      ON fb.principal_id = b.principal_id AND fb.path = b.path AND fb.branch_id = b.branch_id
-    WHERE b.principal_id = p_owner
-      AND b.state = 'committed'
-      AND (fb.state IS NULL OR fb.state = 'active')
-    ORDER BY b.path, b.committed_at DESC, b.revision DESC
+    WITH active_heads AS (
+      SELECT fb.principal_id, fb.path, fb.branch_id, b.tombstone, b.hash,
+             COALESCE(b.deleted_at, b.committed_at) AS del_at
+      FROM cc_storage_file_branch fb
+      JOIN cc_storage_block b
+        ON b.principal_id = fb.principal_id AND b.path = fb.path AND b.revision = fb.head_revision AND b.state = 'committed'
+      WHERE fb.principal_id = p_owner AND fb.state = 'active'
+      UNION ALL
+      SELECT h.principal_id, h.path, COALESCE(b.branch_id, 'main') AS branch_id, b.tombstone, b.hash,
+             COALESCE(b.deleted_at, b.committed_at) AS del_at
+      FROM cc_storage_head h
+      JOIN cc_storage_block b
+        ON b.principal_id = h.principal_id AND b.path = h.path AND b.revision = h.revision AND b.state = 'committed'
+      WHERE h.principal_id = p_owner
+        AND NOT EXISTS (
+          SELECT 1 FROM cc_storage_file_branch fb
+          WHERE fb.principal_id = h.principal_id AND fb.path = h.path AND fb.state = 'active'
+        )
+    )
+    SELECT path, MAX(del_at) AS latest_del_at
+    FROM active_heads ah
+    WHERE (ah.path ~ '^agents/[^/]+$' OR ah.path ~ '^chat/[^/]+/(messages|files)/[^/]+$' OR ah.path ~ '^files/.+$')
+    GROUP BY path
+    HAVING bool_and(ah.tombstone OR ah.hash = deleted_hash)
+       AND MAX(ah.del_at) <= now() - make_interval(hours => ret_hours)
+       AND (NOT starts_with(ah.path, 'agents/') OR NOT EXISTS (
+         SELECT 1 FROM cc_storage_file_branch cb
+         JOIN cc_storage_block cbl
+           ON cbl.principal_id = cb.principal_id AND cbl.path = cb.path AND cbl.revision = cb.head_revision AND cbl.state = 'committed'
+         WHERE cb.principal_id = p_owner
+           AND cb.state = 'active'
+           AND starts_with(cb.path, 'chat/' || split_part(ah.path, '/', 2) || '/')
+           AND NOT (cbl.tombstone OR cbl.hash = deleted_hash)
+       ))
+    ORDER BY MAX(del_at) ASC, path ASC
     LIMIT GREATEST(1, LEAST(200, p_limit))
   LOOP
-    IF (cand.tombstone OR cand.hash = '8ee4f0df3ee75f6bc9365eb02a064c1231dda04b8dc89d62d00bcc1d7d6f1b18')
-       AND cand.del_at <= now() - make_interval(hours => ret_hours)
-       AND (cand.path ~ '^agents/[^/]+$' OR cand.path ~ '^chat/[^/]+/(messages|files)/[^/]+$' OR cand.path ~ '^files/.+$')
-    THEN
-      targets := jsonb_build_array(cand.path, cand.path || '/.parts/');
-      IF starts_with(cand.path, 'agents/') THEN
-        targets := targets || jsonb_build_array('chat/' || split_part(cand.path, '/', 2) || '/');
-      END IF;
-      plan_id := gen_random_uuid();
-      job_id := gen_random_uuid();
-      INSERT INTO cc_storage_delete_plan(id, principal_id, generation, paths, preview, expires_at)
-        VALUES (plan_id, p_owner, (SELECT generation FROM cc_storage_account WHERE principal_id = p_owner), targets, '{}'::jsonb, now() + interval '1 minute');
-      res := cc_storage_delete_commit(p_owner, plan_id, job_id, NULL, targets);
-      IF res->>'state' IN ('completed', 'pending_devices') THEN
-        purged := purged + 1;
-        jobs := jobs || jsonb_build_array(job_id);
-      ELSE
-        DELETE FROM cc_storage_delete_plan WHERE id = plan_id;
-      END IF;
+    IF EXISTS (
+      SELECT 1 FROM cc_storage_tombstone t
+      WHERE t.principal_id = p_owner AND cc_storage_path_matches(cand.path, t.path)
+    ) THEN CONTINUE; END IF;
+    targets := jsonb_build_array(cand.path, cand.path || '/.parts/');
+    IF starts_with(cand.path, 'agents/') THEN
+      targets := targets || jsonb_build_array('chat/' || split_part(cand.path, '/', 2) || '/');
+    END IF;
+    plan_id := gen_random_uuid();
+    job_id := gen_random_uuid();
+    INSERT INTO cc_storage_delete_plan(id, principal_id, generation, paths, preview, expires_at)
+      VALUES (plan_id, p_owner, (SELECT generation FROM cc_storage_account WHERE principal_id = p_owner), targets, '{}'::jsonb, now() + interval '1 minute');
+    res := cc_storage_delete_commit(p_owner, plan_id, job_id, NULL, targets);
+    IF res->>'state' IN ('completed', 'pending_devices') THEN
+      purged := purged + 1;
+      jobs := jobs || jsonb_build_array(job_id);
+    ELSE
+      DELETE FROM cc_storage_delete_plan WHERE id = plan_id;
     END IF;
   END LOOP;
   RETURN jsonb_build_object('purged', purged, 'retentionHours', ret_hours, 'jobs', jobs);
+END $$;
+
+-- Override PR #51 cc_storage_purge_due so scheduled purges never delete a path
+-- with any live active secondary branch (P0-05) and filter before LIMIT (P1-05).
+CREATE OR REPLACE FUNCTION cc_storage_purge_due(p_limit integer)
+RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+  candidate RECORD;
+  account_row cc_storage_account%ROWTYPE;
+  targets jsonb;
+  plan_id uuid;
+  job_id uuid;
+  result jsonb;
+  count_purged integer := 0;
+  retention_hours integer;
+  deleted_hash text := '8ee4f0df3ee75f6bc9365eb02a064c1231dda04b8dc89d62d00bcc1d7d6f1b18';
+BEGIN
+  SELECT COALESCE((settings->>'storageDeletedRetentionHours')::integer, 24)
+    INTO retention_hours FROM cc_runtime_policy WHERE singleton;
+  retention_hours := GREATEST(1, LEAST(720, COALESCE(retention_hours, 24)));
+  FOR candidate IN
+    WITH active_heads AS (
+      SELECT fb.principal_id, fb.path, b.tombstone, b.hash,
+             COALESCE(b.deleted_at, b.committed_at) AS del_at
+      FROM cc_storage_file_branch fb
+      JOIN cc_storage_block b
+        ON b.principal_id = fb.principal_id AND b.path = fb.path AND b.revision = fb.head_revision AND b.state = 'committed'
+      JOIN cc_storage_account a ON a.principal_id = fb.principal_id AND a.lru_enabled
+      WHERE fb.state = 'active'
+      UNION ALL
+      SELECT h.principal_id, h.path, b.tombstone, b.hash,
+             COALESCE(b.deleted_at, b.committed_at) AS del_at
+      FROM cc_storage_head h
+      JOIN cc_storage_block b
+        ON b.principal_id = h.principal_id AND b.path = h.path AND b.revision = h.revision AND b.state = 'committed'
+      JOIN cc_storage_account a ON a.principal_id = h.principal_id AND a.lru_enabled
+      WHERE NOT EXISTS (
+        SELECT 1 FROM cc_storage_file_branch fb
+        WHERE fb.principal_id = h.principal_id AND fb.path = h.path AND fb.state = 'active'
+      )
+    )
+    SELECT principal_id, path, MAX(del_at) AS latest_del_at
+    FROM active_heads ah
+    WHERE (ah.path ~ '^agents/[^/]+$' OR ah.path ~ '^chat/[^/]+/(messages|files)/[^/]+$' OR ah.path ~ '^files/.+$')
+    GROUP BY principal_id, path
+    HAVING bool_and(ah.tombstone OR ah.hash = deleted_hash)
+       AND MAX(ah.del_at) <= now() - make_interval(hours => retention_hours)
+       AND (NOT starts_with(ah.path, 'agents/') OR NOT EXISTS (
+         SELECT 1 FROM cc_storage_file_branch cb
+         JOIN cc_storage_block cbl
+           ON cbl.principal_id = cb.principal_id AND cbl.path = cb.path AND cbl.revision = cb.head_revision AND cbl.state = 'committed'
+         WHERE cb.principal_id = ah.principal_id
+           AND cb.state = 'active'
+           AND starts_with(cb.path, 'chat/' || split_part(ah.path, '/', 2) || '/')
+           AND NOT (cbl.tombstone OR cbl.hash = deleted_hash)
+       ))
+    ORDER BY MAX(del_at) ASC, principal_id, path
+    LIMIT GREATEST(1, LEAST(200, p_limit))
+  LOOP
+    SELECT * INTO account_row FROM cc_storage_account WHERE principal_id = candidate.principal_id FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND OR NOT account_row.lru_enabled THEN CONTINUE; END IF;
+    IF EXISTS (
+      SELECT 1 FROM cc_storage_tombstone t
+      WHERE t.principal_id = candidate.principal_id AND cc_storage_path_matches(candidate.path, t.path)
+    ) THEN CONTINUE; END IF;
+    -- Re-verify under account lock that no active branch revived this path.
+    IF EXISTS (
+      SELECT 1 FROM cc_storage_file_branch fb
+      JOIN cc_storage_block b
+        ON b.principal_id = fb.principal_id AND b.path = fb.path AND b.revision = fb.head_revision AND b.state = 'committed'
+      WHERE fb.principal_id = candidate.principal_id AND fb.path = candidate.path AND fb.state = 'active'
+        AND NOT (b.tombstone OR b.hash = deleted_hash)
+    ) THEN CONTINUE; END IF;
+    IF starts_with(candidate.path, 'agents/') AND EXISTS (
+      SELECT 1 FROM cc_storage_file_branch cb
+      JOIN cc_storage_block cbl
+        ON cbl.principal_id = cb.principal_id AND cbl.path = cb.path AND cbl.revision = cb.head_revision AND cbl.state = 'committed'
+      WHERE cb.principal_id = candidate.principal_id AND cb.state = 'active'
+        AND starts_with(cb.path, 'chat/' || split_part(candidate.path, '/', 2) || '/')
+        AND NOT (cbl.tombstone OR cbl.hash = deleted_hash)
+    ) THEN CONTINUE; END IF;
+    targets := jsonb_build_array(candidate.path, candidate.path || '/.parts/');
+    IF starts_with(candidate.path, 'agents/') THEN
+      targets := targets || jsonb_build_array('chat/' || split_part(candidate.path, '/', 2) || '/');
+    END IF;
+    plan_id := gen_random_uuid();
+    job_id := gen_random_uuid();
+    INSERT INTO cc_storage_delete_plan(id, principal_id, generation, paths, preview, expires_at)
+      VALUES (plan_id, candidate.principal_id, account_row.generation, targets, '{}'::jsonb, now() + interval '1 minute');
+    result := cc_storage_delete_commit(candidate.principal_id, plan_id, job_id, NULL, targets);
+    IF result->>'state' IN ('completed', 'pending_devices') THEN
+      count_purged := count_purged + 1;
+    ELSE
+      DELETE FROM cc_storage_delete_plan WHERE id = plan_id;
+    END IF;
+  END LOOP;
+  RETURN count_purged;
+END $$;
+
+-- P0-07: Keep cc_storage_file_branch populated when restoring portable archives.
+CREATE OR REPLACE FUNCTION cc_storage_restore_archive(p_owner uuid,p_id uuid,p_digest text,p_archive jsonb)
+RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE a cc_storage_account%ROWTYPE; plan cc_storage_restore_plan%ROWTYPE;
+ r jsonb; physical bigint := 0; logical bigint := 0; current_size bigint := 0;
+ outcome jsonb; q bigint;
+BEGIN
+ INSERT INTO cc_storage_account(principal_id) VALUES(p_owner) ON CONFLICT DO NOTHING;
+ SELECT * INTO a FROM cc_storage_account WHERE principal_id=p_owner FOR UPDATE;
+ SELECT * INTO plan FROM cc_storage_restore_plan WHERE id=p_id AND principal_id=p_owner FOR UPDATE;
+ IF NOT FOUND OR plan.digest<>p_digest THEN RETURN jsonb_build_object('state','STALE_RESTORE_PLAN'); END IF;
+ IF plan.result IS NOT NULL THEN RETURN plan.result; END IF;
+ IF plan.expires_at<=now() OR plan.generation<>a.generation THEN RETURN jsonb_build_object('state','STALE_RESTORE_PLAN'); END IF;
+ FOR r IN SELECT * FROM jsonb_array_elements((p_archive->'blocks')||(p_archive->'manifests')) LOOP
+   IF EXISTS(SELECT 1 FROM cc_storage_block WHERE principal_id=p_owner AND path=r->>'path')
+      OR EXISTS(SELECT 1 FROM cc_storage_manifest WHERE principal_id=p_owner AND path=r->>'path')
+      OR EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.principal_id=p_owner AND t.state='pending_devices' AND cc_storage_path_matches(r->>'path',t.path))
+   THEN RETURN jsonb_build_object('state','REVISION_CONFLICT'); END IF;
+ END LOOP;
+ SELECT COALESCE(sum((x->>'size')::bigint),0) INTO physical FROM jsonb_array_elements(p_archive->'blocks') x;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'blobs') LOOP
+   IF EXISTS(SELECT 1 FROM cc_storage_blob WHERE principal_id=p_owner AND hash=r->>'hash') THEN
+     RETURN jsonb_build_object('state','REVISION_CONFLICT');
+   END IF;
+   physical:=physical+(r->>'size')::bigint;
+ END LOOP;
+ q:=cc_storage_quota(p_owner);
+ IF q IS NULL OR q<=0 OR a.used_bytes+a.reserved_bytes+physical>q THEN RETURN jsonb_build_object('state','QUOTA_EXCEEDED'); END IF;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'blocks') LOOP
+   INSERT INTO cc_storage_block(principal_id,operation,path,revision,parent,hash,size,state,committed_at,record_order)
+   VALUES(p_owner,(r->>'operation')::uuid,r->>'path',r->>'revision',r->>'parent',r->>'hash',(r->>'size')::integer,'committed',(r->>'committedAt')::timestamptz,(r->>'recordOrder')::bigint);
+   logical:=logical+(r->>'size')::bigint;
+   IF (r->>'head')::boolean THEN
+     INSERT INTO cc_storage_head(principal_id,path,revision) VALUES(p_owner,r->>'path',r->>'revision');
+     INSERT INTO cc_storage_file_branch(principal_id,path,branch_id,head_revision,base_revision,state,committed_at,updated_at)
+       VALUES(p_owner,r->>'path','main',r->>'revision',r->>'parent','active',COALESCE((r->>'committedAt')::timestamptz,now()),now())
+       ON CONFLICT (principal_id,path,branch_id) DO UPDATE
+         SET head_revision=EXCLUDED.head_revision,state='active',committed_at=EXCLUDED.committed_at,updated_at=now();
+     current_size:=current_size+(r->>'size')::bigint;
+   END IF;
+ END LOOP;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'blobs') LOOP
+   INSERT INTO cc_storage_blob(principal_id,hash,object_key,size,ref_count)
+   VALUES(p_owner,r->>'hash',r->>'objectKey',(r->>'size')::bigint,0);
+ END LOOP;
+ FOR r IN SELECT * FROM jsonb_array_elements(p_archive->'manifests') LOOP
+   INSERT INTO cc_storage_manifest(principal_id,manifest_id,path,domain,parent,branch,operation,display_name,entries,dependencies,logical_bytes,pinned,committed_at)
+   VALUES(p_owner,r->>'manifestId',r->>'path',r->>'domain',r->>'parent',r->>'branch',(r->>'operation')::uuid,r->>'displayName',r->'entries',r->'dependencies',(r->>'logicalBytes')::bigint,(r->>'pinned')::boolean,(r->>'committedAt')::timestamptz);
+   UPDATE cc_storage_blob SET ref_count=ref_count+1,pinned=pinned OR (r->>'pinned')::boolean
+   WHERE principal_id=p_owner AND hash IN (SELECT e->>'hash' FROM jsonb_array_elements(r->'entries') e);
+   logical:=logical+(r->>'logicalBytes')::bigint;
+   IF (r->>'head')::boolean THEN
+     INSERT INTO cc_storage_manifest_head(principal_id,path,domain,manifest_id) VALUES(p_owner,r->>'path',r->>'domain',r->>'manifestId');
+     current_size:=current_size+(r->>'logicalBytes')::bigint;
+   END IF;
+ END LOOP;
+ UPDATE cc_storage_account SET used_bytes=used_bytes+physical,physical_bytes=physical_bytes+physical,
+ logical_bytes=logical_bytes+logical,current_bytes=current_bytes+current_size,history_bytes=history_bytes+logical-current_size,generation=generation+1
+ WHERE principal_id=p_owner;
+ outcome:=jsonb_build_object('state','committed','committed',true,'restoredManifests',jsonb_array_length(p_archive->'manifests'),'restoredBlocks',jsonb_array_length(p_archive->'blocks'));
+ UPDATE cc_storage_restore_plan SET result=outcome WHERE id=p_id;
+ RETURN outcome;
 END $$;
 
 COMMIT;
