@@ -7,7 +7,7 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
   const selected = new Set();
   const text = key => t(key).replace('{n}', String(selected.size));
   const normalize = value => value.normalize('NFKC').trim().toLowerCase();
-  let sorted = [], filtered = [], filteredIds = new Set(), virtual, savedTop = 0;
+  let sorted = [], filtered = [], filteredIds = new Set(), virtual, savedTop = 0, deleting=false;
   const matches = () => filtered;
   function filter() {
     const term = normalize(query);
@@ -195,13 +195,23 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
     },
     historyCancel() { managing = false; selected.clear(); list(); },
     historyConfirm: confirm,
-    historyDelete() {
-      if (!managing || !selected.size) return;
-      remove([...selected]);
-      savedTop = 0;
-      readRooms();
-      managing = false; selected.clear(); target = null;
-      list();
+    async historyDelete() {
+      if (deleting || !managing || !selected.size) return;
+      const button=$('[data-act=historyDelete]');
+      let live=true;
+      UI.onModalDispose(()=>{live=false;});
+      deleting=true;
+      if(button)button.disabled=true;
+      try {
+        if(!await remove([...selected])||!live)return;
+        savedTop = 0;
+        readRooms();
+        managing = false; selected.clear(); target = null;
+        list();
+      } finally {
+        deleting=false;
+        if(live&&button)button.disabled=false;
+      }
     }
   };
   return { open, actions };
