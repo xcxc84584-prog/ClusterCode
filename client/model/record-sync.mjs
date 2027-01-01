@@ -199,7 +199,7 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
       const page=await cloud.page('virtual path/agents/',{after,generation,signal});
       generation=page.generation;
       for(const item of page.items??[]){
-        if(item.path.split('/').length!==2)continue;
+        if(item.path.split('/').length!==2||await local.roomRetired?.(decodeURIComponent(item.path.split('/')[1])))continue;
         const value=await pullRecord(item.path);
         if(value)await local.importRecord(item.path,value);
       }

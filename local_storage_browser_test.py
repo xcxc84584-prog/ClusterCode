@@ -180,6 +180,7 @@ with sync_playwright() as pw:
       await backupSource.close();await dest.close();return true;
     }""")
     assert result
+    page.locator("#files").set_input_files({"name":"before.txt","mimeType":"text/plain","buffer":b"old attachment"})
     page.locator("#draft").fill("durable browser chat")
     expect(page.locator('[data-act="submit"]')).to_be_enabled(timeout=5000)
     page.locator('[data-act="submit"]').click()
@@ -196,6 +197,34 @@ with sync_playwright() as pw:
     page.reload()
     expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
+    # Reproduce: populated room -> confirm permanent deletion in another
+    # storage connection -> empty workspace -> send new data -> fresh Room ID.
+    old_room=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const h=await m.hydrate();const id=[...h.messages].find(([,messages])=>messages.some(x=>x.text==='durable browser chat'))?.[0];if(!id)throw Error('room fixture missing');await m.permanentErase(['virtual path/chat/'+encodeURIComponent(id)+'/']);await m.close();return id;}""")
+    expect(page.locator("#messageList")).not_to_contain_text("durable browser chat")
+    expect(page.locator("#draft")).to_be_enabled()
+    assert page.evaluate("""async(old)=>{const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');const m=await createLocalStorageModel('static-preview',{cloudEnabled:true});const path='chat/'+encodeURIComponent(old)+'/messages/stale';m.stage(path,{id:'stale',text:'must not resurrect'});let blocked=false;try{await m.flush();}catch(e){blocked=e.code==='ROOM_ERASED';}if(!blocked)throw Error('stale writer crossed room fence');await m.acceptRoomErasure([encodeURIComponent(old)]);await m.close();return blocked;}""",old_room)
+    page.locator("#files").set_input_files({"name":"after.txt","mimeType":"text/plain","buffer":b"new attachment"})
+    page.locator("#draft").fill("new room after permanent erase")
+    page.locator('[data-act="submit"]').click()
+    expect(page.locator("#messageList")).to_contain_text("new room after permanent erase")
+    for _ in range(200):
+        state=page.evaluate("""async(old)=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const h=await m.hydrate();const id=[...h.messages].find(([,messages])=>messages.some(x=>x.text==='new room after permanent erase'))?.[0];const retired=await m.roomRetired(old);const oldExists=h.agents.some(a=>a.id===old)||h.messages.has(old);await m.close();const attached=h.messages.get(id)?.find(x=>x.text==='new room after permanent erase')?.files?.[0]?.name??null;return {id:id??null,retired,oldExists,attached};}""",old_room)
+        if state["id"]:
+            break
+        page.wait_for_timeout(25)
+    assert state["id"] and state["id"]!=old_room and state["retired"] and not state["oldExists"] and state["attached"]=="after.txt", state
+    page.locator('[data-act="fresh"]').click()
+    page.locator('[data-act="fresh"]').click()
+    page.locator("#draft").fill("another independent room")
+    page.locator('[data-act="submit"]').click()
+    expect(page.locator("#messageList")).to_contain_text("another independent room")
+    for _ in range(200):
+        new_state=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const h=await m.hydrate();const id=[...h.messages].find(([,messages])=>messages.some(x=>x.text==='another independent room'))?.[0];await m.close();return {id:id??null,ids:h.agents.map(a=>a.id)};}""")
+        if new_state["id"]:
+            break
+        page.wait_for_timeout(25)
+    assert new_state["id"] and new_state["id"]!=state["id"] and new_state["id"]!=old_room, new_state
+    assert len(set(new_state["ids"]))==len(new_state["ids"])
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result

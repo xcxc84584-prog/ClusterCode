@@ -495,22 +495,35 @@ export function mountApp({
     toolsOpen = false;
 
   const current = () => agents.get(agentId);
-  let roomSequence = 0;
+  let roomSequence = 0,posting=false;
+  const freshRoomIds=new Set(),retiredRoomIds=new Set();
   function emptyRoom() {
-    let a = [...agents.values()].find(a => a.id.startsWith('room') && !messageCount(a.id) && !needsRoom(a.id) && !rooms.read(a.id)?.draft && !rooms.read(a.id)?.attachments.length && !a.manualName && !a.workMode);
-    if (!a) {
-      let id;
-      do { id = persist?'room-'+crypto.randomUUID():'room' + (++roomSequence); } while (agents.get(id));
-      a = {
-        id,
-        name: defaultAgentName(),
-        parent: null,
-        status: 'idle',
-        workMode:false
-      };
-      agents.addRoot(a);
-    }
-    return a;
+    let id;
+    do { id = persist?'room-'+crypto.randomUUID():'room' + (++roomSequence); } while (agents.get(id)||retiredRoomIds.has(id));
+    const a = {id,name:defaultAgentName(),parent:null,status:'idle',workMode:false};
+    freshRoomIds.add(id);agents.addRoot(a);return a;
+  }
+  async function receiveRoomErasure(data,model=localStorageModel,epoch=storageEpoch){
+    if(!model||!data?.rooms?.length||epoch!==storageEpoch)return;
+    const erased=new Set([...agents.values()].filter(a=>data.rooms.includes(encodeURIComponent(a.id))).map(a=>a.id));
+    for(const id of erased)retiredRoomIds.add(id);
+    const active=erased.has(agentId);
+    if(active){storageReady=false;++navigationEpoch;releasePreviews();selection=null;agentId=null;toolsOpen=false;toolMenu='main';}
+    const previous=hydrating;hydrating=true;
+    try{
+      for(const id of erased){
+        persistedRooms.delete(id);loadedRooms.delete(id);roomLoads.delete(id);olderLoads.delete(id);
+        execution?.remove?.(id);activeStreams.delete(id);rooms.evict(id);clearedHistory.delete(id);expanded.delete(id);
+      }
+      agents.remove(erased);
+    }finally{hydrating=previous;}
+    libraryIndexCache.clear();
+    if(active)render();
+    try{await model.acceptRoomErasure(data.rooms);}
+    catch(error){if(epoch===storageEpoch){storageError=error?.code??'ERROR';storageNotice();}return;}
+    if(epoch!==storageEpoch||model!==localStorageModel)return;
+    if(active)storageReady=true;
+    externalChange=false;render();
   }
   function newRoom() {
     remember();
@@ -1028,40 +1041,62 @@ export function mountApp({
     if (!stateFrame) stateFrame = requestAnimationFrame(refreshExecution);
   }
   function materializeRoom() {
-    if (current()) return current();
+    if (current()&&!retiredRoomIds.has(agentId)) return current();
     const a = emptyRoom();
-    rooms.adoptDraft(a.id);
+    if(agentId===null)rooms.adoptDraft(a.id);
     ++navigationEpoch;agentId = a.id;noteRoom(agentId);
     return a;
   }
-  function post() {
+  async function post() {
+    if(posting)return;
     if(!storageReady){toast('Local storage unavailable');return;}
     if(authEnabled&&auth.isBlocked()){auth.show();return;}
-    if (viewOf(agentId) !== 'chat') return;
-    const text = $('#draft').value.trim(), files = rooms.state(agentId).attachments || [];
-    if (!text && !files.length) {
-      if (current()?.busy) execution?.stop?.(agentId);
-      return;
-    }
-    const a = materializeRoom(), id = a.id;
-    if (id.startsWith('room') && !rooms.messages(id).length && !a.manualName) {
-      agents.update(id,{name:defaultAgentName(text || files[0].name)});
-    }
-    const message = {id:nextMessage(), role:'user', text, files:[...files]};
-    const first = !rooms.messages(id).length;
-    rooms.append(id, message);
-    if (first) logger.emit('chat.created');
-    logger.emit('chat.local_message.added', {count:1});
-    agents.update(id,{at:Date.now(),order:messageSequence});
-    rooms.clearDraft(id);
-    toolsOpen = false;
-    toolMenu = 'main';
-    if (a.workMode) opened = true;
-    renderSide();
-    chat({follow:true});
-    if(!authEnabled||auth.getIdentity())execution?.submit?.(id, message);
-    composer();
-    $('#draft')?.focus();
+    if(viewOf(agentId)!=='chat')return;
+    const text=$('#draft').value.trim(),files=[...(rooms.state(agentId).attachments||[])];
+    if(!text&&!files.length){if(current()?.busy)execution?.stop?.(agentId);return;}
+    const source=agentId,epoch=storageEpoch,model=localStorageModel;
+    posting=true;
+    try{
+      if(source&&model){
+        // Check durable same-device erasure before writing; remotely check
+        // an existing empty/blocked room to recover legacy ghost directory entries.
+        const a=current(),legacyBlank=!freshRoomIds.has(source)&&source.startsWith('room-')&&!messageCount(source)&&!a?.manualName&&!a?.workMode;
+        const erased=retiredRoomIds.has(source)||legacyBlank||await model.isRoomErased(source,{
+          checkCloud:!freshRoomIds.has(source)&&(!messageCount(source)||cloudSyncStatus?.state==='partial')
+        });
+        if(epoch!==storageEpoch||model!==localStorageModel)return;
+        if(agentId!==source&&!(agentId===null&&retiredRoomIds.has(source)))return;
+        if(agentId===source&&($('#draft').value.trim()!==text||rooms.state(source).attachments.length!==files.length||
+          rooms.state(source).attachments.some((f,i)=>f.id!==files[i].id)))return;
+        if(erased){
+          retiredRoomIds.add(source);
+          if(await model.roomRetired(source))await model.acceptRoomErasure([encodeURIComponent(source)]);
+          if(epoch!==storageEpoch||model!==localStorageModel)return;
+          // This send is explicitly new user content. Use a new UUID, not a
+          // re-created deleted path; leave legacy nonempty local data available.
+          const a=emptyRoom();agentId=a.id;++navigationEpoch;noteRoom(a.id);
+          storageReady=true;
+        }
+      }
+      const a=materializeRoom(),id=a.id;
+      if(id.startsWith('room')&&!rooms.messages(id).length&&!a.manualName)agents.update(id,{name:defaultAgentName(text||files[0].name)});
+      const message={id:nextMessage(),role:'user',text,files};
+      const first=!rooms.messages(id).length;rooms.append(id,message);freshRoomIds.delete(id);
+      if(first)logger.emit('chat.created');
+      logger.emit('chat.local_message.added',{count:1});
+      agents.update(id,{at:Date.now(),order:messageSequence});rooms.clearDraft(id);
+      // If a legacy erased room supplied this new send, retire its old draft
+      // after staging the new message, but never clear a changed/newer draft.
+      if(source&&source!==id&&retiredRoomIds.has(source)){
+        const old=rooms.read(source);
+        if(old&&old.draft.trim()===text&&old.attachments.length===files.length&&old.attachments.every((f,i)=>f.id===files[i].id))rooms.clearDraft(source);
+      }
+      toolsOpen=false;toolMenu='main';if(a.workMode)opened=true;
+      renderSide();chat({follow:true});
+      if(!authEnabled||auth.getIdentity())execution?.submit?.(id,message);
+      composer();$('#draft')?.focus();
+    }catch(error){storageError=error?.code??'ERROR';storageNotice();}
+    finally{posting=false;}
   }
   function setLocale(locale){
     if(!locales.includes(locale))return false;
@@ -1077,7 +1112,7 @@ export function mountApp({
     if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
       ++storageEpoch;++navigationEpoch;
       directoryAbort?.abort();directoryAbort=null;
-      persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
+      freshRoomIds.clear();retiredRoomIds.clear();persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
       libraryIndexCache=new Map();libraryIndexPending=new Set();
       storageReady=!persist;storageError=null;externalChange=false;cloudSyncStatus=null;cloudDirectoryStatus=null;storageJob?.finish();storageJob=null;
       const previous=localStorageModel;localStorageModel=null;
@@ -1261,7 +1296,7 @@ export function mountApp({
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:['idle','partial'].includes(status.state)&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:['idle','partial'].includes(status.state)&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:data=>{if(epoch===storageEpoch){if(data?.kind==='erase')void receiveRoomErasure(data,model,epoch);else{externalChange=true;storageNotice();}}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}

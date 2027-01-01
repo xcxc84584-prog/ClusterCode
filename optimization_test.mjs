@@ -132,7 +132,14 @@ test('actual PostgreSQL storage job retry gate and fenced completion', {skip:!co
    const done=await storage.jobSave({id:job.id,lease:lease2,revision:resumed.revision,state:'pending_devices',checkpoint:{deleteKeys:[]},leaseSeconds:120});
    assert.equal(done.state,'completed','no device tombstones remain');
    assert.equal((await storage.jobStatus(owner,job.id)).state,'completed');
+   await postgresSql`INSERT INTO cc_storage_tombstone(principal_id,path,fence_generation,state)
+     VALUES(${owner}::uuid,'chat/deleted-room/',1,'completed'),(${owner}::uuid,'chat/partial-room/messages/one',1,'completed')`;
+   assert.equal(await storage.roomErased(owner,'chat/deleted-room/'),true);
+   assert.equal(await storage.roomErased(owner,'chat/deleted-room-neighbor/'),false);
+   assert.equal(await storage.roomErased(owner,'chat/partial-room/'),false);
+   assert.equal(await storage.roomErased(crypto.randomUUID(),'chat/deleted-room/'),false);
  }finally{
+   await postgresSql`DELETE FROM cc_storage_tombstone WHERE principal_id=${owner}::uuid`;
    await postgresSql`DELETE FROM cc_storage_job WHERE id=${job.id}::uuid`;
    await postgresSql`DELETE FROM cc_storage_account WHERE principal_id=${owner}::uuid`;
    await postgresSql`DELETE FROM cc_iam_principal WHERE id=${owner}::uuid`;

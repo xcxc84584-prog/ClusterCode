@@ -410,11 +410,23 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
 
-        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[]}){
+        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[],erasedRooms=[]}){
           return transact(stores,'readwrite',async s=>{
             const old=(await request(s('metadata').get('state')))??initial();
             if(old.generation!==expected){
               throw Object.assign(Error('Local version changed'),{code:'REVISION_CONFLICT'});
+            }
+            const metaStore=s('metadata');
+            // A same-device permanent room fence is atomic with its erasure.
+            // Reject stale tabs/imports before any object or journal is written;
+            // the caller retains its pending data and can allocate a fresh room.
+            const checkedRooms=new Set();
+            for(const [key,value] of changes){
+              if(value===null)continue;
+              const [kind,room]=key.split('/');
+              if((kind!=='chat'&&kind!=='agents')||!room||checkedRooms.has(room))continue;
+              checkedRooms.add(room);
+              if(await request(metaStore.get('erased-room:'+room)))throw Object.assign(Error('Room was permanently erased'),{code:'ROOM_ERASED'});
             }
             const valueMap=new Map(values);
             // Immutable content-addressed records: do not clone/write existing payloads.
@@ -426,7 +438,6 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
                 }));
               }
             }
-            const metaStore=s('metadata');
             for(const [key,value] of changes){
               const mapKey='idxmap:'+key;
               const prevIdx=await request(metaStore.get(mapKey));
@@ -452,6 +463,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
               metaStore.put({id,kind:'record',path:'virtual path/'+key,hash,token:crypto.randomUUID(),state:'queued',createdAt:Date.now()},'outbox:'+id);
             }
             for(const key of eraseRecords)metaStore.delete('outbox:record:'+key);
+            for(const room of erasedRooms)metaStore.put(true,'erased-room:'+room);
             // Tombstones also cover already-absent records (hash=null in the
             // journal). Delete by the authorized key range in this same transaction.
             for(const selector of eraseRecordSelectors){
