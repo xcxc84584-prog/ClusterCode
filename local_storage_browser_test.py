@@ -11,7 +11,8 @@ Thread(target=server.serve_forever,daemon=True).start()
 url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"),args=["--no-sandbox"])
-    page=browser.new_page()
+    context=browser.new_context()
+    page=context.new_page()
     page.on("pageerror", lambda err: print("PAGEERROR", err, flush=True))
     page.on("console", lambda msg: print("BROWSER", msg.type, msg.text, flush=True) if msg.type in ("error", "warning") else None)
     page.goto(url)
@@ -163,7 +164,7 @@ with sync_playwright() as pw:
     expect(page.locator("[data-doc-source]")).to_be_editable()
     page.locator("[data-doc-source]").fill("A durable dirty text")
     expect(page.locator('[data-doc-action="save"]')).to_be_enabled()
-    second=page.context.new_page()
+    second=context.new_page()
     second.on("pageerror", lambda err: print("SECOND PAGEERROR", err, flush=True))
     second.goto(url)
     expect(second.locator("#globalLoader")).not_to_be_visible()
