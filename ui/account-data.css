@@ -67,9 +67,12 @@
 .account-sync-notice{margin:10px 0 0;color:var(--muted);overflow-wrap:anywhere}
 #account-cleanup summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;cursor:pointer;min-height:32px;outline-offset:3px}
 #account-cleanup summary::-webkit-details-marker{display:none}
-#account-cleanup summary h2{margin:0;font-size:15px}
-#account-cleanup summary .icon{transition:transform var(--motion-normal) var(--motion-ease)}
-#account-cleanup[open] summary .icon{transform:rotate(180deg)}
+#account-cleanup{min-width:0}
+#account-cleanup summary h2{margin:0;font-size:15px;min-width:0;flex:1}
+/* Rotate the drawing inside a fixed box: the moving corners must not enlarge the scrollable details area. */
+#account-cleanup summary .icon{flex:none;overflow:hidden}
+#account-cleanup summary .icon svg{transition:transform var(--motion-normal) var(--motion-ease)}
+#account-cleanup[open] summary .icon svg{transform:rotate(180deg)}
 #account-cleanup[open] .account-cleanup-body{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;animation:account-bill-in var(--motion-normal) var(--motion-ease) both}
 .account-lru{min-height:44px;color:var(--text);align-items:center;gap:9px}
 .account-lru .icon{color:var(--muted);flex:none}
@@ -80,4 +83,4 @@
 .account-lru input:checked::before{transform:translateX(19px);background:var(--bg)}
 .account-lru input:disabled{opacity:.55;cursor:default}
 .account-cleanup-notice{margin-top:8px;line-height:1.65;overflow-wrap:anywhere}
-@media(prefers-reduced-motion:reduce){#account-cleanup[open] .account-cleanup-body,.account-sync-track:indeterminate{animation:none}#account-cleanup summary .icon,.account-lru input,.account-lru input::before{transition:none}}
+@media(prefers-reduced-motion:reduce){#account-cleanup[open] .account-cleanup-body,.account-sync-track:indeterminate{animation:none}#account-cleanup summary .icon svg,.account-lru input,.account-lru input::before{transition:none}}

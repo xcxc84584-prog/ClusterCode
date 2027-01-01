@@ -1082,6 +1082,17 @@ def verify_account_data(browser):
             expect(page.locator("#account-cleanup-card")).to_be_visible()
             assert not cleanup.evaluate("el=>el.open")
             cleanup.locator("summary").click()
+            # Check the scroll geometry throughout the chevron's transition,
+            # including intermediate rotated bounds (not just the final state).
+            overflow = cleanup.evaluate("""async el => {
+              const widths = [];
+              for (let i=0;i<16;i++) {
+                await new Promise(resolve=>requestAnimationFrame(resolve));
+                if (el.scrollWidth>el.clientWidth) widths.push([el.scrollWidth,el.clientWidth]);
+              }
+              return widths;
+            }""")
+            assert not overflow, (locale, width, overflow)
             expect(page.locator("#account-lru")).to_be_visible()
             expect(page.locator("#account-lru")).to_be_checked()
             page.locator("#account-lru").click()
