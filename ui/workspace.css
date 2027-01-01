@@ -291,3 +291,34 @@ body.toolbar-collapsed #toolbarHost {height:0}
 @media(pointer:coarse){
   .toolbar .iconbtn{min-height:44px}
 }
+
+/* Local editor: the handoff overlay covers only this document workspace.
+   Keep unrelated tabs/navigation usable and preserve the existing theme. */
+.local-editor{display:flex;flex-direction:column;flex:1;min-height:0;padding:12px;gap:10px;overflow:hidden}
+.local-editor-files,.local-editor-controls{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.local-editor-create{display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 140px}
+.local-editor input,.local-editor select{min-width:0;height:40px;background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:6px 10px;font:inherit}
+.local-editor-create input{flex:1;width:0}
+.local-editor-files>select{flex:1 1 150px}
+.local-editor-main{position:relative;display:flex;flex-direction:column;gap:8px;min-height:0;flex:1;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;padding:10px}
+.local-editor-controls select{flex:1 1 125px}
+.local-editor-controls .iconbtn{width:38px;height:38px;flex:none}
+.local-editor-controls button:disabled{opacity:.4}
+.local-editor textarea{flex:1;min-height:0;min-width:0;width:100%;resize:none;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:12px;font:14px/1.6 ui-monospace,monospace}
+.local-editor-status{color:var(--muted);font-size:12px;overflow-wrap:anywhere;min-height:18px}
+.local-editor-freeze[hidden]{display:none}
+.local-editor-freeze{position:absolute;inset:0;background:#0006;display:grid;place-items:center;padding:12px;z-index:2}
+.local-editor-freeze-card{display:flex;flex-direction:column;align-items:center;gap:18px;text-align:center;max-width:min(310px,100%);width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:26px 18px;box-shadow:0 16px 40px #0005}
+.local-editor-freeze-card .icon svg{width:30px;height:30px}
+.local-editor-freeze-card strong{font-size:clamp(23px,6vw,42px);font-variant-numeric:tabular-nums;line-height:1.2}
+.local-editor-freeze-card p{font-size:15px;color:var(--muted);margin:0}
+.local-editor-freeze-card button{color:#e55;border:1px solid currentColor;background:transparent;border-radius:999px;padding:10px 16px;font:inherit;cursor:pointer}
+.local-editor-freeze-card button[hidden]{display:none}
+
+.local-editor-range{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.local-editor-range [data-doc-range]{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.local-editor-range form{display:flex;align-items:center;gap:4px;flex:0 1 160px;min-width:120px}
+.local-editor-range input{flex:1;width:0;min-width:65px;height:34px;font-variant-numeric:tabular-nums}
+.local-editor-range .iconbtn{width:34px;height:34px;flex:none}
+.local-editor-range button:disabled{opacity:.4}
+.local-editor-files input[data-doc-import][hidden]{display:none}

@@ -38,10 +38,10 @@ export function tokenCsv(rows){
 // currently supplies no snapshot; missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
 // tokenRecords?:[{time: ISO string,model,input,output,cached}]}.
-export function createAccountDataUI({t,locale,identity,authState,readData=()=>null}){
+export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,readLocal=()=>null}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
   let visible=false,active='permission',start='',end='',billOpen=false,principal=null,snapshot=null;
-  let previousFocus=null,rows=null;
+  let previousFocus=null,rows=null,storageOpen=false,mountBusy=null,usageEpoch=0,usageModel=null,recoveryDialog=null,catalogResult=null;
   const el=id=>host.querySelector('#'+id);
   const number=n=>new Intl.NumberFormat(locale()).format(n);
   const percent=n=>new Intl.NumberFormat(locale(),{style:'percent',maximumFractionDigits:2}).format(n);
@@ -55,8 +55,9 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     host.innerHTML='<header class="account-data-header">'+UI.iconButton('back',t('toolBack'),{cls:'iconbtn account-data-back',extra:'data-account-action="back"'})+
       '<h1 class="ellipsis" title="'+esc(label)+'">'+esc(label)+'</h1><nav class="switch account-tabs" aria-label="'+esc(label)+'">'+tabs.map(([id,glyph,key])=>'<button type="button" data-account-tab="'+id+'" title="'+esc(t(key))+'" aria-label="'+esc(t(key))+'" aria-pressed="'+(active===id)+'" class="'+(active===id?'active':'')+'">'+icon(glyph)+'<span class="ellipsis">'+esc(t(key))+'</span></button>').join('')+'</nav></header>'+
       '<div class="account-data-scroll"><div class="account-data-content">'+
-      '<section id="account-permission" class="account-card" aria-label="'+esc(t('accountName'))+'"><h2>'+esc(t('accountName'))+'</h2><div id="account-identity"></div></section>'+
-      '<div id="account-usage" class="account-usage" hidden><section class="account-card"><h2>'+esc(t('accountCloud'))+'</h2><div id="account-storage"></div></section><section class="account-card"><h2>'+esc(t('accountTokens'))+'</h2><div id="account-tokens"></div></section></div>'+
+      '<div id="account-permission" class="account-permission"><section class="account-card" aria-label="'+esc(t('accountName'))+'"><h2>'+esc(t('accountName'))+'</h2><div id="account-identity"></div></section>'+
+      '<section class="account-card"><details id="account-local-folder"><summary><h2>'+esc(t('storageBackup'))+'</h2>'+icon('down')+'</summary><div class="account-folder-body"><div class="row">'+icon('folder')+'<div class="grow account-folder-text"><strong>'+esc(t('localDeviceStorage'))+'</strong><span id="account-folder-status" class="small ellipsis" role="status"></span></div>'+UI.iconButton('folder-plus',t('mountFolder'),{id:'account-folder-button',extra:'data-account-action="mount"'})+UI.iconButton('past',t('adoptBackupFolder'),{id:'account-catalog-button',extra:'data-account-action="catalog"'})+'</div><div id="account-catalog-result" class="small account-catalog-result" role="status" hidden></div></div></details></section></div>'+
+      '<div id="account-usage" class="account-usage" hidden><section class="account-card"><h2>'+esc(t('localStorageUsage'))+'</h2><div id="account-local-usage" role="status">'+esc(t('accountNoData'))+'</div></section><section class="account-card"><h2>'+esc(t('accountCloud'))+'</h2><div id="account-storage"></div></section><section class="account-card"><h2>'+esc(t('accountTokens'))+'</h2><div id="account-tokens"></div></section></div>'+
       '<section id="account-billing" class="account-card" hidden><details id="account-bill"><summary><h2>'+esc(t('accountTokenBill'))+'</h2>'+icon('down')+'</summary><div class="account-bill-body">'+
       '<div class="account-metrics">'+metrics.map((key,i)=>'<div class="account-metric"><span class="small">'+esc(t(key))+'</span><strong id="account-metric-'+i+'">—</strong></div>').join('')+'</div>'+
       '<div class="account-date-row"><label>'+esc(t('accountStart'))+'<input id="account-start" type="date" value="'+esc(start)+'"></label><label>'+esc(t('accountEnd'))+'<input id="account-end" type="date" value="'+esc(end)+'"></label></div>'+
@@ -64,7 +65,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       '<div id="account-record-status" class="small" role="status"></div>'+
       '<div class="row account-download"><strong class="grow">'+esc(t('accountHistory'))+'</strong>'+UI.iconButton('download',t('downloadMessage'),{id:'account-download',extra:'data-account-action="download" disabled'})+'</div></div></details></section></div></div>';
     host.setAttribute('aria-label',label);
-    el('account-bill').open=billOpen;
+    el('account-bill').open=billOpen;el('account-local-folder').open=storageOpen;
     selectTab(active,false);
   }
   function selectTab(id,reset=true){
@@ -76,12 +77,13 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const on=b.dataset.accountTab===id;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));
     }
     if(reset)host.querySelector('.account-data-scroll').scrollTop=0;
+    if(id==='usage')void refreshLocalUsage();
   }
   function refresh(){
     if(!visible)return;
     const current=identity(),id=current?.id??null;
     if(authState().phase!=='checking'&&principal!==id){
-      principal=id;start=end='';el('account-start').value=el('account-end').value='';
+      principal=id;start=end='';storageOpen=false;catalogResult=null;el('account-local-folder').open=false;closeRecovery();++usageEpoch;el('account-local-usage').textContent=t('accountNoData');if(active==='usage')void refreshLocalUsage();el('account-start').value=el('account-end').value='';
       billOpen=false;el('account-bill').open=false;
     }
     try{snapshot=current&&current.type!=='blacklist'?readData(id):null;}catch{snapshot=null;}
@@ -100,7 +102,55 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     const tokens=el('account-tokens');
     tokens.className=count(snapshot?.remainingTokens)?'account-number':'small';
     tokens.textContent=count(snapshot?.remainingTokens)?number(snapshot.remainingTokens):t('accountNoData');
-    updateBills();
+    updateBills();refreshMount();const model=readLocal();if(model!==usageModel){usageModel=model;++usageEpoch;el('account-local-usage').textContent=t('accountNoData');if(active==='usage')void refreshLocalUsage();}
+  }
+  function refreshMount(){
+    if(!visible)return;const model=readLocal(),value=model?.folder.status(),status=el('account-folder-status'),button=el('account-folder-button');
+    const key={unmounted:'mountUnmounted',mounted:'mountMounted',unsupported:'mountUnsupported','permission-required':'mountPending',unavailable:'mountUnavailable','catalog-required':'rebuildBackupCatalog'}[value?.status]??'accountNoData';
+    const label=t(key)+(value?.name?' · '+value.name:'');status.textContent=label;status.title=label;
+    const recover=!!value?.mountId,action=t(recover?'recoverFolder':'mountFolder');button.setAttribute('aria-label',action);button.title=action;
+    button.disabled=mountBusy===model||!value||['loading','mounted','unsupported','catalog-required'].includes(value.status);
+    button.innerHTML=icon(recover?'reset':'folder-plus');
+    const catalog=el('account-catalog-button'),result=el('account-catalog-result'),catalogLabel=t(recover?'rebuildBackupCatalog':'adoptBackupFolder');
+    catalog.title=catalogLabel;catalog.setAttribute('aria-label',catalogLabel);
+    catalog.disabled=mountBusy===model||!value||['loading','unsupported','permission-required','unavailable'].includes(value.status);
+    if(catalogResult?.model!==model)catalogResult=null;
+    result.hidden=!catalogResult;result.textContent=catalogResult?t(catalogResult.label)+(catalogResult.detail?' · '+catalogResult.detail:''):'';
+
+  }
+  async function refreshLocalUsage(){
+    const model=readLocal(),epoch=++usageEpoch;if(!visible||active!=='usage'||!model)return;
+    try{const value=await model.usage();if(!visible||active!=='usage'||epoch!==usageEpoch||model!==readLocal())return;
+      const total=value.account.blobBytes+value.account.encodedValueBytes;
+      const quota=value.quota,usage=value.usage,ratio=quota>0&&usage!==null?usage/quota:null;
+      el('account-local-usage').innerHTML='<div class="small">'+esc(t('localPayloadUsage'))+'</div><strong class="account-number">'+esc(bytes(total))+'</strong>'+(ratio===null?'':'<div class="small account-local-quota">'+esc(t('localOriginQuota'))+'</div><progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('localOriginQuota'))+'"></progress><div class="row account-local-storage-label small"><span>'+esc(percent(ratio))+'</span><span>'+esc(bytes(usage)+' / '+bytes(quota))+'</span></div>');
+      if(value.cache){const c=value.cache,cap=c.capacity,ratio=cap?c.localBytes/cap:null;
+       el('account-local-usage').insertAdjacentHTML('beforeend','<div class="account-local-quota small">'+esc(t('localCacheUsed'))+' · '+esc(bytes(c.localBytes))+'</div><form class="account-cache-limit" data-cache-form><label class="small" for="account-cache-capacity">'+esc(t('localCacheCapacity'))+'</label><div class="row"><input id="account-cache-capacity" type="number" min="0.001" step="any" placeholder="'+esc(t('localCacheAuto'))+'" value="'+esc(cap===null?'':String(cap/1e6))+'">'+UI.iconButton('save',t('save'),{extra:'data-cache-save'}).replace('type="button"','type="submit"')+'</div></form>'+(ratio===null?'':'<progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('localCacheCapacity'))+'"></progress><div class="small">'+esc(percent(ratio))+'</div>')+'<div class="small account-local-quota">'+esc(t('localCacheEvicted'))+' · '+esc(bytes(c.evictedBytes))+'</div><div class="small">'+esc(t('localBackupBytes'))+' · '+esc(bytes(value.backup?.bytes??0))+'</div><div data-cache-error class="small" role="status">'+esc(c.lastEviction?.status==='blocked'?c.lastEviction.code:'')+'</div>');
+      }
+    }catch{if(visible&&epoch===usageEpoch&&active==='usage')el('account-local-usage').textContent=t('accountNoData');}
+  }
+  async function mountAction(model=readLocal()){
+    if(!model||model!==readLocal()||mountBusy===model)return;const status=model.folder.status();mountBusy=model;refreshMount();
+    try{await (status.mountId?model.folder.recover():model.folder.mount());}catch{}finally{if(mountBusy===model)mountBusy=null;refreshMount();}
+  }
+  async function rebuildCatalog(){
+    const model=readLocal();if(!model||mountBusy===model)return;mountBusy=model;
+    catalogResult={model,label:'backupCatalogWorking'};refreshMount();
+    try{
+      if(!model.folder.status().mountId){const status=await model.folder.adopt();if(!['mounted','catalog-required'].includes(status?.status)){catalogResult=null;return;}}
+      const value=await model.backup.rebuildCatalog();if(model!==readLocal())return;
+      const failures=Array.isArray(value.failed)?value.failed.length:Number(value.failed??0);
+      catalogResult={model,label:failures?'backupCatalogFailed':'backupCatalogReady',detail:String(failures||value.valid||0)};
+    }catch(error){catalogResult={model,label:'backupCatalogFailed',detail:error.code??error.message??error.name};}
+    finally{if(mountBusy===model)mountBusy=null;if(model===readLocal())refreshMount();}
+  }
+  function closeRecovery(){if(recoveryDialog){recoveryDialog.close();recoveryDialog.remove();recoveryDialog=null;}}
+  function offerRecovery(model){
+    if(model!==readLocal()||recoveryDialog)return;
+    const dialog=document.createElement('dialog');dialog.className='storage-permission-dialog';dialog.setAttribute('aria-labelledby','storage-recovery-title');
+    dialog.innerHTML='<h2 id="storage-recovery-title">'+esc(t('mountRecoverTitle'))+'</h2><p>'+esc(t('mountRecoverText'))+'</p><div class="row"><button type="button" class="choice" data-recovery="later">'+esc(t('mountLater'))+'</button><button type="button" class="choice" data-recovery="restore">'+esc(t('mountRecover'))+'</button></div>';
+    dialog.addEventListener('cancel',e=>{e.preventDefault();closeRecovery();});dialog.addEventListener('click',e=>{const action=e.target.closest('[data-recovery]')?.dataset.recovery;if(action==='restore'){closeRecovery();void mountAction(model);}else if(action==='later')closeRecovery();});
+    document.body.append(dialog);recoveryDialog=dialog;dialog.showModal();
   }
   function updateBills(){
     const invalid=!!(start&&end&&start>end);
@@ -120,10 +170,10 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     document.body.classList.toggle('account-data-open',visible);
     toolbar.inert=shell.inert=visible;host.hidden=!visible;
     if(visible){
-      previousFocus=document.activeElement;active='permission';start=end='';principal=null;billOpen=false;
+      previousFocus=document.activeElement;active='permission';storageOpen=false;start=end='';principal=null;billOpen=false;
       markup();refresh();host.querySelector('.account-data-back').focus({preventScroll:true});
     }else{
-      snapshot=null;rows=null;principal=null;host.replaceChildren();
+      snapshot=null;rows=null;principal=null;usageModel=null;++usageEpoch;host.replaceChildren();
       if(previousFocus?.isConnected&&!previousFocus.closest('[inert]'))previousFocus.focus({preventScroll:true});
       else $('#settings').focus({preventScroll:true});
     }
@@ -142,8 +192,16 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     if(tab){selectTab(tab.dataset.accountTab);return;}
     const action=e.target.closest('[data-account-action]')?.dataset.accountAction;
     if(action==='back')back();
+    else if(action==='mount')void mountAction();
+    else if(action==='catalog')void rebuildCatalog();
     else if(action==='reset'){start=end='';el('account-start').value=el('account-end').value='';updateBills();}
     else if(action==='download'&&rows?.length)downloadLocal(new Blob([tokenCsv(rows)],{type:'text/csv;charset=utf-8'}),'ClusterCode-Token-'+(start||'all')+'_'+(end||'all')+'.csv');
+  });
+  host.addEventListener('submit',async e=>{
+    const form=e.target.closest('[data-cache-form]');if(!form)return;e.preventDefault();
+    const model=readLocal(),input=form.querySelector('input'),button=form.querySelector('[data-cache-save]'),raw=input.value.trim(),cap=raw===''?null:Math.round(Number(raw)*1e6);
+    if(!model||cap!==null&&(!Number.isSafeInteger(cap)||cap<1))return;button.disabled=input.disabled=true;
+    try{await model.cache.capacity(cap);if(model===readLocal())await refreshLocalUsage();}catch(error){const status=host.querySelector('[data-cache-error]');if(status)status.textContent=error.code??error.message??error.name;}finally{button.disabled=input.disabled=false;}
   });
   host.addEventListener('change',e=>{
     if(!['account-start','account-end'].includes(e.target.id))return;
@@ -151,5 +209,5 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   });
   window.addEventListener('popstate',syncRoute);
   window.addEventListener('hashchange',syncRoute);
-  return {open,back,syncRoute,refresh,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;markup();refresh();}}};
+  return {open,back,syncRoute,refresh,refreshMount,offerRecovery,closeRecovery,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;storageOpen=el('account-local-folder').open;markup();refresh();}}};
 }

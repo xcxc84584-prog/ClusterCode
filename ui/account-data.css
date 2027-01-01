@@ -30,8 +30,8 @@
 .account-storage-track::-webkit-progress-bar{background:var(--raised)}
 .account-storage-track::-webkit-progress-value{background:var(--accent);border-radius:999px}
 .account-storage-track::-moz-progress-bar{background:var(--accent);border-radius:999px}
-.account-storage-label{margin-top:8px;justify-content:space-between;align-items:start;font-variant-numeric:tabular-nums}
-.account-storage-label span:last-child{text-align:right;overflow-wrap:anywhere}
+.account-storage-label,.account-local-storage-label{margin-top:8px;justify-content:space-between;align-items:start;font-variant-numeric:tabular-nums}
+.account-storage-label span:last-child,.account-local-storage-label span:last-child{text-align:right;overflow-wrap:anywhere}
 #account-bill summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;cursor:pointer;min-height:32px;outline-offset:3px}
 #account-bill summary::-webkit-details-marker{display:none}
 #account-bill summary h2{margin:0;color:var(--text);font-size:15px}
@@ -51,3 +51,27 @@
 @media(max-width:640px){.account-usage{grid-template-columns:1fr}.account-data-header{gap:4px;padding-inline:max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-right))}.account-data-back{width:32px}.account-tabs button{gap:4px;padding:5px 4px;font-size:12px}.account-data-content{padding-top:14px}}
 @media(max-width:360px){.account-data-header h1{font-size:13px}.account-data-header .account-tabs{width:65%}.account-tabs button .icon,.account-tabs button .icon svg{width:14px;height:14px}.account-card{padding:12px}.account-metric{padding:9px}}
 @media(prefers-reduced-motion:reduce){#account-bill[open] .account-bill-body{animation:none}}
+/* Same compact disclosure treatment as existing account cards. No cloud sync controls. */
+.account-permission{display:grid;gap:12px}
+.account-permission[hidden]{display:none}
+#account-local-folder summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;list-style:none;cursor:pointer;outline-offset:3px}
+#account-local-folder summary::-webkit-details-marker{display:none}
+#account-local-folder summary h2{margin:0;color:var(--text);font-size:15px}
+#account-local-folder summary .icon{transition:transform var(--motion-normal) var(--motion-ease)}
+#account-local-folder[open] summary .icon{transform:rotate(180deg)}
+.account-folder-body{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.account-folder-text{min-width:0;display:grid;gap:4px}
+.account-folder-text strong{font-size:14px;font-weight:500}
+.account-folder-text span{display:block}
+#account-folder-button:disabled{opacity:.55}
+.account-local-quota{margin:12px 0 6px}
+.storage-permission-dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(360px,calc(100% - 32px));padding:22px;box-shadow:0 10px 40px #0004}
+.storage-permission-dialog::backdrop{background:#0008}
+.storage-permission-dialog h2{margin:0;font-size:16px}
+.storage-permission-dialog p{color:var(--muted);font-size:13px;line-height:1.6;margin:12px 0 20px}
+.storage-permission-dialog .row{justify-content:flex-end;gap:8px}
+.storage-permission-dialog .choice{width:auto;padding:8px 14px}
+
+.account-cache-limit{margin:12px 0 8px}.account-cache-limit .row{gap:8px}.account-cache-limit input{flex:1;min-width:0;height:36px;padding:6px 10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:8px;font:inherit}.account-cache-limit button{flex:none}.account-cache-limit [data-cache-save]:disabled{opacity:.5}
+
+.account-catalog-result{margin-top:8px;overflow-wrap:anywhere}.account-catalog-result[hidden]{display:none}

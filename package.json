@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test.mjs diagnosis_test.mjs system_test.mjs database_test.mjs parameter_test.mjs fabric_test.mjs audit_test.mjs iam_test.mjs optimization_test.mjs diagnosis_identity_test.mjs identity_routing_test.mjs feature_review_test.mjs local_version_test.mjs",
+    "test": "node --test test.mjs diagnosis_test.mjs system_test.mjs database_test.mjs parameter_test.mjs fabric_test.mjs audit_test.mjs iam_test.mjs optimization_test.mjs diagnosis_identity_test.mjs identity_routing_test.mjs feature_review_test.mjs local_version_test.mjs local_files_test.mjs local_large_file_test.mjs local_cache_test.mjs local_backup_test.mjs local_recovery_test.mjs local_maintenance_test.mjs local_restore_test.mjs local_chat_migration_test.mjs",
     "check:architecture": "node scripts/check-architecture.mjs"
   },
   "dependencies": {
@@ -16,6 +16,7 @@
     "marked": "14.1.0"
   },
   "devDependencies": {
-    "acorn": "8.15.0"
+    "acorn": "8.15.0",
+    "fake-indexeddb": "6.2.4"
   }
 }

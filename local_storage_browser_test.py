@@ -3,6 +3,7 @@ from http.server import ThreadingHTTPServer
 from threading import Thread
 from pathlib import Path
 import os
+import tempfile
 from playwright.sync_api import sync_playwright, expect
 from serve import Handler, ROUTE
 
@@ -11,13 +12,73 @@ Thread(target=server.serve_forever,daemon=True).start()
 url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"),args=["--no-sandbox"])
-    page=browser.new_page()
+    context=browser.new_context()
+    page=context.new_page()
     page.on("pageerror", lambda err: print("PAGEERROR", err, flush=True))
     page.on("console", lambda msg: print("BROWSER", msg.type, msg.text, flush=True) if msg.type in ("error", "warning") else None)
     page.goto(url)
     # A modal startup loader makes the workspace inert until its closing animation.
     expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#draft")).to_be_enabled()
+    # V1 databases upgrade in place, retaining legacy payloads and hashes.
+    assert page.evaluate("""async()=>{
+      const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      const scope='migration-'+crypto.randomUUID(),name='cluster-code.local.v1.'+encodeURIComponent(scope);
+      const opening=indexedDB.open(name,1);opening.onupgradeneeded=()=>{const db=opening.result;for(const key of ['objects','values','blobs','versions','metadata']){const store=db.createObjectStore(key);if(key==='versions')store.createIndex('time','time');}};
+      const db=await new Promise((ok,no)=>{opening.onsuccess=()=>ok(opening.result);opening.onerror=()=>no(opening.error);});
+      await new Promise((ok,no)=>{const tx=db.transaction(['values','blobs'],'readwrite');tx.objectStore('values').put(['scalar','legacy'],'oldValue');tx.objectStore('blobs').put(new Blob(['legacy bytes']),'oldBlob');tx.oncomplete=ok;tx.onabort=()=>no(tx.error);});db.close();
+      const it=await openIndexTrans(scope);if((await it.get('values','oldValue'))[1]!=='legacy'||await (await it.get('blobs','oldBlob')).text()!=='legacy bytes')throw Error('migration lost V1 records');
+      const {meta}=await it.state();const big=new Blob(['a'.repeat(1_100_000)],{type:'text/plain'});
+      await it.apply(meta.generation,{meta,blobs:[['newBlob',big]],values:[['newValue',['scalar','new']]]});
+      if((await it.counts()).blockData!==4||await (await it.readBlobRange('newBlob',{start:511998,end:512002})).text()!=='aaaa')throw Error('block store or range read');
+      if((await it.getMany('values',['oldValue','newValue'])).map(v=>v[1]).join(',')!=='legacy,new')throw Error('mixed value read');
+      const current=(await it.state()).meta;await it.apply(current.generation,{meta:current,removeBlobs:['newBlob'],removeValues:['newValue']});if((await it.counts()).blockData!==0||await it.get('blobs','newBlob')!==undefined)throw Error('block garbage collection');
+      // Real structured-clone support for directory handles; OS permission
+      // dialog behavior is separately covered by the injectable folder tests.
+      const handle=await navigator.storage.getDirectory();await it.setMount(null,{id:'sample',directory:'sample',handle,prompted:false});if((await it.getMount()).handle.kind!=='directory')throw Error('persistent handle');
+      if(!await it.claimMountPrompt('sample')||await it.claimMountPrompt('sample'))throw Error('duplicate prompt');await it.clearMountPrompt('sample');if(!await it.claimMountPrompt('sample'))throw Error('permission epoch reset');
+      it.close();return true;
+    }""")
+    # Real Chromium IndexedDB + OPFS physical handles. The permission flag
+    # here is injected deliberately to model a native permission loss without
+    # automating an OS permission prompt.
+    assert page.evaluate("""async()=>{
+      const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const {createLocalFolder}=await import('./client/model/local-folder.mjs');
+      const {createLocalBackup}=await import('./client/model/local-backup.mjs');
+      const scope='physical-'+crypto.randomUUID(),id=crypto.randomUUID(),root=await navigator.storage.getDirectory(),name='ClusterCode-'+id,directory=await root.getDirectoryHandle(name,{create:true});
+      const marker=await (await directory.getFileHandle('mount.json',{create:true})).createWritable();await marker.write(JSON.stringify({schemaVersion:1,id}));await marker.close();
+      let permission='granted';
+      const handle={kind:'directory',name:'test',queryPermission:async()=>permission,getDirectoryHandle:(...args)=>root.getDirectoryHandle(...args)};
+      const folder=createLocalFolder({getMount:async()=>({id,directory:name,handle}),clearMountPrompt:async()=>{},claimMountPrompt:async()=>true});
+      const model=await createLocalStorageModel(scope),tx=await openIndexTrans(scope),backup=createLocalBackup(tx,folder,{restoreDocument:(...args)=>model.documents.create(...args)});
+      tx.setBlockSource({read:folder.readBlock,write:folder.writeBlock});
+      try{
+       await folder.check();
+       await model.documents.create('cluster/local/documents/a','a'.repeat(600000));
+       await model.documents.create('cluster/local/documents/b','b'.repeat(600000));
+       const value=(await tx.get('values',await tx.get('objects','documents/a')))[1];
+       const moved=await tx.evict(512000);if(moved.freed<512000)throw Error('eviction missing');
+       if(await (await tx.readBlobRange(value,{start:10,end:20})).text()!=='aaaaaaaaaa')throw Error('readback failed');
+       const full=await backup.create('FULL');if((await backup.verify(full.id)).integrity!=='PASS')throw Error('physical backup');
+       const pools=[];for await(const [n] of directory.entries())pools.push(n);if(!pools.includes('blocks')||!pools.includes('backups'))throw Error('pools not independent');
+       permission='denied';let rejected=false;try{await backup.verify(full.id);}catch(e){rejected=true;}if(!rejected)throw Error('permission bypass');
+       permission='granted';if((await backup.verify(full.id)).integrity!=='PASS')throw Error('recovery failed');
+       // Rebuild a lost catalog from actual independently stored OPFS manifests.
+       const raw=await new Promise((ok,no)=>{const r=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(scope));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
+       await new Promise((ok,no)=>{const t=raw.transaction('backups','readwrite');t.objectStore('backups').delete(full.id);t.oncomplete=ok;t.onabort=()=>no(t.error);});
+       const rebuilt=await backup.rebuildCatalog();if(rebuilt.valid!==1||rebuilt.failed.length||!(await tx.getBackup(full.id)))throw Error('catalog rebuild from OPFS failed');
+       const {pieces}=await import('./client/data/block-tree.mjs'),{createLocalRecovery}=await import('./client/model/local-recovery.mjs');
+       const bValue=await tx.get('values',await tx.get('objects','documents/b')),bTree=await tx.blobManifest(bValue[1]),head=[...pieces(bTree.root)][0].head;
+       await new Promise((ok,no)=>{const t=raw.transaction('blockData','readwrite');t.objectStore('blockData').put(new Blob(['corrupt']),head.key);t.oncomplete=ok;t.onabort=()=>no(t.error);});raw.close();
+       const recovery=createLocalRecovery(tx,folder,backup,model.documents),repaired=await recovery.auto('cluster/local/documents/b',{node:head.key});
+       if(repaired.state!=='BLOCK_VERIFIED'||(await model.documents.readWindow('cluster/local/documents/b')).text!=='b'.repeat(128000))throw Error('physical exact recovery failed');
+       const recovered='cluster/local/documents/recovered';await backup.extract(full.id,'cluster/local/documents/a',recovered);
+       if((await model.documents.readWindow(recovered,undefined,{start:0})).text.length!==128000)throw Error('extract failed');
+       return true;
+      }finally{await backup.close();tx.close();await model.close();await root.removeEntry(name,{recursive:true});}
+    }""")
     result=page.evaluate("""async()=>{
       const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
       const {pipeData}=await import('./client/data/stream.mjs');
@@ -63,7 +124,7 @@ with sync_playwright() as pw:
       const raw=await openIndexTrans(splitScope),full=await raw.state({metadataOnly:true,includeSnapshot:true});
       if(full.meta.full.refs||full.meta.full.files!==1||full.snapshot.refs.length!==1)throw Error('snapshot is not separated');
       // Simulate the previous persisted format, without changing DB schema/version.
-      const oldDB=await new Promise((yes,no)=>{const r=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(splitScope),1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error);});
+      const oldDB=await new Promise((yes,no)=>{const r=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(splitScope));r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error);});
       await new Promise((yes,no)=>{const tx=oldDB.transaction('metadata','readwrite'),s=tx.objectStore('metadata');s.put({...full.meta,full:full.snapshot},'state');s.delete('full');tx.oncomplete=yes;tx.onabort=()=>no(tx.error);});oldDB.close();
       const legacy=await raw.state({metadataOnly:true,includeSnapshot:true});if(legacy.snapshot.refs.length!==1)throw Error('legacy snapshot read failed');
       split.stage('b',{blob:new Blob(['same'])});await split.flush();
@@ -134,6 +195,94 @@ with sync_playwright() as pw:
     page.reload()
     expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
+    # The production editor uses the same principal database in two tabs.
+    # Check the actual overlay and controls, not just the model state.
+    page.locator('[data-work="editor"]').click()
+    path="cluster/local/documents/handoff.md"
+    page.locator(".local-editor-create input").fill("handoff.md")
+    page.locator("[data-doc-create]").click()
+    expect(page.locator("[data-doc-list]")).to_have_value(path)
+    expect(page.locator("[data-doc-source]")).to_be_editable()
+    page.locator("[data-doc-source]").fill("A durable dirty text")
+    expect(page.locator('[data-doc-action="save"]')).to_be_enabled()
+    second=context.new_page()
+    second.on("pageerror", lambda err: print("SECOND PAGEERROR", err, flush=True))
+    second.goto(url)
+    expect(second.locator("#globalLoader")).not_to_be_visible()
+    second.locator('[data-work="editor"]').click()
+    second.locator("[data-doc-list]").select_option(path)
+    expect(second.locator("[data-doc-source]")).not_to_be_editable()
+    expect(second.locator('[data-doc-action="request"]')).to_be_enabled()
+    second.locator('[data-doc-action="request"]').click()
+    expect(page.locator(".local-editor-freeze")).to_be_visible()
+    expect(second.locator(".local-editor-freeze")).to_be_visible()
+    expect(page.locator("[data-doc-source]")).not_to_be_editable()
+    expect(second.locator("[data-doc-reject]")).not_to_be_visible()
+    page.locator("[data-doc-reject]").click()
+    expect(page.locator(".local-editor-freeze")).not_to_be_visible()
+    expect(second.locator(".local-editor-freeze")).not_to_be_visible()
+    expect(page.locator("[data-doc-source]")).to_be_editable()
+    expect(second.locator("[data-doc-source]")).not_to_be_editable()
+    second.locator('[data-doc-action="request"]').click()
+    expect(page.locator(".local-editor-freeze")).to_be_visible()
+    expect(second.locator(".local-editor-freeze")).to_be_visible()
+    # A reload retains the request's session; the remaining countdown is
+    # derived from its persisted deadline rather than reset by navigation.
+    second.reload()
+    expect(second.locator("#globalLoader")).not_to_be_visible()
+    second.locator('[data-work="editor"]').click()
+    second.locator("[data-doc-list]").select_option(path)
+    expect(second.locator("[data-doc-source]")).to_be_editable(timeout=16000)
+    expect(page.locator(".local-editor-freeze")).not_to_be_visible()
+    expect(page.locator("[data-doc-source]")).not_to_be_editable()
+    second.locator("[data-doc-source]").fill("B committed text")
+    expect(second.locator('[data-doc-action="save"]')).to_be_enabled()
+    second.locator('[data-doc-action="save"]').click()
+    expect(second.locator("[data-doc-member] option")).to_have_count(2)
+    expect(page.locator("[data-doc-member] option")).to_have_count(2)
+    sub=second.locator("[data-doc-member] option").nth(1).get_attribute("value")
+    second.locator("[data-doc-member]").select_option(sub)
+    expect(second.locator("[data-doc-source]")).to_have_value("A durable dirty text")
+    second.close()
+    # Import a real >20 MB file and use the bounded editor rather than
+    # installing its entire content into the textarea.
+    with tempfile.TemporaryDirectory() as directory:
+        large=Path(directory)/"large.txt"
+        with large.open("wb") as handle:
+            handle.write(b"x"*127999)
+            handle.write("🥝\r\n".encode())
+            for _ in range(22):
+                handle.write(b"z"*1000000)
+            handle.write(b"END")
+        n=large.stat().st_size
+        page.locator("[data-doc-import]").set_input_files(str(large))
+        expect(page.locator("[data-doc-list]")).to_have_value("cluster/local/documents/large.txt",timeout=30000)
+        expect(page.locator("[data-doc-source]")).to_be_editable(timeout=30000)
+        assert page.locator("[data-doc-source]").evaluate("el=>el.value.length")==127999
+        page.locator("[data-doc-next]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("🥝\n"+"z"*127994,timeout=10000)
+        page.locator("[data-doc-source]").focus()
+        page.locator("[data-doc-source]").evaluate("el=>el.setSelectionRange(0,2)")
+        page.keyboard.insert_text("🍋")
+        expect(page.locator('[data-doc-action="save"]')).to_be_enabled()
+        page.locator("[data-doc-jump]").fill(str(n-3))
+        page.locator("[data-doc-go]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("END")
+        page.locator("[data-doc-source]").fill("TAIL")
+        expect(page.locator('[data-doc-action="save"]')).to_be_enabled()
+        page.locator('[data-doc-action="save"]').click()
+        expect(page.locator('[data-doc-action="save"]')).not_to_be_enabled()
+        page.reload()
+        expect(page.locator("#globalLoader")).not_to_be_visible()
+        page.locator('[data-work="editor"]').click()
+        page.locator("[data-doc-list]").select_option("cluster/local/documents/large.txt")
+        expect(page.locator("[data-doc-source]")).to_be_editable()
+        page.locator("[data-doc-jump]").fill(str(n-3))
+        page.locator("[data-doc-go]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("TAIL")
+        page.locator("[data-doc-jump]").fill("127999")
+        page.locator("[data-doc-go]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("🍋\n"+"z"*127994)
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result

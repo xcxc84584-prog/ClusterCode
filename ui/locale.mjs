@@ -113,10 +113,55 @@ const accountWords={
  "es":["Datos de cuenta","Acceso","Uso","Facturas","Cuenta","Visitante","Usuario registrado","Miembro","Bloqueado","Identidad sin verificar","Almacenamiento en la nube","No disponible","Sin datos disponibles","Tokens restantes","Factura de uso de tokens","Tokens de entrada","Tokens de salida","Tokens en caché","Tasa de aciertos de caché","Fecha inicial","Fecha final","Todo el período","Historial de facturación","La fecha inicial no puede ser posterior a la final","{n} registros","Fechas según la zona horaria del dispositivo","Usado {used} / {total}"],
  "hi":["खाता डेटा","अनुमति","उपयोग","बिल","खाता","अतिथि","पंजीकृत उपयोगकर्ता","सदस्य","अवरुद्ध","पहचान सत्यापित नहीं","क्लाउड स्टोरेज","उपलब्ध नहीं","डेटा उपलब्ध नहीं","शेष टोकन","टोकन उपयोग बिल","इनपुट टोकन","आउटपुट टोकन","कैश टोकन","कैश हिट दर","आरंभ तिथि","समाप्ति तिथि","पूरा समय","बिलिंग इतिहास","आरंभ तिथि समाप्ति तिथि के बाद नहीं हो सकती","{n} रिकॉर्ड","तिथियाँ डिवाइस के समय क्षेत्र में हैं","उपयोग {used} / {total}"]
 };
+const localFolderKeys=['storageBackup','localDeviceStorage','mountFolder','recoverFolder','mountUnmounted','mountMounted','mountUnsupported','mountPending','mountUnavailable','mountRecoverTitle','mountRecoverText','mountLater','mountRecover','localStorageUsage','localOriginQuota','localPayloadUsage'];
+const localFolderWords={
+ 'zh-TW':['存儲與備份','本地裝置存儲','掛載本地資料夾','恢復掛載權限','尚未掛載','已掛載','此瀏覽器不支援持久掛載','需要恢復權限','掛載不可用','恢復本地存儲權限','部分本地存儲操作目前無法使用。','暫不恢復','恢復權限','本地存儲空間','瀏覽器來源配額（估算）','帳號資料量（邏輯）'],
+ en:['Storage & backup','Local device storage','Mount local folder','Restore folder access','Not mounted','Mounted','Persistent folder access is unsupported','Permission required','Mount unavailable','Restore local storage access','Some local storage operations are currently unavailable.','Not now','Restore access','Local storage space','Browser origin quota (estimate)','Account payload (logical)'],
+ fr:['Stockage et sauvegarde','Stockage local','Monter un dossier local','Rétablir l’accès au dossier','Non monté','Monté','Accès persistant non pris en charge','Autorisation requise','Montage indisponible','Rétablir le stockage local','Certaines opérations de stockage sont indisponibles.','Plus tard','Rétablir l’accès','Espace local','Quota du navigateur (estimation)','Données du compte (logiques)'],
+ ja:['ストレージとバックアップ','ローカル端末ストレージ','ローカルフォルダーを接続','フォルダーへのアクセスを復元','未接続','接続済み','永続的なフォルダーアクセスは非対応','アクセス許可が必要','接続できません','ローカルアクセスを復元','一部のストレージ操作を利用できません。','後で','アクセスを復元','ローカルストレージ容量','ブラウザーの使用枠（推定）','アカウントデータ（論理）'],
+ es:['Almacenamiento y copia','Almacenamiento local','Montar carpeta local','Restaurar acceso a la carpeta','Sin montar','Montada','Acceso persistente no compatible','Se requiere permiso','Montaje no disponible','Restaurar acceso al almacenamiento','Algunas operaciones locales no están disponibles.','Ahora no','Restaurar acceso','Espacio local','Cuota del navegador (estimada)','Datos de cuenta (lógicos)'],
+ hi:['स्टोरेज और बैकअप','स्थानीय डिवाइस स्टोरेज','स्थानीय फ़ोल्डर माउंट करें','फ़ोल्डर की अनुमति बहाल करें','माउंट नहीं है','माउंट है','स्थायी फ़ोल्डर पहुँच समर्थित नहीं है','अनुमति आवश्यक है','माउंट अनुपलब्ध है','स्थानीय स्टोरेज पहुँच बहाल करें','कुछ स्थानीय स्टोरेज कार्य उपलब्ध नहीं हैं।','अभी नहीं','पहुँच बहाल करें','स्थानीय स्टोरेज स्थान','ब्राउज़र कोटा (अनुमान)','खाता डेटा (तार्किक)']
+};
+const recoveryKeys=['adoptBackupFolder','rebuildBackupCatalog','backupCatalogReady','backupCatalogFailed','backupCatalogWorking'];
+const recoveryWords={
+ 'zh-TW':['連接既有備份資料夾','重建備份目錄','備份目錄重建完成','備份目錄重建失敗','正在驗證備份目錄…'],
+ en:['Connect existing backup folder','Rebuild backup catalog','Backup catalog rebuilt','Backup catalog rebuild failed','Verifying backup catalog…'],
+ fr:['Connecter un dossier de sauvegarde existant','Reconstruire le catalogue','Catalogue reconstruit','Échec de la reconstruction','Vérification du catalogue…'],
+ ja:['既存のバックアップフォルダーを接続','バックアップ一覧を再構築','バックアップ一覧を再構築しました','バックアップ一覧の再構築に失敗','バックアップ一覧を検証中…'],
+ es:['Conectar carpeta de copias existente','Reconstruir catálogo de copias','Catálogo reconstruido','Error al reconstruir catálogo','Verificando catálogo…'],
+ hi:['मौजूदा बैकअप फ़ोल्डर जोड़ें','बैकअप सूची फिर बनाएँ','बैकअप सूची पुनर्निर्मित','बैकअप सूची पुनर्निर्माण विफल','बैकअप सूची सत्यापित हो रही है…']
+};
+const documentKeys=['documentName','documentCreate','documentMember','documentRequest','documentRelease','documentSub','documentSwitch','documentChoose','documentEditing','documentReadonly','documentPersisting','documentPending','documentReject','documentRejectAsk','documentWait','documentTransferring','documentSyncWait','documentProtect'];
+const documentWords={
+ 'zh-TW':['文件名稱','建立文件','主／子文件','取得編輯身份','釋放編輯身份','建立子文件','切換為主文件','選擇文件','現任編輯者','唯讀','正在保存工作資料','待提交（本地工作已保存）','拒絕身份交接','是否拒絕身份交接？','等待身份回應','身份交接中','等待資料同步','請先提交工作資料；若無法提交，建立子文件保存修改。'],
+ en:['File name','Create document','File member','Request editing access','Release editing access','Create subfile','Set as main file','Select a file','Current editor','Read-only','Saving working data','Pending commit (local work saved)','Reject handoff','Reject identity handoff?','Waiting for response','Transferring access','Waiting for data validation','Commit working data first, or create a subfile to preserve unsaved edits.'],
+ fr:['Nom du fichier','Créer un document','Membre du fichier','Demander la modification','Libérer la modification','Créer un sous-fichier','Définir comme principal','Choisir un fichier','Éditeur actuel','Lecture seule','Enregistrement du travail','Validation en attente (travail local enregistré)','Refuser le transfert','Refuser le transfert ?','En attente de réponse','Transfert en cours','Validation des données','Validez le travail ou créez un sous-fichier pour conserver les modifications.'],
+ ja:['ファイル名','文書を作成','メイン／サブファイル','編集権限を取得','編集権限を解放','サブファイルを作成','メインファイルに設定','ファイルを選択','現在の編集者','読み取り専用','作業データを保存中','コミット待ち（ローカル保存済み）','引き継ぎを拒否','権限の引き継ぎを拒否しますか？','応答を待っています','権限を引き継ぎ中','データの検証を待っています','作業をコミットするか、サブファイルを作成して変更を保護してください。'],
+ es:['Nombre del archivo','Crear documento','Miembro del archivo','Solicitar edición','Liberar edición','Crear subarchivo','Establecer como principal','Seleccionar archivo','Editor actual','Solo lectura','Guardando datos de trabajo','Confirmación pendiente (trabajo local guardado)','Rechazar traspaso','¿Rechazar el traspaso?','Esperando respuesta','Transfiriendo acceso','Esperando validación','Confirma el trabajo o crea un subarchivo para conservar los cambios.'],
+ hi:['फ़ाइल का नाम','दस्तावेज़ बनाएँ','फ़ाइल सदस्य','संपादन अनुमति माँगें','संपादन अनुमति छोड़ें','उपफ़ाइल बनाएँ','मुख्य फ़ाइल बनाएँ','फ़ाइल चुनें','वर्तमान संपादक','केवल पढ़ें','कार्य डेटा सहेज रहे हैं','कमिट लंबित (स्थानीय कार्य सहेजा गया)','हस्तांतरण अस्वीकार करें','पहचान हस्तांतरण अस्वीकार करें?','उत्तर की प्रतीक्षा','अनुमति हस्तांतरण जारी','डेटा सत्यापन की प्रतीक्षा','कार्य कमिट करें या बदलाव सुरक्षित रखने के लिए उपफ़ाइल बनाएँ।']
+};
+const rangeKeys=['documentImport','documentPrevious','documentNext','documentOffset','documentJump','documentDownload'];
+const rangeWords={
+ 'zh-TW':['匯入 UTF-8 文件','上一段','下一段','位元組位置','跳轉','下載文件'],
+ en:['Import UTF-8 file','Previous range','Next range','Byte offset','Go to offset','Download document'],
+ fr:['Importer un fichier UTF-8','Plage précédente','Plage suivante','Position en octets','Aller à la position','Télécharger le document'],
+ ja:['UTF-8 ファイルを読み込む','前の範囲','次の範囲','バイト位置','位置へ移動','文書をダウンロード'],
+ es:['Importar archivo UTF-8','Rango anterior','Rango siguiente','Posición en bytes','Ir a la posición','Descargar documento'],
+ hi:['UTF-8 फ़ाइल आयात करें','पिछला भाग','अगला भाग','बाइट स्थिति','स्थिति पर जाएँ','दस्तावेज़ डाउनलोड करें']
+};
+const cacheKeys=['localCacheCapacity','localCacheUsed','localCacheEvicted','localCacheAuto','localBackupBytes'];
+const cacheWords={
+ 'zh-TW':['本地資料上限（MB）','IndexedDB 區塊資料','本地淘汰池','自動','有效備份資料'],
+ en:['Local Data limit (MB)','IndexedDB block data','Local evicted pool','Auto','Valid backup data'],
+ fr:['Limite locale (Mo)','Blocs IndexedDB','Données locales évincées','Auto','Sauvegardes valides'],
+ ja:['ローカルデータ上限（MB）','IndexedDB ブロックデータ','退避データプール','自動','有効なバックアップ'],
+ es:['Límite local (MB)','Bloques IndexedDB','Datos locales evacuados','Auto','Copias válidas'],
+ hi:['स्थानीय डेटा सीमा (MB)','IndexedDB ब्लॉक डेटा','स्थानीय निकासी पूल','स्वतः','मान्य बैकअप डेटा']
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[recoveryWords,recoveryKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),
