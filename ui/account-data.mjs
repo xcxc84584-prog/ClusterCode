@@ -118,6 +118,9 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const total=value.account.blobBytes+value.account.encodedValueBytes;
       const quota=value.quota,usage=value.usage,ratio=quota>0&&usage!==null?usage/quota:null;
       el('account-local-usage').innerHTML='<div class="small">'+esc(t('localPayloadUsage'))+'</div><strong class="account-number">'+esc(bytes(total))+'</strong>'+(ratio===null?'':'<div class="small account-local-quota">'+esc(t('localOriginQuota'))+'</div><progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('localOriginQuota'))+'"></progress><div class="row account-local-storage-label small"><span>'+esc(percent(ratio))+'</span><span>'+esc(bytes(usage)+' / '+bytes(quota))+'</span></div>');
+      if(value.cache){const c=value.cache,cap=c.capacity,ratio=cap?c.localBytes/cap:null;
+       el('account-local-usage').insertAdjacentHTML('beforeend','<div class="account-local-quota small">'+esc(t('localCacheUsed'))+' · '+esc(bytes(c.localBytes))+'</div><form class="account-cache-limit" data-cache-form><label class="small" for="account-cache-capacity">'+esc(t('localCacheCapacity'))+'</label><div class="row"><input id="account-cache-capacity" type="number" min="0.001" step="any" placeholder="'+esc(t('localCacheAuto'))+'" value="'+esc(cap===null?'':String(cap/1e6))+'">'+UI.iconButton('save',t('save'),{extra:'data-cache-save'}).replace('type="button"','type="submit"')+'</div></form>'+(ratio===null?'':'<progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('localCacheCapacity'))+'"></progress><div class="small">'+esc(percent(ratio))+'</div>')+'<div class="small account-local-quota">'+esc(t('localCacheEvicted'))+' · '+esc(bytes(c.evictedBytes))+'</div><div class="small">'+esc(t('localBackupBytes'))+' · '+esc(bytes(value.backup?.bytes??0))+'</div><div data-cache-error class="small" role="status">'+esc(c.lastEviction?.status==='blocked'?c.lastEviction.code:'')+'</div>');
+      }
     }catch{if(visible&&epoch===usageEpoch&&active==='usage')el('account-local-usage').textContent=t('accountNoData');}
   }
   async function mountAction(model=readLocal()){
@@ -175,6 +178,12 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     else if(action==='mount')void mountAction();
     else if(action==='reset'){start=end='';el('account-start').value=el('account-end').value='';updateBills();}
     else if(action==='download'&&rows?.length)downloadLocal(new Blob([tokenCsv(rows)],{type:'text/csv;charset=utf-8'}),'ClusterCode-Token-'+(start||'all')+'_'+(end||'all')+'.csv');
+  });
+  host.addEventListener('submit',async e=>{
+    const form=e.target.closest('[data-cache-form]');if(!form)return;e.preventDefault();
+    const model=readLocal(),input=form.querySelector('input'),button=form.querySelector('[data-cache-save]'),raw=input.value.trim(),cap=raw===''?null:Math.round(Number(raw)*1e6);
+    if(!model||cap!==null&&(!Number.isSafeInteger(cap)||cap<1))return;button.disabled=input.disabled=true;
+    try{await model.cache.capacity(cap);if(model===readLocal())await refreshLocalUsage();}catch(error){const status=host.querySelector('[data-cache-error]');if(status)status.textContent=error.code??error.message??error.name;}finally{button.disabled=input.disabled=false;}
   });
   host.addEventListener('change',e=>{
     if(!['account-start','account-end'].includes(e.target.id))return;

@@ -45,7 +45,7 @@ export async function resumeDocumentSession(scope){
 
 /** Same-principal browser editor. Every state transition and projection mutation
  * is revalidated by the IndexedDB generation CAS. Broadcasts are hints only. */
-export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},onHead=()=>{}}={}){
+export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},onHead=()=>{},onCommitted=()=>{}}={}){
  const listeners=new Set();let closed=false,device,autoDrain;
  const getDevice=async()=>device??=await it.localDevice();
  const ensureOpen=()=>{if(closed)throw fail('STORAGE_CLOSED');};
@@ -82,7 +82,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
    }
    try{await it.apply(meta.generation,{meta:next,changes,versions,values:ctx.values,blobs:ctx.blobs,trees:ctx.trees,managed:{path,file:ctx.file,versions:ctx.versions,putWork:ctx.putWork,removeWork:ctx.removeWork}});}
    catch(e){if(e.code==='REVISION_CONFLICT'&&attempt<11)continue;throw e;}
-   if(changes.length)onHead(next,meta.head);changed(path);return ctx.result;
+   if(changes.length)onHead(next,meta.head);changed(path);if(ctx.meterDelta)try{onCommitted();}catch{}return ctx.result;
   }
   throw fail('REVISION_CONFLICT');
  }

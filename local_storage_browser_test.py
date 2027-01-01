@@ -39,6 +39,35 @@ with sync_playwright() as pw:
       if(!await it.claimMountPrompt('sample')||await it.claimMountPrompt('sample'))throw Error('duplicate prompt');await it.clearMountPrompt('sample');if(!await it.claimMountPrompt('sample'))throw Error('permission epoch reset');
       it.close();return true;
     }""")
+    # Real Chromium IndexedDB + OPFS physical handles. The permission flag
+    # here is injected deliberately to model a native permission loss without
+    # automating an OS permission prompt.
+    assert page.evaluate("""async()=>{
+      const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const {createLocalFolder}=await import('./client/model/local-folder.mjs');
+      const {createLocalBackup}=await import('./client/model/local-backup.mjs');
+      const scope='physical-'+crypto.randomUUID(),id=crypto.randomUUID(),root=await navigator.storage.getDirectory(),name='ClusterCode-'+id,directory=await root.getDirectoryHandle(name,{create:true});
+      const marker=await (await directory.getFileHandle('mount.json',{create:true})).createWritable();await marker.write(JSON.stringify({schemaVersion:1,id}));await marker.close();
+      let permission='granted';
+      const handle={kind:'directory',name:'test',queryPermission:async()=>permission,getDirectoryHandle:(...args)=>root.getDirectoryHandle(...args)};
+      const folder=createLocalFolder({getMount:async()=>({id,directory:name,handle}),clearMountPrompt:async()=>{},claimMountPrompt:async()=>true});
+      const model=await createLocalStorageModel(scope),tx=await openIndexTrans(scope),backup=createLocalBackup(tx,folder);
+      tx.setBlockSource({read:folder.readBlock,write:folder.writeBlock});
+      try{
+       await folder.check();
+       await model.documents.create('cluster/local/documents/a','a'.repeat(600000));
+       await model.documents.create('cluster/local/documents/b','b'.repeat(600000));
+       const value=(await tx.get('values',await tx.get('objects','documents/a')))[1];
+       const moved=await tx.evict(512000);if(moved.freed<512000)throw Error('eviction missing');
+       if(await (await tx.readBlobRange(value,{start:10,end:20})).text()!=='aaaaaaaaaa')throw Error('readback failed');
+       const full=await backup.create('FULL');if((await backup.verify(full.id)).integrity!=='PASS')throw Error('physical backup');
+       const pools=[];for await(const [n] of directory.entries())pools.push(n);if(!pools.includes('blocks')||!pools.includes('backups'))throw Error('pools not independent');
+       permission='denied';let rejected=false;try{await backup.verify(full.id);}catch(e){rejected=true;}if(!rejected)throw Error('permission bypass');
+       permission='granted';if((await backup.verify(full.id)).integrity!=='PASS')throw Error('recovery failed');
+       return true;
+      }finally{await backup.close();tx.close();await model.close();await root.removeEntry(name,{recursive:true});}
+    }""")
     result=page.evaluate("""async()=>{
       const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
       const {pipeData}=await import('./client/data/stream.mjs');

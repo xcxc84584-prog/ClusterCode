@@ -140,10 +140,19 @@ const rangeWords={
  es:['Importar archivo UTF-8','Rango anterior','Rango siguiente','Posición en bytes','Ir a la posición','Descargar documento'],
  hi:['UTF-8 फ़ाइल आयात करें','पिछला भाग','अगला भाग','बाइट स्थिति','स्थिति पर जाएँ','दस्तावेज़ डाउनलोड करें']
 };
+const cacheKeys=['localCacheCapacity','localCacheUsed','localCacheEvicted','localCacheAuto','localBackupBytes'];
+const cacheWords={
+ 'zh-TW':['本地資料上限（MB）','IndexedDB 區塊資料','本地淘汰池','自動','有效備份資料'],
+ en:['Local Data limit (MB)','IndexedDB block data','Local evicted pool','Auto','Valid backup data'],
+ fr:['Limite locale (Mo)','Blocs IndexedDB','Données locales évincées','Auto','Sauvegardes valides'],
+ ja:['ローカルデータ上限（MB）','IndexedDB ブロックデータ','退避データプール','自動','有効なバックアップ'],
+ es:['Límite local (MB)','Bloques IndexedDB','Datos locales evacuados','Auto','Copias válidas'],
+ hi:['स्थानीय डेटा सीमा (MB)','IndexedDB ब्लॉक डेटा','स्थानीय निकासी पूल','स्वतः','मान्य बैकअप डेटा']
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[documentWords,documentKeys],[rangeWords,rangeKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

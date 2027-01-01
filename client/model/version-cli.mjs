@@ -1,6 +1,6 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
-const usage='storage local document create <path>; info|read|write|commit|pending <path> [-Sub ID]; read <path> -Start B -Bytes N; write <path> -Start B -Bytes N -Input text -Base ID; meter|threshold; snapshot list <path>; file list|info|create|switch <path>; identity [path]|acquire|release|lock|unlock <path>|device|requests|locks|reject|cancel|advance <RequestID>|folder <path>; storage local version list|show|restore <path> [VersionID]; version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage [local] status|usage|verify|list [cluster/local/path]|mount status';
+const usage='storage local document create <path>; info|read|write|commit|pending <path> [-Sub ID]; read <path> -Start B -Bytes N; write <path> -Start B -Bytes N -Input text -Base ID; meter|threshold; snapshot list <path>; cache status|capacity [bytes]|clean <days> [-Confirm]|lrf status; backup full|diff [-IncludeDirty]|list|info ID|verify ID|status|delete ID -Confirm|retention [500MB 30day 3group]|clean [-Confirm]; file list|info|create|switch <path>; identity [path]|acquire|release|lock|unlock <path>|device|requests|locks|reject|cancel|advance <RequestID>|folder <path>; storage local version list|show|restore <path> [VersionID]; version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage [local] status|usage|verify|list [cluster/local/path]|mount status';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -87,6 +87,29 @@ export function createVersionCLI(scope,options={}){
   try{
    signal?.throwIfAborted();
    if(kind==='storage'){
+    if(op==='backup'){
+     const action=mode?.toLowerCase();
+     if(['full','diff'].includes(action)&&(!args.length||args.length===1&&args[0].toLowerCase()==='-includedirty'))return await local.backup.create(action.toUpperCase(),{includeDirty:args.length===1});
+     if(action==='list'&&!args.length)return await local.backup.list();
+     if(action==='status'&&!args.length)return await local.backup.status();
+     if(action==='info'&&args.length===1)return await local.backup.info(args[0]);
+     if(action==='verify'&&args.length===1)return await local.backup.verify(args[0]);
+     if(action==='delete'&&args.length===2&&args[1]==='-Confirm')return await local.backup.remove(args[0]);
+     if(action==='clean'&&(!args.length||args.length===1&&args[0]==='-Confirm'))return await local.backup.cleanup({preview:!args.length});
+     if(action==='retention'){
+      if(!args.length)return await local.backup.retention();
+      const settings={};for(const arg of args){const match=/^(\d+)(MB|GB|day|group)$/i.exec(arg);if(!match)throw Error('INVALID_RETENTION');const unit=match[2].toLowerCase(),number=Number(match[1]),key=unit==='day'?'days':unit==='group'?'groups':'bytes';if(Object.hasOwn(settings,key))throw Error('INVALID_RETENTION');settings[key]=number*(unit==='mb'?1e6:unit==='gb'?1e9:1);}
+      return await local.backup.retention(settings);
+     }
+     throw Error('INVALID_BACKUP_COMMAND');
+    }
+    if(op==='cache'){
+     if(mode==='status'&&!args.length||mode==='lrf'&&args.length===1&&args[0]==='status')return await local.cache.status();
+     if(mode==='capacity'&&args.length===0)return await local.cache.status();
+     if(mode==='capacity'&&args.length===1){if(args[0].toLowerCase()==='auto')return local.cache.capacity(null);const n=/^(\d+)(B|KB|MB|GB)?$/i.exec(args[0]);if(!n)throw Error('INVALID_CAPACITY');const scale={B:1,KB:1e3,MB:1e6,GB:1e9}[n[2]?.toUpperCase()??'B'];return local.cache.capacity(Number(n[1])*scale);}
+     if(mode==='clean'&&(args.length===1||args.length===2&&args[1]==='-Confirm')){const n=/^(\d+(?:\.\d+)?)day$/i.exec(args[0]);if(!n)throw Error('Only idle-day cleanup is currently implemented');return local.cache.cleanIdle(Number(n[1]),{preview:args[1]!=='-Confirm'});}
+     throw Error('INVALID_CACHE_COMMAND');
+    }
     if(['document','file','identity','version','info','read','write','commit','pending','meter','threshold','snapshot'].includes(op))return await managedCommand(local.documents,op,mode,args,signal);
     if(op==='list'&&!args.length)return {paths:await local.listPaths(mode,{signal})};
     if(op==='mount'&&mode==='status'&&!args.length)return await local.folder.check();
