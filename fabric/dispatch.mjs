@@ -29,7 +29,8 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={},
       // An independent call (even with the same Trace ID) still needs a slot.
       const parent=context[chain]?.get(id);
       if(parent&&!parent.permit.live())reject('CANCELLED','Parent permit expired.');
-      const critical=context.admissionLane==='identity'||['storage.job.list','storage.job.status','storage.account.usage','storage.file.delete'].includes(packet.id);
+      const critical=context.admissionLane==='identity'||['storage.job.list','storage.job.status','storage.account.usage','storage.file.delete',
+        'storage.device.register','storage.delete.ack','storage.pointer.ack'].includes(packet.id);
       const borrowed=Boolean(parent&&!parent.borrowed);
       const permit=borrowed?parent.permit:admission.acquire(id,limit,{critical,reserve:edge&&['iam','database','storage'].includes(id)?reservedAdmission(limit):0,deadlineAt:context.deadlineAt});
       if(!permit)reject('BACKPRESSURE','Module port is saturated.');

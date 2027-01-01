@@ -38,7 +38,8 @@ export async function previewForceSync(local,cloud,{deviceId=null,signal,policy=
   if(check.generation!==generation)throw Object.assign(Error('STALE_FORCE_PLAN'),{code:'STALE_FORCE_PLAN'});
   const plan={same,changed,upload:remoteOnly,unloaded:unknown,localGeneration:initial.generation,cloudGeneration:generation,canCommit:false,code:'FORCE_SYNC_CONTRACT_UNAVAILABLE'};
   if(!deviceId||!cloud.prepareForce)return plan;
-  if(!index.size||index.size>(policy.storageForceMaxFiles??defaults.storageForceMaxFiles))return {...plan,code:'FORCE_FILE_LIMIT'};
+  if(!index.size)return {...plan,code:'FORCE_NO_LOCAL_DATA'};
+  if(index.size>(policy.storageForceMaxFiles??defaults.storageForceMaxFiles))return {...plan,code:'FORCE_FILE_LIMIT'};
   if(new TextEncoder().encode(JSON.stringify(Object.fromEntries(index))).length>storageProtocol.blockBytes)return {...plan,code:'FORCE_FILE_LIMIT'};
   const server=await cloud.prepareForce(deviceId,generation,Object.fromEntries(index),{signal});
   await stable(local,initial.generation,signal);

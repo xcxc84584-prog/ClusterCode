@@ -1120,3 +1120,47 @@ test('the next edit after force source settlement updates main rather than forki
     assert.equal((await local.recordOutbox()).length,0);
   }finally{await sync.close();await local.close();}
 });
+
+test('PR52 regression: Android numeric DOMException is normalized and a returned read-only folder can be authorized in a separate gesture',async()=>{
+ const {createFolderSync}=await import('./client/model/folder-sync.mjs');
+ const mem=makeMemoryTrans(),local=await createLocalStorageModel('folder-retry',{openTrans:mem.openTrans,policy:()=>({...runtimePolicyDefaults,localFlushMs:60000})});
+ const disk=testDirectory();disk.setPermission('prompt');
+ const modes=[],states=[];
+ const folder=createFolderSync(userA.id,local,{pick:async mode=>{
+   modes.push(mode);
+   if(modes.length===1)throw new DOMException('permission denied','NotAllowedError');
+   return disk.handle;
+ },policy:()=>({localFlushMs:60000}),onState:s=>states.push(s)});
+ try{
+   await assert.rejects(folder.attach(),e=>e.code==='FOLDER_PERMISSION_DENIED');
+   assert.equal(folder.status().code,'FOLDER_PERMISSION_DENIED');
+   await folder.attach();assert.deepEqual(modes,['readwrite','read']);assert.equal(folder.status().state,'permission');
+   assert.equal(states.filter(s=>s.needsPrompt).length,1);
+   disk.setPermission('granted');await folder.authorize();assert.equal(folder.status().state,'mounted');
+   assert.ok((await local.storagePreferencesGet()).folder.storageId);assert.equal(disk.requested(),1);
+ }finally{await folder.close();await local.close();}
+});
+
+test('PR52 regression: device registration persists the token before the request and retries the exact ID after lost response',async()=>{
+ const {registerStorageDevice}=await import('./client/model/record-sync.mjs');
+ const owner=crypto.randomUUID(),dev='device-recovery',tokens=[];let identity=null;
+ const local={deviceIdentityGet:async()=>identity,deviceIdentityPut:async v=>{identity=v;}};
+ const cloud={registerDevice:async(id,{deviceToken})=>{
+   assert.equal(id,dev);assert.equal(identity.deviceToken,deviceToken);tokens.push(deviceToken);
+   if(tokens.length===1)throw Object.assign(Error('lost response'),{code:'OUTCOME_UNKNOWN'});
+   return {state:'active',deviceToken,registeredSeq:3};
+ },setDeviceToken(){}};
+ await assert.rejects(registerStorageDevice(owner,local,cloud,dev),e=>e.code==='OUTCOME_UNKNOWN');
+ assert.equal(identity.pendingRegistration,true);
+ await registerStorageDevice(owner,local,cloud,dev);
+ assert.equal(tokens.length,2);assert.equal(tokens[0],tokens[1]);assert.equal(identity.pendingRegistration,undefined);
+});
+
+test('PR52 regression: unloaded cloud records never authorize force sync or pretend the server contract is missing',async()=>{
+ const {previewForceSync}=await import('./client/model/force-sync-plan.mjs');
+ let prepares=0;
+ const local={flush:async()=>{},inspect:async()=>({generation:1,pending:0,writing:0}),folderIndex:async()=>new Map()};
+ const cloud={page:async()=>({generation:2,items:[{path:'agents/old'}],nextCursor:null}),prepareForce:async()=>{prepares++;}};
+ const plan=await previewForceSync(local,cloud,{deviceId:'dev-a'});
+ assert.equal(plan.unloaded,1);assert.equal(plan.canCommit,false);assert.equal(plan.code,'FORCE_NO_LOCAL_DATA');assert.equal(prepares,0);
+});
