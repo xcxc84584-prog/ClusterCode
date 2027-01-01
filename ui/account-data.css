@@ -57,8 +57,9 @@
 #account-local-folder summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;list-style:none;cursor:pointer;outline-offset:3px}
 #account-local-folder summary::-webkit-details-marker{display:none}
 #account-local-folder summary h2{margin:0;color:var(--text);font-size:15px}
-#account-local-folder summary .icon{transition:transform var(--motion-normal) var(--motion-ease)}
-#account-local-folder[open] summary .icon{transform:rotate(180deg)}
+#account-local-folder summary .icon{overflow:hidden;flex:none}
+#account-local-folder summary .icon svg{transition:transform var(--motion-normal) var(--motion-ease)}
+#account-local-folder[open] summary .icon svg{transform:rotate(180deg)}
 .account-folder-body{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
 .account-folder-body>.row{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:6px}
 .account-folder-text{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
@@ -108,12 +109,13 @@
 .account-usage-details summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;min-height:44px;padding-top:6px}
 .account-usage-details summary::-webkit-details-marker{display:none}
 .account-usage-details summary strong{flex:1;font-size:14px;font-weight:550}
-.account-usage-details summary .icon:last-child{transition:transform var(--motion-normal) var(--motion-ease)}
-.account-usage-details[open] summary .icon:last-child{transform:rotate(180deg)}
+.account-usage-details summary .icon:last-child{overflow:hidden;flex:none}
+.account-usage-details summary .icon:last-child svg{transition:transform var(--motion-normal) var(--motion-ease)}
+.account-usage-details[open] summary .icon:last-child svg{transform:rotate(180deg)}
 .account-usage-details dl{margin:6px 0 0;display:grid;gap:0}
 .account-usage-details dl div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:12px}
 .account-usage-details dt{color:var(--muted);overflow-wrap:anywhere}
 .account-usage-details dd{margin:0;font-variant-numeric:tabular-nums;text-align:right;max-width:100%;overflow-wrap:anywhere}
 .account-cache-error:empty{display:none}
 @media(max-width:360px){.account-local-summary .small{font-size:11px}.account-local-summary .account-cache-limit input{padding-inline:8px}.account-ring-center strong{font-size:17px}}
-@media(prefers-reduced-motion:reduce){.account-usage-details summary .icon:last-child{transition:none}}
+@media(prefers-reduced-motion:reduce){.account-usage-details summary .icon:last-child svg,#account-local-folder summary .icon svg{transition:none}}
