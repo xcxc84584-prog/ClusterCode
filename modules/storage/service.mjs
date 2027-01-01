@@ -440,9 +440,9 @@ export function createStorageService({
       if(!dev||!token||!Number.isSafeInteger(generation)||generation<0||!entries||typeof entries!=='object'||Array.isArray(entries))
         fail('INVALID_REQUEST','Invalid force preview');
       const paths=Object.entries(entries);
-      if(!paths.length||paths.length>storageProtocol.maxBulkPaths)fail('INVALID_REQUEST','Force preview exceeds bounded file count');
+      if(!paths.length||paths.length>getPolicy().storageForceMaxFiles)fail('FORCE_FILE_LIMIT','Force preview exceeds bounded file count');
       for(const [path,hash] of paths){
-        if(storagePath('vp/'+path)!==path||!/^(agents\/[^/]+|chat\/[^/]+\/(draft|(?:files|messages)\/[^/]+))$/.test(path)
+        if(storagePath('vp/'+path)!==path||path.split('/').includes('.parts')
           ||hash!==null&&!isStorageHash(hash))fail('INVALID_REQUEST','Invalid force file entry');
       }
       return withFairness(owner,async()=>{

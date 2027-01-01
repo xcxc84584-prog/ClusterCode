@@ -168,8 +168,9 @@ or production mutation is authorized by this commit.
   block the operation rather than destroy unverified data. Abort expires staged
   reservations; commit replay returns the original outcome. Physical cleanup
   is asynchronous and uses replay tombstones until the job and retention
-  horizon finish. The current transaction is bounded to the existing
-  `storageProtocol.maxBulkPaths` (256 materialized records); larger accounts
+  horizon finish. Independent VPs stage using the existing parallelism and
+  per-account admission limits. The current transaction is bounded to the Diagnosis-managed
+  `storageForceMaxFiles` (1024 default, 1–4096 adjustable) and bounded request size; larger accounts
   fail closed rather than silently partially prune. Immutable chunk histories
   that cannot be proved exclusively owned by a removed branch are retained.
   Existing Folder copies and local conflict history are not deleted.

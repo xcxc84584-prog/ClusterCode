@@ -151,7 +151,8 @@ export function createIamRuntime({
         storageOutboxBaseMs:p.values.storageOutboxBaseMs,
         localCacheWarningMB:p.values.localCacheWarningMB,
         storagePointerPlanSeconds:p.values.storagePointerPlanSeconds,
-        storageSyncMaxParallelVPs:p.values.storageSyncMaxParallelVPs
+        storageSyncMaxParallelVPs:p.values.storageSyncMaxParallelVPs,
+        storageForceMaxFiles:p.values.storageForceMaxFiles
       };
     }:dbObserved(c.id);
     registry.register(c,c.id==='database.runtime.configure'&&handler?async(args,ctx)=>{const v=await handler(args,ctx);refreshEpoch++;refreshAt=0;try{applyPolicy(v);}catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}return v;}:handler);

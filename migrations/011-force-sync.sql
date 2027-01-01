@@ -59,7 +59,7 @@ BEGIN
  LEFT JOIN cc_storage_head h ON h.principal_id=p_owner AND h.path=e.key
  LEFT JOIN cc_storage_block b ON b.principal_id=p_owner AND b.revision=h.revision;
  SELECT count(*) INTO side_count FROM cc_storage_file_branch WHERE principal_id=p_owner AND branch_id<>'main';
- DELETE FROM cc_storage_force_plan WHERE principal_id=p_owner AND expires_at<now() AND (result IS NULL OR expires_at<now()-interval '24 hours');
+ DELETE FROM cc_storage_force_plan WHERE principal_id=p_owner AND expires_at<now() AND result IS NULL;
  INSERT INTO cc_storage_force_plan VALUES(p_id,p_owner,p_device,a.generation,a.pointer_seq,snapshot,
   now()+make_interval(secs=>p_ttl),NULL);
  RETURN jsonb_build_object('state','preview','plan',p_id,'entries',snapshot,'branches',side_count);

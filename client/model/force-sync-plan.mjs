@@ -1,3 +1,4 @@
+import {runtimePolicyDefaults as defaults} from '../../contracts/public/iam-policy.mjs';
 import {storageProtocol} from '../../contracts/public/storage-apis.mjs';
 import {sha256} from '../data/stream.mjs';
 import {buildRecordDescriptor} from './record-sync.mjs';
@@ -7,7 +8,7 @@ async function stable(local,generation,signal){
   const now=await local.inspect({signal});
   if(now.generation!==generation||now.pending||now.writing||now.otherPending>0)throw fail('STALE_FORCE_PLAN');
 }
-export async function previewForceSync(local,cloud,{deviceId=null,signal}={}){
+export async function previewForceSync(local,cloud,{deviceId=null,signal,policy=defaults}={}){
   await local.flush();
   const initial=await local.inspect({signal});
   const index=await local.folderIndex({signal});
@@ -37,7 +38,8 @@ export async function previewForceSync(local,cloud,{deviceId=null,signal}={}){
   if(check.generation!==generation)throw Object.assign(Error('STALE_FORCE_PLAN'),{code:'STALE_FORCE_PLAN'});
   const plan={same,changed,upload:remoteOnly,unloaded:unknown,localGeneration:initial.generation,cloudGeneration:generation,canCommit:false,code:'FORCE_SYNC_CONTRACT_UNAVAILABLE'};
   if(!deviceId||!cloud.prepareForce)return plan;
-  if(!index.size||index.size>storageProtocol.maxBulkPaths)return {...plan,code:'FORCE_FILE_LIMIT'};
+  if(!index.size||index.size>(policy.storageForceMaxFiles??defaults.storageForceMaxFiles))return {...plan,code:'FORCE_FILE_LIMIT'};
+  if(new TextEncoder().encode(JSON.stringify(Object.fromEntries(index))).length>storageProtocol.blockBytes)return {...plan,code:'FORCE_FILE_LIMIT'};
   const server=await cloud.prepareForce(deviceId,generation,Object.fromEntries(index),{signal});
   await stable(local,initial.generation,signal);
   if(server.state!=='preview')throw fail(server.state??'STORAGE_UNAVAILABLE');
@@ -48,7 +50,7 @@ export async function previewForceSync(local,cloud,{deviceId=null,signal}={}){
 
 }
 
-export async function confirmForceSync(local,cloud,plan,{deviceId,signal,onProgress=()=>{}}={}){
+export async function confirmForceSync(local,cloud,plan,{deviceId,signal,onProgress=()=>{},policy=defaults}={}){
   if(!plan?.canCommit||!deviceId||!plan.serverPlan)throw fail('STALE_FORCE_PLAN');
   await local.flush();
   await stable(local,plan.localGeneration,signal);
@@ -76,7 +78,7 @@ export async function confirmForceSync(local,cloud,plan,{deviceId,signal,onProgr
     }
     return parts;
   }
-  for(const [key,e] of changes){
+  async function stageRecord([key,e]){
     signal?.throwIfAborted();
     const row=await local.readRecord(key);
     if(row.hash!==e.hash)throw fail('STALE_FORCE_PLAN');
@@ -86,6 +88,13 @@ export async function confirmForceSync(local,cloud,plan,{deviceId,signal,onProgr
     await cloud.commit(path,prepared.bytes,{expected:e.expected,recordOrder:prepared.order,
       deviceId,tombstone:e.hash===null,contentHash:e.hash,forcePlan:plan.serverPlan,signal});
     onProgress({done:++done,total:changes.length});
+  }
+  const width=Math.max(1,Math.min(policy.storageSyncMaxParallelVPs??defaults.storageSyncMaxParallelVPs,
+    policy.storagePerPrincipalMaxActive??defaults.storagePerPrincipalMaxActive));
+  for(let i=0;i<changes.length;i+=width){
+    const results=await Promise.allSettled(changes.slice(i,i+width).map(stageRecord));
+    const rejected=results.find(r=>r.status==='rejected');
+    if(rejected)throw rejected.reason;
   }
   await stable(local,plan.localGeneration,signal);
   // No branch deletion or visible overwrite occurs before this call.

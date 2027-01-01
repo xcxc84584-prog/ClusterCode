@@ -369,7 +369,7 @@ export async function createChatStorage(scope,options={}){
     previewForceSync:async({signal}={})=>{
       if(!cloudEligible||closed)throw Error('CAPABILITY_UNAVAILABLE');
       const {cloud,deviceId}=await forceClient(signal);
-      return previewForceSync(local,cloud,{deviceId,signal});
+      return previewForceSync(local,cloud,{deviceId,signal,policy:options.policy?.()??runtimePolicyDefaults});
     },
     confirmForceSync:(plan,{signal,onProgress}={})=>{
       if(!cloudEligible||closed)throw Error('CAPABILITY_UNAVAILABLE');
@@ -379,7 +379,7 @@ export async function createChatStorage(scope,options={}){
           const {cloud,deviceId}=await forceClient(signal);
           const started=Date.now();
           try{
-            const result=await confirmForceSync(local,cloud,plan,{deviceId,signal,onProgress});
+            const result=await confirmForceSync(local,cloud,plan,{deviceId,signal,onProgress,policy:options.policy?.()??runtimePolicyDefaults});
             options.onEvent?.('storage.force.commit',{outcome:'ok',durationMs:Date.now()-started});
             return await settleForceSync(local,cloud,plan,result,deviceId).catch(()=>({...result,localPending:true}));
           }catch(e){

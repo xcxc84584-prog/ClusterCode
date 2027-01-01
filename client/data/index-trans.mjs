@@ -476,14 +476,15 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
             for(const [key,value] of changes){
               if(value===null)continue;
               const parts=key.split('/');
+              const [kind,room]=parts;
+              if((kind==='chat'||kind==='agents')&&room&&!checkedRooms.has(room)){
+                checkedRooms.add(room);
+                if(await request(metaStore.get('erased-room:'+room)))throw Object.assign(Error('Room was permanently erased'),{code:'ROOM_ERASED'});
+              }
               if(await request(metaStore.get('erased-path:'+key)))throw Object.assign(Error('Path was permanently erased'),{code:'PATH_ERASED'});
               for(let i=1;i<parts.length;i++){
                 if(await request(metaStore.get('erased-path:'+parts.slice(0,i).join('/')+'/')))throw Object.assign(Error('Path was permanently erased'),{code:'PATH_ERASED'});
               }
-              const [kind,room]=key.split('/');
-              if((kind!=='chat'&&kind!=='agents')||!room||checkedRooms.has(room))continue;
-              checkedRooms.add(room);
-              if(await request(metaStore.get('erased-room:'+room)))throw Object.assign(Error('Room was permanently erased'),{code:'ROOM_ERASED'});
             }
             for(const [key,value] of changes){
               if(/^agents\/[^/]+$/.test(key)){

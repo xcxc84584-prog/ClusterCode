@@ -13,7 +13,8 @@ export function createPublicConfig({enabled=false,fetcher=globalThis.fetch}={}){
     ['storageOutboxBaseMs',100,30000],
     ['localCacheWarningMB',16,4096],
     ['storagePointerPlanSeconds',60,1800],
-    ['storageSyncMaxParallelVPs',1,32]
+    ['storageSyncMaxParallelVPs',1,32],
+    ['storageForceMaxFiles',1,4096]
   ];
   let current={
     revision:-1,
@@ -27,7 +28,8 @@ export function createPublicConfig({enabled=false,fetcher=globalThis.fetch}={}){
     storageOutboxBaseMs:defaults.storageOutboxBaseMs,
     localCacheWarningMB:defaults.localCacheWarningMB,
     storagePointerPlanSeconds:defaults.storagePointerPlanSeconds,
-    storageSyncMaxParallelVPs:defaults.storageSyncMaxParallelVPs
+    storageSyncMaxParallelVPs:defaults.storageSyncMaxParallelVPs,
+    storageForceMaxFiles:defaults.storageForceMaxFiles
   };
   let inflight,interval;
   async function refresh(){
