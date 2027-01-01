@@ -258,13 +258,6 @@ body.toolbar-collapsed #toolbarHost {height:0}
 }
 #librarySearch::placeholder{color:var(--muted);opacity:1}
 #librarySearch:focus{border-color:var(--accent)}
-
-.window-controls{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 12px 4px;flex-wrap:wrap}
-.window-controls[hidden]{display:none!important}
-.window-load-older{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:999px;padding:6px 14px;font-size:12px;cursor:pointer}
-.window-load-older:hover:not(:disabled){background:var(--raised)}
-.window-load-older:disabled{opacity:.6;cursor:default}
-.window-scope-note{font-size:11px;color:var(--muted)}
 @media(max-width:360px){.toolbar.library-toolbar{grid-template-columns:36px minmax(0,1fr) 36px}}
 
 /* Agent context menu floats above both scrolling panels. Rename stays in its original row. */

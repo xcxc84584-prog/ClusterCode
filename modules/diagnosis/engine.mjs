@@ -84,25 +84,7 @@ export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{},av
    if(Object.keys(patch).length===1)fail('INVALID_REQUEST','Supply a policy value.');
    return call('database.iam.configure',patch,ctx);
   },
-  'diagnosis.task.cleanup':(a,ctx)=>{if(!a.confirm)fail('CONFIRM_REQUIRED','Add -Confirm.');return call('task.cleanup.run',{},ctx);},
-  'diagnosis.storage.branch.list':(a,ctx)=>{if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.read'))fail('PERMISSION_DENIED','Missing storage.read scope.');return call('storage.file.branches',{path:a.path,includeArchived:Boolean(a.archived),accountId:a.account??null},ctx);},
-  'diagnosis.storage.pointer.get':(a,ctx)=>{if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.read'))fail('PERMISSION_DENIED','Missing storage.read scope.');return call('storage.pointer.get',{path:a.path,scope:(a.scope??'device').toLowerCase(),deviceId:a.device??null,accountId:a.account??null},ctx);},
-  'diagnosis.storage.pointer.select':(a,ctx)=>{
-   if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.write'))fail('PERMISSION_DENIED','Missing storage.write scope.');
-   const sc=(a.scope??'device').toLowerCase();
-   if(!['device','account'].includes(sc))fail('INVALID_REQUEST','Scope must be device or account.');
-   return call('storage.pointer.select',{path:a.path,branchId:a.branch,revision:a.revision??null,scope:sc,deviceId:a.device??null,accountId:a.account??null,plan:a.plan??null,confirm:Boolean(a.confirm)},ctx);
-  },
-  'diagnosis.storage.pointer.reset':(a,ctx)=>{
-   if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.write'))fail('PERMISSION_DENIED','Missing storage.write scope.');
-   const sc=(a.scope??'device').toLowerCase();
-   if(!['device','account'].includes(sc))fail('INVALID_REQUEST','Scope must be device or account.');
-   return call('storage.pointer.reset',{path:a.path,scope:sc,deviceId:a.device??null,accountId:a.account??null,plan:a.plan??null,confirm:Boolean(a.confirm)},ctx);
-  },
-  'diagnosis.storage.pointer.status':(a,ctx)=>{if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.read'))fail('PERMISSION_DENIED','Missing storage.read scope.');return call('storage.pointer.op.status',{id:a.id,accountId:a.account??null},ctx);},
-  'diagnosis.storage.pointer.cancel':(a,ctx)=>{if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.write'))fail('PERMISSION_DENIED','Missing storage.write scope.');return call('storage.pointer.op.cancel',{id:a.id,accountId:a.account??null},ctx);},
-  'diagnosis.storage.device.list':(a,ctx)=>{if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.read'))fail('PERMISSION_DENIED','Missing storage.read scope.');return call('storage.device.list',{accountId:a.account??null},ctx);},
-  'diagnosis.storage.device.revoke':(a,ctx)=>{if(ctx.actor.actorType==='agent'&&!ctx.actor.scopes.includes('storage.write'))fail('PERMISSION_DENIED','Missing storage.write scope.');if(!a.confirm)fail('CONFIRM_REQUIRED','Add -Confirm.');return call('storage.device.revoke',{deviceId:a.device,accountId:a.account??null},ctx);}
+  'diagnosis.task.cleanup':(a,ctx)=>{if(!a.confirm)fail('CONFIRM_REQUIRED','Add -Confirm.');return call('task.cleanup.run',{},ctx);}
  };
  for(const d of catalog)handlers[d.apiId]=(a,ctx)=>{
   const view=d.operation==='api identity get'?'list':d.operation.split(' ')[1];
@@ -110,7 +92,7 @@ export function createDiagnosisEngine({call,apiList,policy,stats,audit=()=>{},av
   const all=ctx.actor.role==='admin'&&ctx.actor.actorType==='admin';
   return apiList(a,view,contract=>all||ids.has(contract.id),ctx);
  };
- function commandDefs(actor){return defs.filter(d=>allowed(d,actor)&&available(d.apiId)&&(!controlCommands.includes(d)||!!controlHandlers[d.apiId]||!!handlers[d.apiId]));}
+ function commandDefs(actor){return defs.filter(d=>allowed(d,actor)&&available(d.apiId)&&(!controlCommands.includes(d)||!!controlHandlers[d.apiId]));}
  const registries=new Map();
  function registry(actor){
   const key=JSON.stringify([actor.role,actor.actorType,[...actor.scopes].sort()]);

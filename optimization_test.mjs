@@ -115,33 +115,3 @@ test('cookie-free identity checks avoid SQL; concurrent visitor reads coalesce I
  const empty=await checks(null);assert.ok(empty.every(r=>r.status===200));assert.equal(count,0);assert.equal(visitorReads,0);
  const results=await checks('__Host-cc_visitor='+ 'a'.repeat(43));assert.ok(results.every(r=>r.status===200));assert.equal(count,1);assert.equal(visitorReads,32);
 });
-
-test('actual PostgreSQL storage job retry gate and fenced completion', {skip:!container},async()=>{
- const {createNeonStorageStore}=await import('./providers/neon/storage-store.mjs');
- const storage=createNeonStorageStore({sql:postgresSql}),owner=crypto.randomUUID(),lease=crypto.randomUUID(),lease2=crypto.randomUUID();
- await postgresSql`INSERT INTO cc_iam_principal(id,kind,issuer,subject) VALUES(${owner}::uuid,'user','fixture',${owner})`;
- await postgresSql`INSERT INTO cc_storage_account(principal_id) VALUES(${owner}::uuid)`;
- const job=await storage.jobCreate(owner,'bulk_delete',{deleteKeys:['accounts/'+owner+'/blocks/a']});
- try{
-   const claimed=await storage.jobClaim(lease,120);assert.equal(claimed.id,job.id);
-   const paused=await storage.jobSave({id:job.id,lease,revision:claimed.revision,state:'paused',checkpoint:{...claimed.checkpoint,retryAt:Date.now()+600000},errorCode:'BACKPRESSURE',leaseSeconds:120});
-   assert.equal(paused.state,'paused');assert.equal(await storage.jobClaim(lease2,120),null);
-   await postgresSql`UPDATE cc_storage_job SET checkpoint=checkpoint||'{"retryAt":0}'::jsonb WHERE id=${job.id}::uuid`;
-   const resumed=await storage.jobClaim(lease2,120);assert.equal(resumed.id,job.id);
-   assert.equal(await storage.jobSave({id:job.id,lease,revision:resumed.revision,state:'completed',leaseSeconds:120}),null);
-   const done=await storage.jobSave({id:job.id,lease:lease2,revision:resumed.revision,state:'pending_devices',checkpoint:{deleteKeys:[]},leaseSeconds:120});
-   assert.equal(done.state,'completed','no device tombstones remain');
-   assert.equal((await storage.jobStatus(owner,job.id)).state,'completed');
-   await postgresSql`INSERT INTO cc_storage_tombstone(principal_id,path,fence_generation,state)
-     VALUES(${owner}::uuid,'chat/deleted-room/',1,'completed'),(${owner}::uuid,'chat/partial-room/messages/one',1,'completed')`;
-   assert.equal(await storage.roomErased(owner,'chat/deleted-room/'),true);
-   assert.equal(await storage.roomErased(owner,'chat/deleted-room-neighbor/'),false);
-   assert.equal(await storage.roomErased(owner,'chat/partial-room/'),false);
-   assert.equal(await storage.roomErased(crypto.randomUUID(),'chat/deleted-room/'),false);
- }finally{
-   await postgresSql`DELETE FROM cc_storage_tombstone WHERE principal_id=${owner}::uuid`;
-   await postgresSql`DELETE FROM cc_storage_job WHERE id=${job.id}::uuid`;
-   await postgresSql`DELETE FROM cc_storage_account WHERE principal_id=${owner}::uuid`;
-   await postgresSql`DELETE FROM cc_iam_principal WHERE id=${owner}::uuid`;
- }
-});

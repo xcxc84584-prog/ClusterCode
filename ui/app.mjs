@@ -25,7 +25,6 @@ import {attachmentKind,attachmentContent,attachmentRow,attachmentSize,totalBytes
 import {openImageViewer,validateImage} from './image-viewer.mjs';
 import {canPreviewMarkdown,openMarkdownFile} from './markdown-viewer.mjs';
 import {createChatStorage} from '../client/model/chat-storage.mjs';
-import {createCloudStorageClient} from '../client/model/cloud-storage.mjs';
 import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 export function mountApp({
   agents: initialAgents = [], messages = [], initialRoom = null, expandedIds = [], execution = null, logger = createLogger({intervalMs:5000,timeoutMs:10000}),
@@ -65,9 +64,9 @@ export function mountApp({
     onCreated: bindingType => logger.emit('binding.created', {bindingType}),
     onRemoved: bindingType => logger.emit('binding.removed', {bindingType})
   });
-  let localStorageModel,hydrating=false,storageReady=!persist,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false,cloudSyncStatus=null,cloudDirectoryStatus=null;
+  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false;
   const retiredStorage=new Map();
-  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),olderLoads=new Map(),directoryAbort=null,directoryRetryTimer=null,directoryRetryCount=0,backgroundRooms=new Map(),libraryIndexCache=new Map(),libraryIndexPending=new Set(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
+  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
   const storageLabels={
     'zh-TW':['本機儲存失敗，尚未保存：','其他分頁已更新資料，請先保存再重新整理。','重試'],
     en:['Local storage not saved: ','Data changed in another tab. Save before refreshing.','Retry'],
@@ -80,11 +79,11 @@ export function mountApp({
     const el=$('#storageNotice');if(!persist||!el?.querySelector)return;
     const [fail,changed,retry]=storageLabels[lang]??storageLabels.en;
     el.hidden=!storageError&&!externalChange&&!retiredError;
-    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):externalChange?changed:'';
+    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):changed;
     el.querySelector('button').hidden=!storageError&&!retiredError;el.querySelector('button').textContent=retry;
   }
   const agentChanged=(id,value)=>{if(!hydrating)localStorageModel?.agent(id,value);};
-  const roomChanged=(...args)=>{if(!hydrating&&!importingRoom){libraryIndexCache.clear();localStorageModel?.room(...args);}};
+  const roomChanged=(...args)=>{if(!hydrating&&!importingRoom)localStorageModel?.room(...args);};
   let agents = createAgentIndex(initialAgents,{onChange:agentChanged});
   let side = 'agent',
     work = 'chat',
@@ -240,178 +239,16 @@ export function mountApp({
   const needsRoom=id=>!!localStorageModel&&persistedRooms.has(id)&&!loadedRooms.has(id);
   const messageCount=id=>needsRoom(id)?persistedRooms.get(id).messages:rooms.messages(id).length;
   function importRoom(recovered){
-    importingRoom=true;
-    try{
-      for(const [id,items] of recovered.messages)for(const item of items)rooms.append(id,item);
-      for(const [id,draft] of recovered.drafts){rooms.updateState(id,{draft:draft.draft??''});rooms.addAttachments(id,draft.attachments??[]);}
-    }finally{importingRoom=false;}
-  }
-  function importRoomWindow(id,win){
-    importingRoom=true;
-    try{
-      for(const item of win.messages)rooms.append(id,item);
-      for(const [draftId,draft] of win.drafts){rooms.updateState(draftId,{draft:draft.draft??''});rooms.addAttachments(draftId,draft.attachments??[]);}
-      rooms.setWindowState(id,{
-        oldestCursor:win.oldestCursor??null,
-        hasMoreOlder:Boolean(win.hasMore),
-        totalMessages:persistedRooms.get(id)?.messages??win.messages.length,
-        cloudOnly:false
-      });
-    }finally{importingRoom=false;}
+    importingRoom=true;try{for(const [id,items] of recovered.messages)for(const item of items)rooms.append(id,item);
+    for(const [id,draft] of recovered.drafts){rooms.updateState(id,{draft:draft.draft??''});rooms.addAttachments(id,draft.attachments??[]);}}finally{importingRoom=false;}
   }
   async function ensureRoom(id){
     if(!needsRoom(id))return true;if(roomLoads.has(id))return roomLoads.get(id);
-    const scope=storageEpoch,model=localStorageModel;
-    const limit=globalConfig.snapshot().chatWindowSize;
-    const pending=(async()=>{
-      try{
-        await model.flush();
-        const win=await model.hydrateRoomWindow(id,{limit,localOnly:true});
-        if(scope!==storageEpoch||model!==localStorageModel||roomLoads.get(id)!==pending)return false;
-        importRoomWindow(id,win);
-        loadedRooms.add(id);
-        return true;
-      }catch(error){
-        if(scope===storageEpoch){
-          if(error?.code==='ROOM_VERSION_CHANGED')externalChange=true;
-          else storageError=error?.code??error?.name??'ERROR';
-          storageNotice();
-        }
-        return false;
-      }finally{
-        if(scope===storageEpoch&&roomLoads.get(id)===pending)roomLoads.delete(id);
-      }
-    })();
+    const scope=storageEpoch,model=localStorageModel,job=inlineProgress.start(t('loading'));
+    const pending=(async()=>{try{await model.flush();const recovered=await model.hydrateRoom(id);if(scope!==storageEpoch||model!==localStorageModel||roomLoads.get(id)!==pending)return false;importRoom(recovered);loadedRooms.add(id);return true;}
+      catch(error){if(scope===storageEpoch){if(error?.code==='ROOM_VERSION_CHANGED')externalChange=true;else storageError=error?.code??error?.name??'ERROR';storageNotice();}return false;}
+      finally{job.finish();if(scope===storageEpoch&&roomLoads.get(id)===pending)roomLoads.delete(id);}})();
     roomLoads.set(id,pending);return pending;
-  }
-  async function loadOlderWindow(id=agentId){
-    if(!localStorageModel||work!=='chat'||viewOf(id)!=='chat')return false;
-    const ws=rooms.windowState(id);
-    if(!ws.hasMoreOlder||!ws.oldestCursor||olderLoads.has(id))return false;
-    const scope=storageEpoch,model=localStorageModel;
-    const limit=globalConfig.snapshot().chatWindowSize;
-    const pending=(async()=>{
-      try{
-        const older=await model.hydrateRoomWindow(id,{limit,before:ws.oldestCursor});
-        if(scope!==storageEpoch||model!==localStorageModel||olderLoads.get(id)!==pending)return false;
-        const viewport=$('.messages');
-        const prevHeight=viewport?.scrollHeight??0;
-        const prevTop=viewport?.scrollTop??0;
-        rooms.prependMessages(id,older.messages);
-        rooms.setWindowState(id,{
-          oldestCursor:older.oldestCursor??null,
-          hasMoreOlder:Boolean(older.hasMore)
-        });
-        if(id===agentId&&work==='chat'&&viewOf(id)==='chat'){
-          renderWindowControls(id);
-          messageList?.set(records(current()),m=>m.id,m=>messageMarkup(m,current(),t,L,selection?.ids,lang));
-          if(viewport){
-            viewport.scrollTop=prevTop+Math.max(0,viewport.scrollHeight-prevHeight);
-            messageList?.render();
-          }
-        }
-        return true;
-      }catch(error){
-        if(scope===storageEpoch&&error?.name!=='AbortError'){
-          storageError=error?.code??error?.name??'ERROR';
-          storageNotice();
-        }
-        return false;
-      }finally{
-        if(scope===storageEpoch&&olderLoads.get(id)===pending)olderLoads.delete(id);
-      }
-    })();
-    olderLoads.set(id,pending);return pending;
-  }
-  function renderWindowControls(id){
-    const host=$('#windowControls');
-    if(!host)return;
-    const view=viewOf(id);
-    const ws=rooms.windowState(id);
-    const show=view==='chat'&&ws.hasMoreOlder;
-    host.hidden=!show;
-    if(!show){host.innerHTML='';return;}
-    const busy=olderLoads.has(id);
-    host.innerHTML='<button type="button" class="window-load-older" data-act="loadOlder" '+(busy?'disabled':'')+'>'+
-      esc(busy?t('loading'):t('loadOlderMessages'))+'</button>'+
-      '<span class="window-scope-note">'+esc(t('loadedScopeNotice'))+'</span>';
-  }
-  function cancelDirectory(){
-    directoryAbort?.abort();directoryAbort=null;
-    clearTimeout(directoryRetryTimer);directoryRetryTimer=null;directoryRetryCount=0;
-  }
-  function scheduleDirectoryRetry(model,identity,epoch,error){
-    if(directoryRetryTimer||directoryRetryCount>=3||!['BACKPRESSURE','OUTCOME_UNKNOWN','TIMEOUT','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE'].includes(error?.code))return;
-    if(epoch!==storageEpoch||model!==localStorageModel||!model.cloudEnabled?.())return;
-    const delay=Math.min(60000,Math.max(error.retryAfterMs??0,3000*2**directoryRetryCount++));
-    directoryRetryTimer=setTimeout(()=>{
-      directoryRetryTimer=null;
-      if(epoch===storageEpoch&&model===localStorageModel)syncCloudDirectory(model,identity,epoch,{retry:true});
-    },delay);
-  }
-  function syncRoomBackground(id){
-    const model=localStorageModel,epoch=storageEpoch;
-    if(!model||(!model.cloudEnabled?.()&&model.folderStatus?.().state!=='mounted')||!authEnabled||!['user','member'].includes(auth.getIdentity()?.type)||id===null||backgroundRooms.has(id)||retiredRoomIds.has(id))return;
-    const pending=model.syncRoom(id,{limit:globalConfig.snapshot().chatWindowSize,onRecord:(value,messageId)=>{
-      if(epoch!==storageEpoch||model!==localStorageModel||!loadedRooms.has(id)||retiredRoomIds.has(id)||!agents.get(id))return;
-      importingRoom=true;
-      try{rooms.mergeRemote(id,value,messageId);}finally{importingRoom=false;}
-      libraryIndexCache.clear();
-      if(id===agentId&&work==='chat'&&viewOf(id)==='chat'){
-        // Keep the current draft and scroll position during a passive merge.
-        const top=$('.messages')?.scrollTop??0;
-        messageList?.set(records(current()),m=>m.id,m=>messageMarkup(m,current(),t,L,selection?.ids,lang));
-        if($('.messages'))$('.messages').scrollTop=top;
-      }
-    }}).then(result=>{
-      if(epoch===storageEpoch&&model===localStorageModel&&loadedRooms.has(id)&&!retiredRoomIds.has(id)){
-        const win=rooms.windowState(id);
-        rooms.setWindowState(id,{hasMoreOlder:win.hasMoreOlder||result.hasMore});
-        if(id===agentId&&work==='chat')renderWindowControls(id);
-      }
-    }).catch(error=>{
-      if(epoch===storageEpoch&&model===localStorageModel&&error?.name!=='AbortError'){
-        cloudDirectoryStatus={state:'paused',code:error.code??'STORAGE_UNAVAILABLE'};accountData.syncChanged();
-      }
-    }).finally(()=>{if(backgroundRooms.get(id)===pending)backgroundRooms.delete(id);});
-    backgroundRooms.set(id,pending);
-  }
-  function syncCloudDirectory(model,identity,epoch,{retry=false}={}){
-    if(!authEnabled||!['user','member'].includes(identity?.type)||!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(identity.id))||(!model.cloudEnabled?.()&&model.folderStatus?.().state!=='mounted')||(globalThis.navigator?.onLine===false&&model.folderStatus?.().state!=='mounted'))return;
-    // Repeated navigation/permission events must not spawn overlapping
-    // directory scans or abort a request that already owns a server permit.
-    if(directoryAbort)return;
-    if(!retry){clearTimeout(directoryRetryTimer);directoryRetryTimer=null;directoryRetryCount=0;}
-    const controller=directoryAbort=new AbortController();
-    const cloud=createCloudStorageClient({identityId:identity.id});
-    cloudDirectoryStatus={state:'running',done:0,total:null};accountData.syncChanged();
-    void model.syncDirectoryFromCloud(cloud,{signal:controller.signal,onProgress:done=>{if(epoch===storageEpoch&&!controller.signal.aborted){cloudDirectoryStatus={state:'running',done,total:null};accountData.syncChanged();}}}).then(async result=>{
-      if(epoch!==storageEpoch||controller.signal.aborted)return;
-      const removed=new Set();
-      for(const a of agents.values())if(await model.roomLogicallyDeleted(a.id))removed.add(a.id);
-      if(epoch!==storageEpoch||controller.signal.aborted)return;
-      if(removed.size){
-        const old=hydrating;hydrating=true;
-        try{for(const id of removed){retiredRoomIds.add(id);clearRoom(id,{committed:true});}agents.remove(removed);}finally{hydrating=old;}
-        if(removed.has(agentId))restoreCurrent();
-      }
-      directoryRetryCount=0;cloudDirectoryStatus=null;accountData.syncChanged();
-      if(!result?.rooms?.length){if(removed.size)render();if(agentId!==null)syncRoomBackground(agentId);return;}
-      if(result.agents){
-        const merged=new Map([...agents.values()].map(a=>[a.id,a]));
-        for(const a of result.agents)if(!retiredRoomIds.has(a.id)&&!merged.has(a.id))merged.set(a.id,a);
-        agents=createAgentIndex([...merged.values()],{onChange:agentChanged});
-        for(const [id,row] of result.roomIndex??[])if(!retiredRoomIds.has(id)&&!persistedRooms.has(id))persistedRooms.set(id,row);
-      }
-      for(const r of result.rooms){
-        if(r.id&&!retiredRoomIds.has(r.id)&&!persistedRooms.has(r.id)&&!loadedRooms.has(r.id)){
-          persistedRooms.set(r.id,{messages:0,draft:false,cloudOnly:true});
-        }
-      }
-      render();
-      syncRoomBackground(agentId);
-    }).catch(error=>{if(epoch===storageEpoch&&!controller.signal.aborted){cloudDirectoryStatus={state:'paused',code:error.code??'STORAGE_UNAVAILABLE'};accountData.syncChanged();scheduleDirectoryRetry(model,identity,epoch,error);}})
-      .finally(()=>{if(directoryAbort===controller)directoryAbort=null;});
   }
   function noteRoom(id){if(!localStorageModel)return;loadedRooms.delete(id);loadedRooms.add(id);void trimRooms();}
   async function trimRooms(){
@@ -424,16 +261,13 @@ export function mountApp({
       }
     }catch{/* unsaved rooms stay in memory */}finally{trimmingRooms=false;}
   }
-  const lastRoomKey=scope=>'cc.chat.last-room:'+scope;
-  function lastRoom(scope){try{const raw=localStorage.getItem(lastRoomKey(scope));return raw===null?undefined:JSON.parse(raw);}catch{return undefined;}}
-  function saveLastRoom(){if(!persist)return;const scope=authEnabled?auth.getIdentity()?.id:'static-preview';if(scope)try{localStorage.setItem(lastRoomKey(scope),JSON.stringify(agentId));}catch{}}
   function navigate(w,id){
     const epoch=++navigationEpoch;
-    if(w==='chat'&&id!==undefined&&needsRoom(id)){void ensureRoom(id).then(ok=>{if(ok&&epoch===navigationEpoch)navigateNow(w,id);});return;}
+    if(w==='chat'&&id&&needsRoom(id)){void ensureRoom(id).then(ok=>{if(ok&&epoch===navigationEpoch)navigateNow(w,id);});return;}
     navigateNow(w,id);
   }
   function navigateNow(w, id) {
-    if (w === work && (id===undefined || id === agentId)) { if(w==='chat')syncRoomBackground(agentId);if (id && compact.matches) layout.hide(); return; }
+    if (w === work && (!id || id === agentId)) { if (id && compact.matches) layout.hide(); return; }
     remember();
     selection=null;
     if(work==='chat')leaveConversation(current(),agents);
@@ -442,12 +276,12 @@ export function mountApp({
     if (work !== w) logger.emit('ui.view.changed', {viewType:w});
     work = w;
     if (w === 'chat') {
-      if(id!==undefined)agentId=id;
+      if(id)agentId=id;
       enterConversation(current(),agents);
       if(viewOf(agentId)!=='chat'){toolMenu='chat';toolsOpen=true;}
     }
     render();
-    if(work==='chat'){noteRoom(agentId);saveLastRoom();syncRoomBackground(agentId);}else void trimRooms();
+    if(work==='chat')noteRoom(agentId);else void trimRooms();
     if (id && compact.matches) {
       layout.hide();
     }
@@ -549,54 +383,40 @@ export function mountApp({
     toolsOpen = false;
 
   const current = () => agents.get(agentId);
-  let roomSequence = 0,posting=false,draftWorkMode=false;
-  const retiredRoomIds=new Set();
-  // Only post() allocates a durable identity. Null is the single unsent draft.
-  function createRoom(workMode=false) {
-    let id;
-    do { id = persist?'room-'+crypto.randomUUID():'room' + (++roomSequence); } while (agents.get(id)||retiredRoomIds.has(id));
-    const a = {id,name:defaultAgentName(),parent:null,status:'idle',workMode,started:true};
-    agents.addRoot(a);return a;
-  }
-  async function receiveRoomErasure(data,model=localStorageModel,epoch=storageEpoch){
-    if(!model||!data?.rooms?.length||epoch!==storageEpoch)return;
-    const erased=new Set([...agents.values()].filter(a=>data.rooms.includes(encodeURIComponent(a.id))).map(a=>a.id));
-    for(const id of erased)retiredRoomIds.add(id);
-    const active=erased.has(agentId);
-    if(active){storageReady=false;++navigationEpoch;releasePreviews();selection=null;agentId=null;toolsOpen=false;toolMenu='main';}
-    const previous=hydrating;hydrating=true;
-    try{
-      for(const id of erased){
-        persistedRooms.delete(id);loadedRooms.delete(id);roomLoads.delete(id);olderLoads.delete(id);
-        execution?.remove?.(id);activeStreams.delete(id);rooms.evict(id);clearedHistory.delete(id);expanded.delete(id);
-      }
-      agents.remove(erased);
-    }finally{hydrating=previous;}
-    libraryIndexCache.clear();
-    if(active)render();
-    try{await model.acceptRoomErasure(data.rooms);}
-    catch(error){if(epoch===storageEpoch){storageError=error?.code??'ERROR';storageNotice();}return;}
-    if(epoch!==storageEpoch||model!==localStorageModel)return;
-    if(active)storageReady=true;
-    externalChange=false;render();
+  let roomSequence = 0;
+  function emptyRoom() {
+    let a = [...agents.values()].find(a => a.id.startsWith('room') && !messageCount(a.id) && !needsRoom(a.id) && !rooms.read(a.id)?.draft && !rooms.read(a.id)?.attachments.length && !a.manualName && !a.workMode);
+    if (!a) {
+      let id;
+      do { id = persist?'room-'+crypto.randomUUID():'room' + (++roomSequence); } while (agents.get(id));
+      a = {
+        id,
+        name: defaultAgentName(),
+        parent: null,
+        status: 'idle',
+        workMode:false
+      };
+      agents.addRoot(a);
+    }
+    return a;
   }
   function newRoom() {
+    remember();
     toolsOpen = false;
-    navigate('chat', null);
-    if(work==='chat'&&agentId===null){composer();$('#draft')?.focus();}
+    navigate('chat', emptyRoom().id);
+    $('#draft')?.focus();
   }
   function historyRooms(ref) {
     return [...agents.values()].filter(a => (!a.parent || messageCount(a.id) || !a.workMode || a.manualName) &&
-      (!ref || a.id !== agentId) && (!a.id.startsWith('room') || a.started || messageCount(a.id) || persistedRooms.get(a.id)?.cloudOnly || a.manualName || a.workMode) &&
+      (!ref || a.id !== agentId) && (!a.id.startsWith('room') || messageCount(a.id) || a.manualName || a.workMode) &&
       (!clearedHistory.has(a.id) || messageCount(a.id)))
       .sort((a,b)=>(b.at||0)-(a.at||0)||(b.order||0)-(a.order||0));
   }
-  function clearRoom(id,{committed=false}={}) {
-    persistedRooms.delete(id);loadedRooms.delete(id);roomLoads.delete(id);olderLoads.delete(id);
+  function clearRoom(id) {
+    persistedRooms.delete(id);loadedRooms.delete(id);roomLoads.delete(id);
     execution?.remove?.(id);
     if (id === agentId) releasePreviews();
-    activeStreams.delete(id);
-    if(committed)rooms.evict(id);else rooms.delete(id);
+    activeStreams.delete(id);rooms.delete(id);
   }
   async function prepareRoomDeletion(ids){
     const model=localStorageModel,epoch=storageEpoch;if(!model)return [];
@@ -610,40 +430,26 @@ export function mountApp({
     const scope=storageEpoch,model=localStorageModel;
     const keys=model?await prepareRoomDeletion([id]):[];
     if(!keys||scope!==storageEpoch||model!==localStorageModel||!agents.get(id))return false;
-    if(model){try{model.stageDeletes(keys);model.agent(id,null);await model.flush();}catch(error){if(scope===storageEpoch){storageError=error?.code??'ERROR';storageNotice();}return false;}}
-    if(scope!==storageEpoch||model!==localStorageModel)return false;
-    retiredRoomIds.add(id);clearRoom(id,{committed:!!model});clearedHistory.delete(id);expanded.delete(id);
-    const previous=hydrating;hydrating=true;try{agents.remove(new Set([id]));}finally{hydrating=previous;}
+    model?.stageDeletes(keys);clearRoom(id);clearedHistory.delete(id);expanded.delete(id);
+    agents.remove(new Set([id]));
     logger.emit('agent.removed', {count:1});return true;
   }
   function restoreCurrent() {
     selection=null;toolsOpen=false;toolMenu='main';
-    if(!current()){++navigationEpoch;agentId=null;}saveLastRoom();
+    if(!current()){const next=agents.values().next().value?.id??null;agentId=null;render();if(next)navigate('chat',next);return;}
     if(needsRoom(agentId)){const id=agentId,scope=storageEpoch;storageReady=false;render();void ensureRoom(id).then(ok=>{if(scope===storageEpoch&&id===agentId){storageReady=ok;render();}});return;}render();
   }
   async function deleteHistory(ids) {
-    const removed=new Set(ids),scope=storageEpoch,model=localStorageModel;if(persist&&!storageReady)return false;
-    const keys=model?await prepareRoomDeletion(removed):[];if(!keys||scope!==storageEpoch||model!==localStorageModel)return false;
-    if(model){
-      const job=inlineProgress.start(t('loading'));
-      try{
-        model.stageDeletes(keys);
-        for(const id of removed)if(id.startsWith('room'))model.agent(id,null);
-        await model.flush();
-      }catch(error){
-        if(scope===storageEpoch){storageError=error?.code??error?.name??'ERROR';storageNotice();}
-        return false;
-      }finally{job.finish();}
-      if(scope!==storageEpoch||model!==localStorageModel)return false;
-    }
+    const removed=new Set(ids),scope=storageEpoch,model=localStorageModel;if(persist&&!storageReady)return;
+    const keys=model?await prepareRoomDeletion(removed):[];if(!keys||scope!==storageEpoch||model!==localStorageModel)return;
+    model?.stageDeletes(keys);
     const activeRemoved=removed.has(agentId);
     const deletedAgents = new Set();
     for (const id of removed) {
       const a = agents.get(id);
       if (!a) continue;
-      clearRoom(id,{committed:!!model});
+      clearRoom(id);
       if (id.startsWith('room')) {
-        retiredRoomIds.add(id);
         deletedAgents.add(id);
         clearedHistory.delete(id);
         expanded.delete(id);
@@ -652,11 +458,10 @@ export function mountApp({
         agents.update(id,{at:undefined});
       }
     }
-    if(deletedAgents.size){const previous=hydrating;hydrating=true;try{agents.remove(deletedAgents);}finally{hydrating=previous;}}
+    if (deletedAgents.size) agents.remove(deletedAgents);
     if(activeRemoved)restoreCurrent();else renderSide();
     logger.emit('chat.history.deleted', {count:removed.size});
     toast(t('historyDeleted'));
-    return true;
   }
   function renameAgent(id,name) {
     const a=agents.get(id);if(!a)return;
@@ -683,10 +488,9 @@ export function mountApp({
   function selectionLabel(){return t(selection.mode==='delete'?'historyDelete':'downloadMessage')+' ('+selection.ids.size+')'}
   function selectionBar(){
     if(!selection)return '';
-    const selectLabel=t(rooms.windowState(agentId).hasMoreOlder?'selectLoaded':'historySelectAll');
     return '<div class="message-selection-bar">'+UI.choice(t('cancel'),'cancelMessages')+
-      (selectionBusy ? '<button class="choice" disabled>'+esc(selectLabel)+'</button>'
-        : UI.choice(selectLabel,'allMessages'))+
+      (selectionBusy ? '<button class="choice" disabled>'+esc(t('historySelectAll'))+'</button>'
+        : UI.choice(t('historySelectAll'),'allMessages'))+
       '<button class="choice '+(selection.mode==='delete'?'history-danger':'')+'" data-act="confirmMessages" '+(!selection.ids.size||selectionBusy?'disabled':'')+'>'+esc(selectionLabel())+'</button></div>';
   }
   async function runDownload(items,signal,progress,count=items.length){
@@ -770,36 +574,12 @@ export function mountApp({
     for (const img of host.querySelectorAll('[data-preview]')) previewObserver.observe(img);
   }
   const isImage=f=>!!imageMime(f)||f.file?.type.startsWith('image/');
-  function ensureIndexedView(id,view,query){
-    if(!localStorageModel||!rooms.windowState(id).hasMoreOlder)return null;
-    const key=storageEpoch+'|'+id+'|'+view+'|'+normalizeQuery(query);
-    if(libraryIndexCache.has(key))return libraryIndexCache.get(key);
-    if(libraryIndexPending.has(key))return null;
-    libraryIndexPending.add(key);
-    const scope=storageEpoch,model=localStorageModel;
-    const run=view==='favorites'
-      ?model.queryFavorites(id,{query})
-      :model.queryLibrary(id,{kind:view,query});
-    void run.then(res=>{
-      if(scope!==storageEpoch||model!==localStorageModel)return;
-      if(libraryIndexCache.size>=64)libraryIndexCache.delete(libraryIndexCache.keys().next().value);
-      libraryIndexCache.set(key,res.items);
-      if(work==='chat'&&agentId===id&&viewOf(id)===view){
-        if(view==='favorites')chat();else refreshLibrary({reset:false});
-      }
-    }).catch(()=>{}).finally(()=>{libraryIndexPending.delete(key);});
-    return null;
-  }
   function libraryFiles(a,view){
-    const id=a?.id??null,rawQuery=queryOf(id,view),q=normalizeQuery(rawQuery);
-    const indexed=ensureIndexedView(id,view,rawQuery);
-    if(indexed)return indexed;
-    return rooms.files(id).filter(f => (view === 'images' ? isImage(f) : !isImage(f)) && normalizeQuery(f.name).includes(q));
+    const q = normalizeQuery(queryOf(a?.id ?? null, view));
+    return rooms.files(a?.id ?? null).filter(f => (view === 'images' ? isImage(f) : !isImage(f)) && normalizeQuery(f.name).includes(q));
   }
   function favoriteMessages(a) {
-    const id=a?.id??null,rawQuery=queryOf(id,'favorites'),query=normalizeQuery(rawQuery);
-    const indexed=ensureIndexedView(id,'favorites',rawQuery);
-    if(indexed)return indexed;
+    const query = normalizeQuery(queryOf(a?.id ?? null, 'favorites'));
     return records(a).filter(m => (m.favorite||m.files?.some(f=>f.favorite)) &&
       normalizeQuery([messageText(m), ...(m.files ?? []).map(f=>f.name)].join(' ')).includes(query));
   }
@@ -862,16 +642,9 @@ export function mountApp({
       messageList?.dispose();
       $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas>' +
         '<div class="messages"><div class="chatinner">' +
-        '<div id="windowControls" class="window-controls" hidden></div>' +
         '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
         composerMarkup({t,L})+'<div id="messageControls"></div></div>';
-      const viewportEl=$('.messages');
-      let scrollTimer;
-      viewportEl.addEventListener?.('scroll',()=>{
-        if(scrollTimer||viewOf(agentId)!=='chat'||!rooms.windowState(agentId).hasMoreOlder||viewportEl.scrollTop>100)return;
-        scrollTimer=setTimeout(()=>{scrollTimer=null;if(viewOf(agentId)==='chat'&&viewportEl.scrollTop<=100)void loadOlderWindow(agentId);},120);
-      },{passive:true});
-      messageList = createVirtualList($('#messageList'), viewportEl, 96, {measure:true, threshold:80, onUnmount:node=>{if(previewObserver)for(const img of node.querySelectorAll('[data-preview]'))previewObserver.unobserve(img)},onMount:node=>{observePreviews(node);void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})}});
+      messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onUnmount:node=>{if(previewObserver)for(const img of node.querySelectorAll('[data-preview]'))previewObserver.unobserve(img)},onMount:node=>{observePreviews(node);void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})}});
       chatLanguage = lang;
     }
     const changedRoom = newShell || chatRoom !== id;
@@ -883,7 +656,6 @@ export function mountApp({
     $('.composerwrap').hidden = !!selection;
     $('#messageList').hidden = !['chat','favorites'].includes(view);
     $('#libraryResults').hidden = view === 'chat';
-    renderWindowControls(id);
     if (changedRoom || changedView) {
       releasePreviews();
       destroyLibrary();
@@ -1067,7 +839,7 @@ export function mountApp({
     return true;
   }
   function composer() {
-    updateComposer({ attachments:rooms.state(agentId).attachments || [], busy:!!current()?.busy, toolsOpen, enterSend, workMode:agentId===null?draftWorkMode:!!current()?.workMode, toolMenu, chatView:viewOf(agentId), t, L, locale:lang });
+    updateComposer({ attachments:rooms.state(agentId).attachments || [], busy:!!current()?.busy, toolsOpen, enterSend, workMode:!!current()?.workMode, toolMenu, chatView:viewOf(agentId), t, L, locale:lang });
   }
   let stateFrame = 0, changedAgents = 0, lastStateLog = -Infinity;
   const changedMessages = new Set();
@@ -1102,7 +874,7 @@ export function mountApp({
       const stream=activeStreams.get(id);
       if(typeof streamId==='string'&&stream?.key===streamId&&rooms.message(id,stream.id))rooms.updateMessages(id,[stream.id],{text:message});
       else{
-        const messageId=nextMessage();rooms.append(id,{id:messageId,role:'assistant',text:message,timestamp:Date.now()});
+        const messageId=nextMessage();rooms.append(id,{id:messageId,role:'assistant',text:message});
         if(typeof streamId==='string'&&busy)activeStreams.set(id,{key:streamId,id:messageId});
       }
       if(!busy)activeStreams.delete(id);
@@ -1111,67 +883,40 @@ export function mountApp({
     if (!stateFrame) stateFrame = requestAnimationFrame(refreshExecution);
   }
   function materializeRoom() {
-    if (current()&&!retiredRoomIds.has(agentId)) return current();
-    const a = createRoom(agentId===null&&draftWorkMode);
-    if(agentId===null){rooms.adoptDraft(a.id);draftWorkMode=false;}
-    ++navigationEpoch;agentId = a.id;
+    if (current()) return current();
+    const a = emptyRoom();
+    rooms.adoptDraft(a.id);
+    ++navigationEpoch;agentId = a.id;noteRoom(agentId);
     return a;
   }
-  async function post() {
-    if(posting)return;
+  function post() {
     if(!storageReady){toast('Local storage unavailable');return;}
     if(authEnabled&&auth.isBlocked()){auth.show();return;}
-    if(viewOf(agentId)!=='chat')return;
-    const text=$('#draft').value.trim(),files=[...(rooms.state(agentId).attachments||[])];
-    if(!text&&!files.length){if(current()?.busy)execution?.stop?.(agentId);return;}
-    const source=agentId,epoch=storageEpoch,model=localStorageModel;
-    posting=true;
-    try{
-      if(source&&model){
-        // Check durable same-device erasure before writing; remotely check
-        // an existing empty/blocked room to recover legacy ghost directory entries.
-        const a=current(),legacyBlank=!a?.started&&source.startsWith('room-')&&!messageCount(source)&&!a?.manualName&&!a?.workMode;
-        const erased=retiredRoomIds.has(source)||legacyBlank||await model.isRoomErased(source,{
-          checkCloud:!messageCount(source)||cloudSyncStatus?.state==='partial'
-        });
-        if(epoch!==storageEpoch||model!==localStorageModel)return;
-        if(agentId!==source&&!(agentId===null&&retiredRoomIds.has(source)))return;
-        if(agentId===source&&($('#draft').value.trim()!==text||rooms.state(source).attachments.length!==files.length||
-          rooms.state(source).attachments.some((f,i)=>f.id!==files[i].id)))return;
-        if(erased){
-          retiredRoomIds.add(source);
-          if(await model.roomRetired(source))await model.acceptRoomErasure([encodeURIComponent(source)]);
-          if(epoch!==storageEpoch||model!==localStorageModel)return;
-          // This send is explicitly new user content. Use a new UUID, not a
-          // re-created deleted path; leave legacy nonempty local data available.
-          const a=createRoom(!!current()?.workMode);agentId=a.id;++navigationEpoch;
-          storageReady=true;
-        }
-      }
-      const a=materializeRoom(),id=a.id;
-      const first=id!==source;
-      if(id.startsWith('room')&&first&&!a.manualName)agents.update(id,{name:defaultAgentName(text||files[0].name)});
-      const message={id:nextMessage(),role:'user',text,files,timestamp:Date.now()};
-      rooms.append(id,message);
-      if(first)logger.emit('chat.created');
-      logger.emit('chat.local_message.added',{count:1});
-      agents.update(id,{at:Date.now(),order:messageSequence,...(id.startsWith('room')?{started:true}:{})});rooms.clearDraft(id);
-      // Cache trimming can flush storage: only schedule it once both the new
-      // agent descriptor and first message are staged in the same turn.
-      noteRoom(id);saveLastRoom();
-      // If a legacy erased room supplied this new send, retire its old draft
-      // after staging the new message, but never clear a changed/newer draft.
-      if(source&&source!==id&&retiredRoomIds.has(source)){
-        const old=rooms.read(source);
-        if(old&&old.draft.trim()===text&&old.attachments.length===files.length&&old.attachments.every((f,i)=>f.id===files[i].id))rooms.clearDraft(source);
-      }
-      toolsOpen=false;toolMenu='main';if(a.workMode)opened=true;
-      renderSide();chat({follow:true});
-      if(model){await model.flush();if(epoch!==storageEpoch||model!==localStorageModel)return;}
-      if(!authEnabled||auth.getIdentity())execution?.submit?.(id,message);
-      composer();$('#draft')?.focus();
-    }catch(error){storageError=error?.code??'ERROR';storageNotice();}
-    finally{posting=false;}
+    if (viewOf(agentId) !== 'chat') return;
+    const text = $('#draft').value.trim(), files = rooms.state(agentId).attachments || [];
+    if (!text && !files.length) {
+      if (current()?.busy) execution?.stop?.(agentId);
+      return;
+    }
+    const a = materializeRoom(), id = a.id;
+    if (id.startsWith('room') && !rooms.messages(id).length && !a.manualName) {
+      agents.update(id,{name:defaultAgentName(text || files[0].name)});
+    }
+    const message = {id:nextMessage(), role:'user', text, files:[...files]};
+    const first = !rooms.messages(id).length;
+    rooms.append(id, message);
+    if (first) logger.emit('chat.created');
+    logger.emit('chat.local_message.added', {count:1});
+    agents.update(id,{at:Date.now(),order:messageSequence});
+    rooms.clearDraft(id);
+    toolsOpen = false;
+    toolMenu = 'main';
+    if (a.workMode) opened = true;
+    renderSide();
+    chat({follow:true});
+    if(!authEnabled||auth.getIdentity())execution?.submit?.(id, message);
+    composer();
+    $('#draft')?.focus();
   }
   function setLocale(locale){
     if(!locales.includes(locale))return false;
@@ -1185,11 +930,7 @@ export function mountApp({
     // Account boundary still requires isolation. Membership/display updates
     // for the same principal must not wipe local draft/attachments.
     if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
-      ++storageEpoch;++navigationEpoch;accountData.closeStorageDialog();
-      cancelDirectory();backgroundRooms=new Map();
-      draftWorkMode=false;retiredRoomIds.clear();persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
-      libraryIndexCache=new Map();libraryIndexPending=new Set();
-      storageReady=!persist;storageError=null;externalChange=false;cloudSyncStatus=null;cloudDirectoryStatus=null;
+      ++storageEpoch;++navigationEpoch;persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
       const previous=localStorageModel;localStorageModel=null;
       if(previous){
         const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
@@ -1200,12 +941,7 @@ export function mountApp({
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
-  const accountData=createAccountDataUI({t,locale:()=>lang,storageModel:()=>localStorageModel,
-    onStorageChanged:model=>{
-      if(model!==localStorageModel)return;
-      if(!model.cloudEnabled()){cancelDirectory();cloudDirectoryStatus=null;cloudSyncStatus=null;accountData.syncChanged();}
-      syncCloudDirectory(model,auth.getIdentity(),storageEpoch);
-    },identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readSyncStatus:()=>cloudSyncStatus&&cloudSyncStatus.state!=='idle'?cloudSyncStatus:cloudDirectoryStatus??cloudSyncStatus,loadData:authEnabled?({identityId,signal})=>createCloudStorageClient({identityId}).usage({signal}):undefined,setLru:authEnabled?(identityId,enabled,signal)=>createCloudStorageClient({identityId}).setLru(enabled,{signal}):undefined});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');
@@ -1241,8 +977,8 @@ export function mountApp({
     chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;selection=null;remember();rooms.updateState(agentId,{view:value});toolMenu='chat';toolsOpen=true;chat()},
     workMode: () => {
       remember();
-      const a=current(),enabled=a?!a.workMode:!draftWorkMode;
-      if(a)setWorkMode(a,enabled,agents);else draftWorkMode=enabled;
+      const a = materializeRoom();
+      const enabled=!a.workMode;setWorkMode(a,enabled,agents);
       logger.emit('agent.mode.changed',{enabled});
       if(enabled)opened=true;
       renderSide();
@@ -1360,7 +1096,7 @@ export function mountApp({
     window.addEventListener('pointerdown',touch,{passive:true});
     window.addEventListener('keydown',touch,{passive:true});
     window.addEventListener('focus',()=>refreshIdentity());
-    window.addEventListener('online',()=>{refreshIdentity({force:true});if(localStorageModel?.cloudEnabled?.())syncCloudDirectory(localStorageModel,auth.getIdentity(),storageEpoch);});
+    window.addEventListener('online',()=>refreshIdentity({force:true}));
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshIdentity();});
   }
   async function retryRetired(){
@@ -1372,39 +1108,23 @@ export function mountApp({
     const identity=auth.getIdentity();
     if(authEnabled&&(!identity||auth.isBlocked()))return;
     const scope=authEnabled?identity.id:'static-preview';
-    hydrating=true;const epoch=storageEpoch;let model,folderPrompt=false;
+    hydrating=true;const epoch=storageEpoch;let model;
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{onCloudPreference:enabled=>{
-        if(epoch!==storageEpoch||localStorageModel!==model)return;
-        if(!enabled){cancelDirectory();cloudDirectoryStatus=null;cloudSyncStatus=null;}
-        accountData.refresh();
-        if(enabled)syncCloudDirectory(model,auth.getIdentity(),epoch);
-      },onFolderState:status=>{
+      model=await createChatStorage(scope,{policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
-        if(status.needsPrompt){if(localStorageModel===model&&model)accountData.folderPermissionLost();else folderPrompt=true;}
-        if(localStorageModel===model&&model){accountData.refresh();if(status.state==='mounted')syncCloudDirectory(model,auth.getIdentity(),epoch);}
-      },cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:['idle','partial'].includes(status.state)&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:data=>{if(epoch===storageEpoch){if(data?.kind==='erase')void receiveRoomErasure(data,model,epoch);else{externalChange=true;storageNotice();}}},onStatus:({state,code})=>{
-        if(epoch!==storageEpoch)return;
-        if(state==='SAVED'||state==='ERROR'){storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
+        if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
+        else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
       },onEvent:(event,details)=>logger.emit(event,{},details)});
-      const recovered=await model.hydrateIndex();
-      const saved=lastRoom(scope);
-      const initialId=saved!==undefined&&(saved===null||recovered.agents.some(a=>a.id===saved))?saved:recovered.agents[0]?.id??null;
-      const limit=globalConfig.snapshot().chatWindowSize;
-      const firstWin=await model.hydrateRoomWindow(initialId,{limit,localOnly:true});
+      const recovered=await model.hydrateIndex();const initialId=recovered.agents[0]?.id??null;const firstRoom=await model.hydrateRoom(initialId);
       if(epoch!==storageEpoch||authEnabled&&(auth.getIdentity()?.id!==scope||auth.isBlocked())){await model.close();return;}
       localStorageModel=model;
       agents=createAgentIndex(recovered.agents,{onChange:agentChanged});
       rooms=createRoomStore({onChange:roomChanged});
-      persistedRooms=recovered.roomIndex;loadedRooms=new Set([initialId]);roomLoads=new Map();olderLoads=new Map();
-      libraryIndexCache=new Map();libraryIndexPending=new Set();
-      importRoomWindow(initialId,firstWin);
+      persistedRooms=recovered.roomIndex;loadedRooms=new Set([initialId]);roomLoads=new Map();importRoom(firstRoom);
       agentId=initialId;
-      storageReady=true;render();accountData.refresh();
-      if(folderPrompt)accountData.folderPermissionLost();
-      if(authEnabled){syncCloudDirectory(model,auth.getIdentity(),epoch);}
+      storageReady=true;render();
     }catch(error){if(model&&model!==localStorageModel)await model.close().catch(()=>{});if(epoch===storageEpoch){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;storageError=error?.code??error?.name??'ERROR';storageNotice();logger.emit('storage.read',{}, {outcome:'failed'});}}
     finally{hydrating=false;if(epoch!==storageEpoch&&auth.getIdentity()&&!auth.isBlocked())void initializeStorage();}
   }

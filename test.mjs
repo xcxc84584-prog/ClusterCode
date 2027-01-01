@@ -129,8 +129,7 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'fresh'});
   assert.match(get('#tools').innerHTML,/一般模式/);
   assert.doesNotMatch(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/data-agent="room1"/);
-  click({act:'fresh'});click({act:'fresh'});
-  click({act:'workMode'});assert.doesNotMatch(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/data-agent="room1"/);
+  click({act:'workMode'});assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/data-agent="room1"/);
   get('#draft').value='test <hello>';click({act:'submit'});
   assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/test &lt;hello&gt;/);
   assert.ok(get('[data-act=submit]').classList.contains('stopping'));
@@ -151,14 +150,14 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'historyConfirm'});
   assert.match(get('#settingsDialog').innerHTML,/historyDelete/);
   click({act:'historyBack'});assert.match(get('#historyRows').innerHTML,/pending history/);
-  click({act:'historyConfirm'});click({act:'historyDelete'});await Promise.resolve();
+  click({act:'historyConfirm'});click({act:'historyDelete'});
   assert.doesNotMatch(get('#historyRows').innerHTML,/pending history/);
   assert.doesNotMatch(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/pending history/);
   assert.match(get('#historyRows').innerHTML,/Main Agent/);
   // Fixture Agent identity remains available after deleting its demo chat.
   const mainRow={dataset:{historyRoom:'main'}};
   events.keydown.forEach(fn=>fn({key:'Delete',target:{closest:()=>mainRow},preventDefault(){}}));
-  click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});await Promise.resolve();
+  click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});
   assert.doesNotMatch(get('#historyRows').innerHTML,/Main Agent/);
   assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/Main Agent/);
   assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
