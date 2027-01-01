@@ -152,7 +152,39 @@ try:
             page.locator("#mdDocumentBody .mdCopy").first.click()
             expect(page.locator("#toast")).to_have_text("已複製區塊")
             assert page.evaluate("window.ccCopied.at(-1)")==copies[0]
-            print(f"{width}px: Markdown block copy, six languages, overlay elevations and document preview passed",flush=True)
+            # Verify the open document viewer's toolbar colors against the actual
+            # reading surface under each preset, custom midtone, and star palette.
+            results=page.evaluate("""async () => {
+              const {palette}=await import('./ui/starlight.mjs');
+              const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+              const ctx=canvas.getContext('2d',{willReadFrequently:true});
+              const rgb=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return Array.from(ctx.getImageData(0,0,1,1).data).slice(0,3)};
+              const style=(selector,property='backgroundColor')=>getComputedStyle(document.querySelector(selector))[property];
+              const delta=(a,b)=>Math.max(...a.map((c,i)=>Math.abs(c-b[i])));
+              const luminance=color=>color.map(c=>c/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4).reduce((n,c,i)=>n+c*[.2126,.7152,.0722][i],0);
+              const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+              const out=[];
+              for(const color of ['#141414','#f6f6f6','#d7dcdf','#d6e6eb','#dce6d3','#e9e1f0','#f7f3e7','#f0dcde','#170e20','#777777']){
+                for(const star of [false,true]){
+                  const {values,light}=palette({color,star,params:[35,22,50,12,40]});
+                  for(const [key,value] of Object.entries(values))document.documentElement.style.setProperty('--'+key,value);
+                  document.documentElement.style.colorScheme=light?'light':'dark';
+                  document.body.classList.toggle('star',star);
+                  const main=rgb(style('.md-view-main')),header=rgb(style('.md-view-header')),footer=rgb(style('#mdDocumentControls'));
+                  const old=delta(main,rgb(values.dialog));
+                  const button=rgb(style('#mdMode'));
+                  out.push({color,star,headerDelta:delta(main,header),footerDelta:delta(main,footer),old,
+                    textContrast:contrast(header,rgb(style('.md-view-meta strong','color'))),
+                    buttonContrast:contrast(button,rgb(style('#mdMode','color')))});
+                }
+              }
+              return out;
+            }""")
+            for result in results:
+                assert result["headerDelta"]==result["footerDelta"],result
+                assert result["headerDelta"]<=result["old"]*.5+1,result
+                assert result["textContrast"]>=4.5 and result["buttonContrast"]>=4.5,result
+            print(f"{width}px: Markdown block copy, six languages, overlay elevations, document preview and 20 document palette combinations passed",flush=True)
             page.close()
         browser.close()
 finally:

@@ -105,6 +105,15 @@ const viewerWords={
  hi:['बदलने के लिए स्वाइप करें · ज़ूम के लिए पिंच करें','ज़ूम के लिए पिंच करें · हिलाने के लिए खींचें','कोई शीर्षक नहीं','विस्तार करें','समेटें','पिछला परिणाम','अगला परिणाम','खोज साफ़ करें']
 };
 const accountKeys=["accountData","accountPermission","accountUsage","accountBilling","accountName","accountVisitor","accountUser","accountMember","accountBlocked","accountUnverified","accountCloud","accountNotOpen","accountNoData","accountTokens","accountTokenBill","accountInput","accountOutput","accountCache","accountCacheRate","accountStart","accountEnd","accountAllDates","accountHistory","accountBadDates","accountRecordCount","accountLocalDates","accountStorageUsed","accountLru","accountLruNotice","accountLruFailed","backupPicker","loadOlderMessages","loadedScopeNotice","selectLoaded","offlineUncached","syncPausedQuota","syncConflictNotice"];
+const storageUiKeys=["accountCleanup","accountCleanupCloud","accountSync","accountSyncQueued","accountSyncPaused","accountSyncComplete"];
+const storageUiWords={
+ "zh-TW":["自動清理","雲端空間","雲端同步","等待同步","同步暫停","同步完成"],
+ en:["Automatic cleanup","Cloud space","Cloud sync","Sync queued","Sync paused","Sync complete"],
+ fr:["Nettoyage automatique","Espace cloud","Synchronisation cloud","Synchronisation en attente","Synchronisation en pause","Synchronisation terminée"],
+ ja:["自動クリーンアップ","クラウド容量","クラウド同期","同期待ち","同期停止","同期完了"],
+ es:["Limpieza automática","Espacio en la nube","Sincronización en la nube","Sincronización en espera","Sincronización en pausa","Sincronización completa"],
+ hi:["स्वचालित सफ़ाई","क्लाउड स्थान","क्लाउड सिंक","सिंक की प्रतीक्षा","सिंक रुका","सिंक पूर्ण"]
+};
 const accountWords={
  "zh-TW":["帳號數據","權限","用量","帳單","帳號","訪客","普通用戶","會員","已停用","身份尚未驗證","雲端存儲空間","未開放","尚無可用資料","剩餘 Token 額度","Token使用量帳單","累計輸入 TOKEN","累計輸出 TOKEN","累計快取 TOKEN","平均快取命中率","起始日期","結束日期","全部時間","歷史帳單","起始日期不得晚於結束日期","{n} 筆紀錄","日期依裝置時區","已使用 {used} / {total}","LRU 自動清理","僅回收可安全重建或已備份的歷史版本；關閉或無候選時暫停同步。","設定未確認，請重新開啟頁面確認。","選擇 ClusterCode 備份 (.ccb)","載入更早訊息","僅顯示已載入窗口","全選（已載入）","離線且尚未快取","空間已滿，同步暫停","偵測到雲端與本地衝突，已保留雙方版本"],
  "en":["Account data","Access","Usage","Bills","Account","Visitor","Registered user","Member","Blocked","Identity not verified","Cloud storage","Not available","No data available","Remaining tokens","Token usage bill","Input tokens","Output tokens","Cached tokens","Cache hit rate","Start date","End date","All time","Billing records","Start date must not be after end date","{n} records","Dates use device time zone","Used {used} / {total}","LRU automatic cleanup","Reclaims only non-pinned historical or replica-confirmed versions; sync pauses when off or full.","Setting not confirmed. Reopen this page to check.","Select ClusterCode backup (.ccb)","Load older messages","Showing loaded window only","Select all (loaded)","Offline and not cached","Storage full; sync paused","Conflict detected; both local and cloud versions preserved"],
@@ -116,7 +125,7 @@ const accountWords={
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[storageUiWords,storageUiKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),
