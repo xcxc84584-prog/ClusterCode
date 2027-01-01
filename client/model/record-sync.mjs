@@ -212,7 +212,7 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
       return existing.value;
     }
     const found=await sync.pull(path,{signal});
-    if(!found.found)return null;
+    if(!found.found)return existing.value; // Absence is not an authoritative deletion.
     const descriptor=decode(await sync.local(path));
     if(descriptor.version!==1)throw fail('CORRUPT_VALUE');
     if(descriptor.deleted){if(existing.hash!==null)await local.importRecord(key,null,{expectedHash:existing.hash});return null;}
