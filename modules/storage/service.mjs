@@ -326,6 +326,7 @@ export function createStorageService({
       if(typeof store?.pruneAborted==='function'){
         const hours=getPolicy().storageReplayHorizonHours??defaults.storageReplayHorizonHours;
         prunedAborted=await db(s=>s.pruneAborted(hours,ctx),ctx);
+        if(typeof store.forcePrune==='function')await db(s=>s.forcePrune(limit,hours,ctx),ctx);
         if(typeof store.ensureOrphanJob==='function')await db(s=>s.ensureOrphanJob(hours,ctx),ctx);
       }
       const purged=typeof store?.purgeDue==='function'?await db(s=>s.purgeDue(limit,ctx),ctx):0;
@@ -382,39 +383,107 @@ export function createStorageService({
       },ctx);
     },
 
-    'storage.scope.head':async({path},ctx)=>{
+    'storage.scope.head':async({path,branchId=null,deviceId=null},ctx)=>{
       const {owner}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         const rel=storagePath(path);
+        const branch=branchId?String(branchId):null;
+        if(branch&&!/^[A-Za-z0-9._:-]{1,128}$/.test(branch))fail('INVALID_BRANCH','Invalid branch ID');
+        const dev=normalizeDeviceId(deviceId);
         if(path.endsWith('/')&&/^chat\/[^/]+$/.test(rel)){
           const erased=await db(s=>s.roomErased?s.roomErased(owner,rel+'/',ctx):false,ctx);
           return {head:null,erased:erased===true};
         }
-        const r=await db(s=>s.find(owner,rel,null,ctx),ctx);
-        return {head:r?{revision:r.revision,hash:r.hash,size:r.size,...(r.recordOrder==null?{}:{recordOrder:Number(r.recordOrder)})}:null};
+        const r=await db(s=>s.find(owner,rel,null,ctx,branch),ctx);
+        const tokenHash=dev?await tokenHashOf(ctx.deviceToken??null):null;
+        const ptr=dev&&typeof (await resolveMetadata(ctx))?.resolvePointer==='function'
+          ?await db(s=>s.resolvePointer(owner,dev,rel,tokenHash,'user',ctx),ctx):null;
+        if(['DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED'].includes(ptr?.state)){
+          fail(ptr.state,'Device pointer access denied');
+        }
+        return {
+          head:r?{
+            revision:r.revision,hash:r.hash,size:r.size,
+            branchId:r.branchId??branch??'main',
+            ...(r.tombstone?{tombstone:true}:{}),
+            ...(r.contentHash?{contentHash:r.contentHash}:{}),
+            ...(r.committedAt?{committedAt:r.committedAt}:{}),
+            ...(r.deletedAt?{deletedAt:r.deletedAt}:{}),
+            ...(r.recordOrder==null?{}:{recordOrder:Number(r.recordOrder)})
+          }:null,
+          ...(ptr?{pointer:ptr}:{})
+        };
       },ctx);
     },
 
-    'storage.block.read':async({path,revision=null},ctx)=>{
+    'storage.block.read':async({path,revision=null,branchId=null},ctx)=>{
       const {owner}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         if(revision!==null&&!isStorageHash(revision))fail('INVALID_REQUEST','Invalid revision');
+        const branch=branchId?String(branchId):null;
+        if(branch&&!/^[A-Za-z0-9._:-]{1,128}$/.test(branch))fail('INVALID_BRANCH','Invalid branch ID');
         const rel=storagePath(path);
-        const r=await db(s=>s.find(owner,rel,revision,ctx),ctx);
+        const r=await db(s=>s.find(owner,rel,revision,ctx,branch),ctx);
         if(!r)fail('NOT_FOUND','Unknown block');
         const bytes=await objectStore(o=>o.get(blockKey(owner,r.operation),r.size),ctx);
         if(!bytes||bytes.byteLength!==r.size||await sha256Hex(bytes)!==r.hash){
           fail('CORRUPT_BLOCK','Stored block verification failed');
         }
         queueLruTouch(owner,rel,ctx);
-        return {bytes,hash:r.hash,revision:r.revision};
+        return {bytes,hash:r.hash,revision:r.revision,branchId:r.branchId??branch??'main',tombstone:Boolean(r.tombstone)};
       },ctx);
     },
 
-    'storage.block.commit':async({path,id,expected=null,hash,bytes,recordOrder=null},ctx)=>{
+    'storage.force.prepare':async({deviceId,generation,entries},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId),token=await tokenHashOf(ctx.deviceToken??null);
+      if(!dev||!token||!Number.isSafeInteger(generation)||generation<0||!entries||typeof entries!=='object'||Array.isArray(entries))
+        fail('INVALID_REQUEST','Invalid force preview');
+      const paths=Object.entries(entries);
+      if(!paths.length||paths.length>getPolicy().storageForceMaxFiles)fail('FORCE_FILE_LIMIT','Force preview exceeds bounded file count');
+      for(const [path,hash] of paths){
+        if(storagePath('vp/'+path)!==path||path.split('/').includes('.parts')
+          ||hash!==null&&!isStorageHash(hash))fail('INVALID_REQUEST','Invalid force file entry');
+      }
+      return withFairness(owner,async()=>{
+        const result=await db(s=>s.forcePrepare(owner,crypto.randomUUID(),dev,token,generation,entries,getPolicy().storagePointerPlanSeconds,ctx),ctx);
+        if(result?.state!=='preview')fail(result?.state??'STORAGE_UNAVAILABLE','Force preview rejected');
+        return result;
+      },ctx);
+    },
+    'storage.force.abort':async({deviceId,plan},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId),token=await tokenHashOf(ctx.deviceToken??null);
+      if(!dev||!token||!uuidPattern.test(plan??''))fail('INVALID_REQUEST','Invalid force abort');
+      return withFairness(owner,async()=>{
+        const result=await db(s=>s.forceAbort(owner,plan,dev,token,ctx),ctx);
+        if(!['cancelled','committed'].includes(result?.state))fail(result?.state??'STORAGE_UNAVAILABLE','Force abort rejected');
+        return result;
+      },ctx);
+    },
+    'storage.force.commit':async({deviceId,plan},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId),token=await tokenHashOf(ctx.deviceToken??null);
+      if(!dev||!token||!uuidPattern.test(plan??''))fail('INVALID_REQUEST','Invalid force confirmation');
+      return withFairness(owner,async()=>{
+        const result=await db(s=>s.forceCommit(owner,plan,dev,token,ctx),ctx);
+        if(result?.state!=='committed')fail(result?.state??'STORAGE_UNAVAILABLE','Force confirmation rejected');
+        return result;
+      },ctx);
+    },
+
+    'storage.block.commit':async({path,id,expected=null,hash,bytes,recordOrder=null,branchId=null,deviceId=null,tombstone=false,contentHash=null,dependencyRefs=[],crudOp=null,forcePlan=null},ctx)=>{
       const {owner,usage}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         const rel=storagePath(path);
+        const branch=branchId===null||branchId===undefined||branchId===''?'main':String(branchId);
+        if(!/^[A-Za-z0-9._:-]{1,128}$/.test(branch))fail('INVALID_BRANCH','Invalid branch ID');
+        const dev=normalizeDeviceId(deviceId);
+        if(crudOp!==null&&!['00','01','10','11'].includes(crudOp))fail('INVALID_REQUEST','Invalid CRUD op');
+        if(contentHash!==null&&!isStorageHash(contentHash))fail('INVALID_REQUEST','Invalid content hash');
+        if(!Array.isArray(dependencyRefs)||dependencyRefs.length>256||dependencyRefs.some(d=>typeof d!=='string'||d.length>storageProtocol.maxPathLength)){
+          fail('INVALID_REQUEST','Invalid dependency refs');
+        }
         if(
           typeof id!=='string'||!uuidPattern.test(id)||
           expected!==null&&!isStorageHash(expected)||
@@ -428,19 +497,60 @@ export function createStorageService({
           fail('INVALID_REQUEST','Invalid block commit');
         }
         const revision=await sha256Hex(JSON.stringify([rel,id,expected,hash,bytes.length]));
-        const row={path:rel,id,expected,hash,revision,size:bytes.length,recordOrder};
-        let state=await db(s=>s.reserve(owner,row,ctx),ctx);
+        const useBranch=Boolean(branch!=='main'||dev||tombstone||contentHash||dependencyRefs.length||crudOp);
+        const store=await resolveMetadata(ctx);
+        const row={path:rel,id,expected,hash,revision,size:bytes.length,recordOrder,branchId:branch,tombstone:Boolean(tombstone),contentHash,dependencyRefs,crudOp};
+        const doBranch=useBranch&&typeof store?.reserveBranch==='function'&&typeof store?.commitBranch==='function';
+        if(forcePlan!==null){
+          const token=await tokenHashOf(ctx.deviceToken??null);
+          if(!uuidPattern.test(forcePlan)||!dev||!token||branch!=='main'||!store?.forceStage)fail('INVALID_REQUEST','Invalid force stage');
+          const dependencies=[];
+          if(!rel.includes('/.parts/')){
+            let descriptor;
+            try{descriptor=JSON.parse(new TextDecoder().decode(bytes));}catch{fail('INVALID_REQUEST','Invalid record descriptor');}
+            if(descriptor?.version!==1||Boolean(descriptor.deleted)!==Boolean(tombstone)
+              ||(!tombstone&&descriptor.recordHash!==contentHash))fail('INVALID_REQUEST','Descriptor mismatch');
+            if(!tombstone){
+              if(descriptor.data!==undefined&&await sha256Hex(JSON.stringify(descriptor.data))!==contentHash)fail('CORRUPT_BLOCK','Record hash mismatch');
+              if(!Array.isArray(descriptor.blobs)||((descriptor.data===undefined)===(!descriptor.parts?.length)))fail('INVALID_REQUEST','Incomplete record descriptor');
+              for(const parts of [descriptor.parts??[],...descriptor.blobs.map(b=>b.parts)]){
+                if(!Array.isArray(parts))fail('INVALID_REQUEST','Invalid chunk list');
+                for(const item of parts){
+                  const path=storagePath(item.path);
+                  if(!path.startsWith(rel+'/.parts/')||!isStorageHash(item.hash)||!Number.isInteger(item.size)||item.size<1||item.size>storageProtocol.blockBytes)
+                    fail('INVALID_REQUEST','Invalid chunk dependency');
+                  dependencies.push({path,hash:item.hash,size:item.size});
+                }
+              }
+            }
+          }
+          const state=await db(s=>s.forceStage(owner,forcePlan,dev,token,{...row,dependencies},ctx),ctx);
+          if(!['reserved','OPERATION_PENDING'].includes(state))fail(state??'STORAGE_UNAVAILABLE','Force stage rejected');
+          await objectStore(o=>o.put(blockKey(owner,id),bytes),ctx);
+          const verified=await objectStore(o=>o.get(blockKey(owner,id),bytes.length),ctx);
+          if(!verified||verified.byteLength!==bytes.length||await sha256Hex(verified)!==hash)fail('CORRUPT_BLOCK','Force stage verification failed');
+          if(!await db(s=>s.forceReady(owner,forcePlan,id,ctx),ctx))fail('STALE_FORCE_PLAN','Force stage expired');
+          return {state:'staged',revision};
+        }
+
+        let state=await db(s=>doBranch?s.reserveBranch(owner,row,ctx):s.reserve(owner,row,ctx),ctx);
         if(state==='QUOTA_EXCEEDED'){
           await handleQuotaWithLru(owner,usage,bytes.length,ctx);
-          state=await db(s=>s.reserve(owner,row,ctx),ctx);
+          state=await db(s=>doBranch?s.reserveBranch(owner,row,ctx):s.reserve(owner,row,ctx),ctx);
         }
-        if(state==='committed')return {revision,state};
+        if(state==='committed')return {revision,state,branchId:branch};
         if(state!=='reserved'&&state!=='OPERATION_PENDING')fail(state??'STORAGE_UNAVAILABLE','Storage reservation rejected');
+        const tokenHash=ctx.deviceToken?await sha256Hex(new TextEncoder().encode(ctx.deviceToken)):null;
         try{
           await objectStore(o=>o.put(blockKey(owner,id),bytes),ctx);
+          if(doBranch){
+            const committed=await db(s=>s.commitBranch(owner,id,dev,tokenHash,ctx),ctx);
+            if(committed?.state!=='committed')fail(committed?.state??'STORAGE_UNAVAILABLE','Storage commit rejected');
+            return committed;
+          }
           const result=await db(s=>s.commit(owner,id,ctx),ctx);
           if(result!=='committed')fail(result??'STORAGE_UNAVAILABLE','Storage commit rejected');
-          return {revision,state:result};
+          return {revision,state:result,branchId:branch};
         }catch(error){
           // A lost SQL response may hide a successful commit. Only delete after
           // the database has atomically fenced the reservation away from commit.
@@ -799,8 +909,217 @@ export function createStorageService({
         fail('INVALID_REQUEST','Invalid job state');
       }
       return db(s=>s.jobSave({id,lease,revision,state,checkpoint,result,errorCode,leaseSeconds},ctx),ctx);
+    },
+
+    'storage.device.register':async({deviceId,deviceToken=null},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId);
+      if(!dev)fail('INVALID_REQUEST','deviceId is required');
+      const supplied=typeof deviceToken==='string'&&/^[A-Za-z0-9_-]{32,128}$/.test(deviceToken)?deviceToken:(ctx.deviceToken??null);
+      const rawTok=supplied??mintDeviceToken();
+      const tokenHash=await tokenHashOf(rawTok);
+      const res=await db(s=>s.registerDevice(owner,dev,tokenHash,ctx),ctx);
+      if(['DEVICE_REVOKED','DEVICE_UNAUTHORIZED'].includes(res?.state))fail(res.state,'Device registration rejected');
+      return {...(res??{state:'active',deviceId:dev}),...(res?.state==='active'||!res?{deviceToken:rawTok}:{})};
+    },
+
+    'storage.device.revoke':async({deviceId,accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const dev=normalizeDeviceId(deviceId);
+      if(!dev)fail('INVALID_REQUEST','deviceId is required');
+      const res=await db(s=>s.revokeDevice(owner,dev,ctx),ctx);
+      if(res?.state==='NOT_FOUND')fail('NOT_FOUND','Device not found');
+      return res;
+    },
+
+    'storage.device.list':async({accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const items=await db(s=>s.listDevices?s.listDevices(owner,ctx):[],ctx);
+      return {items};
+    },
+
+    'storage.file.branches':async({path,includeArchived=false,accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const rel=storagePath(path);
+      const items=await db(s=>s.listBranches?s.listBranches(owner,rel,Boolean(includeArchived),ctx):[],ctx);
+      return {path:rel,items};
+    },
+
+    'storage.file.branch.archive':async({path,branchId,action='archive',accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const rel=storagePath(path);
+      if(typeof branchId!=='string'||!/^[A-Za-z0-9._:-]{1,128}$/.test(branchId)||branchId==='main'){
+        fail('INVALID_BRANCH','Cannot archive or recover main branch');
+      }
+      if(!['archive','recover'].includes(action))fail('INVALID_REQUEST','Invalid branch action');
+      const res=await db(s=>s.archiveBranch(owner,rel,branchId,action,ctx),ctx);
+      if(!res)fail('NOT_FOUND','Branch not found');
+      return res;
+    },
+
+    'storage.file.latest':async({path,accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const rel=storagePath(path);
+      return db(s=>s.latestRevision(owner,rel,ctx),ctx);
+    },
+
+    'storage.pointer.get':async({path,scope='device',deviceId=null,accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const rel=storagePath(path);
+      const s=String(scope??'device').toLowerCase();
+      if(!['device','account'].includes(s))fail('INVALID_REQUEST','Invalid pointer scope');
+      if(s==='account'){
+        const intent=await db(st=>st.readAccountIntent?st.readAccountIntent(owner,rel,ctx):null,ctx);
+        const latest=await db(st=>st.latestRevision(owner,rel,ctx),ctx);
+        return {scope:'account',path:rel,intent,latest:latest?.latest??null,erased:Boolean(latest?.erased),newDeviceRule:'latest'};
+      }
+      const dev=normalizeDeviceId(deviceId);
+      if(!dev)fail('INVALID_REQUEST','deviceId is required for device pointer scope');
+      const actor=requireActor(ctx);
+      const isAdmin=actor.role==='admin'&&actor.actorType==='admin';
+      const tokenHash=isAdmin?null:await tokenHashOf(ctx.deviceToken??null);
+      const res=await db(st=>st.resolvePointer(owner,dev,rel,tokenHash,isAdmin?'admin':'user',ctx),ctx);
+      if(['DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED'].includes(res?.state))fail(res.state,'Device pointer access denied');
+      return {scope:'device',deviceId:dev,path:rel,...res};
+    },
+
+    'storage.pointer.select':async({path,branchId,revision=null,scope='device',deviceId=null,accountId=null,plan=null,confirm=false,idempotencyKey=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const rel=storagePath(path);
+      const sc=String(scope??'device').toLowerCase();
+      if(!['device','account'].includes(sc))fail('INVALID_REQUEST','Invalid pointer scope');
+      const dev=sc==='device'?normalizeDeviceId(deviceId):null;
+      if(sc==='device'&&!dev)fail('INVALID_REQUEST','deviceId is required for device scope');
+      if(typeof branchId!=='string'||!/^[A-Za-z0-9._:-]{1,128}$/.test(branchId))fail('INVALID_BRANCH','Invalid branch ID');
+      if(revision!==null&&!isStorageHash(revision))fail('INVALID_REVISION','Invalid revision hash');
+      if(idempotencyKey!==null&&(typeof idempotencyKey!=='string'||idempotencyKey.length>128))fail('INVALID_REQUEST','Invalid idempotencyKey');
+      return handlePointerOp(owner,{
+        opKind:'select',scope:sc,deviceId:dev,path:rel,branchId,revision,plan,confirm:Boolean(confirm),idempotencyKey
+      },ctx);
+    },
+
+    'storage.pointer.reset':async({path,scope='device',deviceId=null,accountId=null,plan=null,confirm=false,idempotencyKey=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      const rel=storagePath(path);
+      const sc=String(scope??'device').toLowerCase();
+      if(!['device','account'].includes(sc))fail('INVALID_REQUEST','Invalid pointer scope');
+      const dev=sc==='device'?normalizeDeviceId(deviceId):null;
+      if(sc==='device'&&!dev)fail('INVALID_REQUEST','deviceId is required for device scope');
+      if(idempotencyKey!==null&&(typeof idempotencyKey!=='string'||idempotencyKey.length>128))fail('INVALID_REQUEST','Invalid idempotencyKey');
+      return handlePointerOp(owner,{
+        opKind:'reset',scope:sc,deviceId:dev,path:rel,branchId:null,revision:null,plan,confirm:Boolean(confirm),idempotencyKey
+      },ctx);
+    },
+
+    'storage.pointer.ack':async({deviceId,ops=[]},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId);
+      if(!dev)fail('INVALID_REQUEST','deviceId is required');
+      if(!Array.isArray(ops)||ops.length>storageProtocol.maxBulkPaths)fail('INVALID_REQUEST','Invalid ack ops');
+      const clean=ops.map(o=>{
+        if(!o||typeof o!=='object'||!uuidPattern.test(o.opId??''))fail('INVALID_REQUEST','Invalid pointer op ack entry');
+        return {
+          opId:o.opId,
+          applied:o.applied===true,
+          ...(o.failed===true?{failed:true}:{}),
+          ...(typeof o.branchId==='string'&&/^[A-Za-z0-9._:-]{1,128}$/.test(o.branchId)?{branchId:o.branchId}:{}),
+          ...(o.revision&&isStorageHash(o.revision)?{revision:o.revision}:{})
+        };
+      });
+      const tokenHash=await tokenHashOf(ctx.deviceToken??null);
+      const res=await db(s=>s.ackPointerOps(owner,dev,clean,tokenHash,ctx),ctx);
+      if(['DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED','INVALID_REQUEST'].includes(res?.state))fail(res.state,'Pointer ACK rejected');
+      return res;
+    },
+
+    'storage.pointer.op.status':async({id,accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      if(typeof id!=='string'||!uuidPattern.test(id))fail('INVALID_REQUEST','Invalid operation ID');
+      const res=await db(s=>s.pointerOpStatus(owner,id,ctx),ctx);
+      if(!res)fail('NOT_FOUND','Pointer operation not found');
+      return res;
+    },
+
+    'storage.pointer.op.cancel':async({id,accountId=null},ctx)=>{
+      const owner=await resolvePointerOwner(ctx,accountId);
+      if(typeof id!=='string'||!uuidPattern.test(id))fail('INVALID_REQUEST','Invalid operation ID');
+      const res=await db(s=>s.pointerOpCancel(owner,id,ctx),ctx);
+      if(res?.state==='NOT_FOUND')fail('NOT_FOUND','Pointer operation not found');
+      if(res?.state==='NOT_CANCELLABLE')fail('NOT_CANCELLABLE','Completed pointer operation cannot be cancelled');
+      return res;
+    },
+
+    'storage.retention.purge':async({accountId=null,retentionHours=null},ctx)=>{
+      if(ctx.actor&&!(ctx.actor.role==='admin'&&ctx.actor.actorType==='admin')){
+        fail('PERMISSION_DENIED','Internal or admin retention operation');
+      }
+      if(!configured)return {configured:false,purged:0};
+      const hours=retentionHours??getPolicy().storageDeletedRetentionHours??defaults.storageDeletedRetentionHours;
+      if(!Number.isInteger(hours)||hours<1||hours>720)fail('INVALID_REQUEST','Invalid retentionHours');
+      if(accountId!==null){
+        if(!uuidPattern.test(accountId))fail('INVALID_REQUEST','Invalid accountId');
+        return db(s=>s.purgeExpiredDeleted?s.purgeExpiredDeleted(accountId,hours,100,ctx):{purged:0},ctx);
+      }
+      const limit=getPolicy().storagePageSize??storageProtocol.defaultPage;
+      const purged=await db(s=>s.purgeDue?s.purgeDue(limit,ctx):0,ctx);
+      return {purged,retentionHours:hours};
     }
   };
+
+  function mintDeviceToken(){
+    const buf=new Uint8Array(32);
+    crypto.getRandomValues(buf);
+    return btoa(String.fromCharCode(...buf)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+  }
+
+  async function tokenHashOf(tok){
+    return tok?await sha256Hex(new TextEncoder().encode(tok)):null;
+  }
+
+  async function resolvePointerOwner(ctx,accountId){
+    const a=requireActor(ctx);
+    if(a.role==='admin'&&a.actorType==='admin'){
+      if(!accountId||!uuidPattern.test(accountId))fail('INVALID_REQUEST','Admin operation requires explicit accountId');
+      return accountId;
+    }
+    if(accountId&&accountId!==a.id)fail('PERMISSION_DENIED','Cross-account pointer access denied');
+    const {owner}=await requireAccess(ctx);
+    return owner;
+  }
+
+  async function handlePointerOp(owner,{opKind,scope,deviceId,path,branchId,revision,plan,confirm,idempotencyKey},ctx){
+    const ttl=getPolicy().storagePointerPlanSeconds??defaults.storagePointerPlanSeconds;
+    const actor=requireActor(ctx);
+    const actorRole=actor.role??actor.type??'user';
+    const tokenHash=actorRole==='admin'&&actor.actorType==='admin'?null:await tokenHashOf(ctx.deviceToken??null);
+    if(!confirm){
+      const planId=plan&&uuidPattern.test(plan)?plan:crypto.randomUUID();
+      const preview=await db(s=>s.planPointerOp(owner,{
+        id:planId,actorId:actor.id,actorRole,
+        scope,deviceId,path,opKind,branchId,revision,idempotencyKey,ttlSeconds:ttl,tokenHash
+      },ctx),ctx);
+      if(!preview||preview.state!=='preview')fail(preview?.state??'STORAGE_UNAVAILABLE','Pointer preview rejected');
+      return preview;
+    }
+    let targetPlan=plan;
+    if(!targetPlan){
+      if(scope==='account')fail('CONFIRM_REQUIRED','Account scope confirm requires a preview plan UUID');
+      // Convenience for single-step confirmed device selection: plan then commit atomically under CAS.
+      const autoPlan=await db(s=>s.planPointerOp(owner,{
+        id:crypto.randomUUID(),actorId:actor.id,actorRole,
+        scope,deviceId,path,opKind,branchId,revision,idempotencyKey,ttlSeconds:ttl,tokenHash
+      },ctx),ctx);
+      if(!autoPlan||autoPlan.state!=='preview')fail(autoPlan?.state??'STORAGE_UNAVAILABLE','Pointer plan rejected');
+      targetPlan=autoPlan.planId;
+    }
+    if(typeof targetPlan!=='string'||!uuidPattern.test(targetPlan))fail('INVALID_REQUEST','Invalid pointer plan UUID');
+    const commitReq={planId:targetPlan,idempotencyKey,actorId:actor.id,actorRole,scope,opKind,path,deviceId,branchId,revision,tokenHash};
+    const committed=await db(s=>s.commitPointerOp(owner,commitReq,ctx),ctx);
+    if(!committed||['UNKNOWN_POINTER_PLAN','STALE_POINTER_PLAN','PATH_ERASED','DEVICE_REVOKED','DEVICE_UNREGISTERED','DEVICE_UNAUTHORIZED','PERMISSION_DENIED','OPERATION_CONFLICT','NOT_FOUND','INVALID_BRANCH','INVALID_REVISION'].includes(committed.state)){
+      fail(committed?.state??'STORAGE_UNAVAILABLE','Pointer confirmation rejected');
+    }
+    return committed;
+  }
 
   return {configured,handlers,flushLruBatch};
 }

@@ -135,6 +135,12 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
       });
 
       resolve({
+        storagePreferencesGet:()=>get('metadata','storage:preferences'),
+        storagePreferencesPatch:patch=>transact(['metadata'],'readwrite',async s=>{
+          const store=s('metadata'),key='storage:preferences';
+          const next={...await request(store.get(key)),...patch};
+          await request(store.put(next,key));return next;
+        }),
         close:()=>db.close(),
         get,
         entries,
@@ -313,6 +319,52 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
         outboxPut:entry=>transact(['metadata'],'readwrite',s=>s('metadata').put(entry,'outbox:'+entry.id)),
+
+        // File-level immutable version DAG, sparse Device Pointer, and account-scoped Device ID.
+        fileDagGet:path=>get('metadata','filedag:'+path),
+        async fileDagList({prefix='',after=null,limit=200,signal}={}){
+          signal?.throwIfAborted();
+          const base='filedag:'+prefix;
+          const range=after!==null&&after!==undefined
+            ?IDBKeyRange.bound('filedag:'+after,base+'\uffff',true,false)
+            :IDBKeyRange.bound(base,base+'\uffff');
+          return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
+            const items=[];
+            const r=s('metadata').openCursor(range);
+            r.onerror=()=>no(r.error);
+            r.onsuccess=()=>{
+              if(signal?.aborted){no(signal.reason);return;}
+              const c=r.result;
+              if(!c||items.length>=limit){ok(items);return;}
+              items.push({path:c.key.slice(8),dag:c.value});
+              c.continue();
+            };
+          }));
+        },
+        devicePointerGet:path=>get('metadata','devptr:'+path),
+        async devicePointerList({prefix='',after=null,limit=200,signal}={}){
+          signal?.throwIfAborted();
+          const base='devptr:'+prefix;
+          const range=after!==null&&after!==undefined
+            ?IDBKeyRange.bound('devptr:'+after,base+'\uffff',true,false)
+            :IDBKeyRange.bound(base,base+'\uffff');
+          return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
+            const items=[];
+            const r=s('metadata').openCursor(range);
+            r.onerror=()=>no(r.error);
+            r.onsuccess=()=>{
+              if(signal?.aborted){no(signal.reason);return;}
+              const c=r.result;
+              if(!c||items.length>=limit){ok(items);return;}
+              items.push({path:c.key.slice(7),pointer:c.value});
+              c.continue();
+            };
+          }));
+        },
+        devicePointerPut:(path,pointer)=>transact(['metadata'],'readwrite',s=>s('metadata').put(pointer,'devptr:'+path)),
+        devicePointerDelete:path=>transact(['metadata'],'readwrite',s=>s('metadata').delete('devptr:'+path)),
+        deviceIdentityGet:()=>get('metadata','device:identity'),
+        deviceIdentityPut:info=>transact(['metadata'],'readwrite',s=>s('metadata').put(info,'device:identity')),
         outboxDelete:id=>transact(['metadata'],'readwrite',s=>s('metadata').delete('outbox:'+id)),
         // Attempt metadata is attached to the exact journal token. An old
         // retry cannot replace a newer edit or resurrect an erased record.
@@ -410,7 +462,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
 
-        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[],erasedRooms=[]}){
+        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[],erasedRooms=[],fileUpdates=[],eraseFileMeta=[],ackRecord=null}){
           return transact(stores,'readwrite',async s=>{
             const old=(await request(s('metadata').get('state')))??initial();
             if(old.generation!==expected){
@@ -423,10 +475,16 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
             const checkedRooms=new Set();
             for(const [key,value] of changes){
               if(value===null)continue;
-              const [kind,room]=key.split('/');
-              if((kind!=='chat'&&kind!=='agents')||!room||checkedRooms.has(room))continue;
-              checkedRooms.add(room);
-              if(await request(metaStore.get('erased-room:'+room)))throw Object.assign(Error('Room was permanently erased'),{code:'ROOM_ERASED'});
+              const parts=key.split('/');
+              const [kind,room]=parts;
+              if((kind==='chat'||kind==='agents')&&room&&!checkedRooms.has(room)){
+                checkedRooms.add(room);
+                if(await request(metaStore.get('erased-room:'+room)))throw Object.assign(Error('Room was permanently erased'),{code:'ROOM_ERASED'});
+              }
+              if(await request(metaStore.get('erased-path:'+key)))throw Object.assign(Error('Path was permanently erased'),{code:'PATH_ERASED'});
+              for(let i=1;i<parts.length;i++){
+                if(await request(metaStore.get('erased-path:'+parts.slice(0,i).join('/')+'/')))throw Object.assign(Error('Path was permanently erased'),{code:'PATH_ERASED'});
+              }
             }
             for(const [key,value] of changes){
               if(/^agents\/[^/]+$/.test(key)){
@@ -468,11 +526,38 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
               const id='record:'+key;
               metaStore.put({id,kind:'record',path:'virtual path/'+key,hash,token:crypto.randomUUID(),state:'queued',createdAt:Date.now()},'outbox:'+id);
             }
+            for(const [relPath,update] of fileUpdates){
+              if(update.dag!==undefined){
+                if(update.dag===null)metaStore.delete('filedag:'+relPath);
+                else metaStore.put(update.dag,'filedag:'+relPath);
+              }
+              if(update.pointer!==undefined){
+                if(update.pointer===null)metaStore.delete('devptr:'+relPath);
+                else metaStore.put(update.pointer,'devptr:'+relPath);
+              }
+            }
+            for(const selector of eraseFileMeta){
+              for(const pfx of ['filedag:','devptr:']){
+                const target=pfx+selector;
+                if(!selector.endsWith('/'))metaStore.delete(target);
+                else await new Promise((ok,no)=>{
+                  const r=metaStore.openKeyCursor(IDBKeyRange.lowerBound(target));
+                  r.onerror=()=>no(r.error);
+                  r.onsuccess=()=>{const c=r.result;if(!c||!String(c.key).startsWith(target)){ok();return;}metaStore.delete(c.key);c.continue();};
+                });
+              }
+            }
+            if(ackRecord){
+              const oKey='outbox:'+ackRecord.id;
+              const oldOutbox=await request(metaStore.get(oKey));
+              if(oldOutbox?.token===ackRecord.token)metaStore.delete(oKey);
+            }
             for(const key of eraseRecords)metaStore.delete('outbox:record:'+key);
             for(const room of erasedRooms)metaStore.put(true,'erased-room:'+room);
             // Tombstones also cover already-absent records (hash=null in the
             // journal). Delete by the authorized key range in this same transaction.
             for(const selector of eraseRecordSelectors){
+              metaStore.put(true,'erased-path:'+selector);
               const prefix='outbox:record:'+selector;
               if(!selector.endsWith('/'))metaStore.delete(prefix);
               else await new Promise((ok,no)=>{

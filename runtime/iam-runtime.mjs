@@ -149,7 +149,10 @@ export function createIamRuntime({
         chatWindowSize:p.values.chatWindowSize,
         storageOutboxMaxRetries:p.values.storageOutboxMaxRetries,
         storageOutboxBaseMs:p.values.storageOutboxBaseMs,
-        localCacheWarningMB:p.values.localCacheWarningMB
+        localCacheWarningMB:p.values.localCacheWarningMB,
+        storagePointerPlanSeconds:p.values.storagePointerPlanSeconds,
+        storageSyncMaxParallelVPs:p.values.storageSyncMaxParallelVPs,
+        storageForceMaxFiles:p.values.storageForceMaxFiles
       };
     }:dbObserved(c.id);
     registry.register(c,c.id==='database.runtime.configure'&&handler?async(args,ctx)=>{const v=await handler(args,ctx);refreshEpoch++;refreshAt=0;try{applyPolicy(v);}catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}return v;}:handler);
@@ -245,8 +248,12 @@ export function createIamRuntime({
       }
       if(id.startsWith('storage.')){
         const scopes=Array.isArray(principal?.scopes)?principal.scopes:[];
-        const needed=id==='storage.account.usage'||id==='storage.index.page'||id==='storage.scope.head'||id==='storage.manifest.read'||id==='storage.file.download'||id==='storage.job.status'||id==='storage.job.list'
-          ?'storage.read':'storage.write';
+        const readIds=new Set([
+          'storage.account.usage','storage.index.page','storage.scope.head','storage.manifest.read',
+          'storage.file.download','storage.file.branches','storage.file.latest','storage.pointer.get',
+          'storage.pointer.op.status','storage.device.list','storage.job.status','storage.job.list'
+        ]);
+        const needed=readIds.has(id)?'storage.read':'storage.write';
         if(!scopes.includes(needed)){
           throw Object.assign(Error('Missing required storage delegation scope: '+needed),{code:'PERMISSION_DENIED'});
         }

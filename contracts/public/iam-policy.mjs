@@ -22,7 +22,8 @@ export const runtimePolicyDefaults=Object.freeze({
   localStorageWarningPercent:80,localRoomCacheLimit:4,
   storageUserQuotaGB:5,storageMember1QuotaGB:10,storagePageSize:50,storageConcurrency:4,
   chatWindowSize:30,storageMaxDirectBytes:67108864,storageOutboxMaxRetries:8,storageOutboxBaseMs:1000,
-  storageReplayHorizonHours:24,storageDeletedRetentionHours:24,storagePerPrincipalMaxActive:4,storageLruBatchMs:5000,localCacheWarningMB:256
+  storageReplayHorizonHours:24,storageDeletedRetentionHours:24,storagePerPrincipalMaxActive:4,storageLruBatchMs:5000,localCacheWarningMB:256,
+  storagePointerPlanSeconds:300,storageSyncMaxParallelVPs:4,storageForceMaxFiles:1024
 });
 export const runtimePolicyFields=Object.freeze([
   ['iamConcurrency',1,8192,'IAM admission per edge instance'],
@@ -77,5 +78,8 @@ export const runtimePolicyFields=Object.freeze([
   ['storagePerPrincipalMaxActive',1,64,'Per-principal bounded storage concurrency fairness cap'],
   ['storageLruBatchMs',500,60000,'Batched LRU access-time flush interval (ms)'],
   ['localCacheWarningMB',16,4096,'Local IndexedDB cache buildup warning threshold (MiB)'],
+  ['storagePointerPlanSeconds',60,1800,'Device/account pointer preview plan lifetime (seconds)'],
+  ['storageSyncMaxParallelVPs',1,32,'Bounded parallel independent virtual path sync workers'],
+  ['storageForceMaxFiles',1,4096,'Maximum materialized files per atomic force-sync transaction'],
   ['uiProgressDelayMs',100,750,'UI progress display threshold']
 ].map(([key,min,max,description])=>Object.freeze({key,value:runtimePolicyDefaults[key],min,max,description})));

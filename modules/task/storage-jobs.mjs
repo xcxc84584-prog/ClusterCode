@@ -70,6 +70,11 @@ export function createStorageJobRunner({
             const saved=await save('pending_devices',{...cp,deleteKeys:[]},outcome);
             results.push({id:job.id,kind:job.kind,state:saved.state});continue;
           }
+        }else if(job.kind==='retention_purge'){
+          outcome=await call('storage.retention.purge',{
+            accountId:job.principalId??undefined,
+            retentionHours:cp.retentionHours??policy().storageDeletedRetentionHours??defaults.storageDeletedRetentionHours
+          },ctx);
         }else if(job.kind==='bulk_recover'){
           fail('UNSUPPORTED_JOB','Recovery requires verified backup material');
         }else{

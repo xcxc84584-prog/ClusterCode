@@ -22,7 +22,8 @@ const runtimeOwners={
  storagePageSize:'storage',storageConcurrency:'storage',chatWindowSize:'storage',
  storageMaxDirectBytes:'storage',storageOutboxMaxRetries:'storage',storageOutboxBaseMs:'storage',
  storageReplayHorizonHours:'storage',storageDeletedRetentionHours:'storage',storagePerPrincipalMaxActive:'storage',
- storageLruBatchMs:'storage',localCacheWarningMB:'storage'
+ storageLruBatchMs:'storage',localCacheWarningMB:'storage',
+ storagePointerPlanSeconds:'storage',storageSyncMaxParallelVPs:'storage',storageForceMaxFiles:'storage'
 };
 const baseResetTargets=[
  ...iamPolicyFields.map(f=>({id:'parameter.iam.policy.'+f.key.toLowerCase(),module:'iam',key:f.key,value:f.value,group:'iam'})),

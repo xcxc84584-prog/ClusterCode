@@ -11,7 +11,10 @@ export function createPublicConfig({enabled=false,fetcher=globalThis.fetch}={}){
     ['chatWindowSize',5,200],
     ['storageOutboxMaxRetries',1,32],
     ['storageOutboxBaseMs',100,30000],
-    ['localCacheWarningMB',16,4096]
+    ['localCacheWarningMB',16,4096],
+    ['storagePointerPlanSeconds',60,1800],
+    ['storageSyncMaxParallelVPs',1,32],
+    ['storageForceMaxFiles',1,4096]
   ];
   let current={
     revision:-1,
@@ -23,7 +26,10 @@ export function createPublicConfig({enabled=false,fetcher=globalThis.fetch}={}){
     chatWindowSize:defaults.chatWindowSize,
     storageOutboxMaxRetries:defaults.storageOutboxMaxRetries,
     storageOutboxBaseMs:defaults.storageOutboxBaseMs,
-    localCacheWarningMB:defaults.localCacheWarningMB
+    localCacheWarningMB:defaults.localCacheWarningMB,
+    storagePointerPlanSeconds:defaults.storagePointerPlanSeconds,
+    storageSyncMaxParallelVPs:defaults.storageSyncMaxParallelVPs,
+    storageForceMaxFiles:defaults.storageForceMaxFiles
   };
   let inflight,interval;
   async function refresh(){

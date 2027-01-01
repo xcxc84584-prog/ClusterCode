@@ -338,7 +338,7 @@ export function mountApp({
   }
   function syncRoomBackground(id){
     const model=localStorageModel,epoch=storageEpoch;
-    if(!model||!authEnabled||!['user','member'].includes(auth.getIdentity()?.type)||id===null||backgroundRooms.has(id)||retiredRoomIds.has(id))return;
+    if(!model||(!model.cloudEnabled?.()&&model.folderStatus?.().state!=='mounted')||!authEnabled||!['user','member'].includes(auth.getIdentity()?.type)||id===null||backgroundRooms.has(id)||retiredRoomIds.has(id))return;
     const pending=model.syncRoom(id,{limit:globalConfig.snapshot().chatWindowSize,onRecord:(value,messageId)=>{
       if(epoch!==storageEpoch||model!==localStorageModel||!loadedRooms.has(id)||retiredRoomIds.has(id)||!agents.get(id))return;
       importingRoom=true;
@@ -364,7 +364,7 @@ export function mountApp({
     backgroundRooms.set(id,pending);
   }
   function syncCloudDirectory(model,identity,epoch){
-    if(!authEnabled||!['user','member'].includes(identity?.type)||!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(identity.id))||globalThis.navigator?.onLine===false)return;
+    if(!authEnabled||!['user','member'].includes(identity?.type)||!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(identity.id))||(!model.cloudEnabled?.()&&model.folderStatus?.().state!=='mounted')||(globalThis.navigator?.onLine===false&&model.folderStatus?.().state!=='mounted'))return;
     directoryAbort?.abort();
     const controller=directoryAbort=new AbortController();
     const cloud=createCloudStorageClient({identityId:identity.id});
@@ -1168,7 +1168,7 @@ export function mountApp({
     // Account boundary still requires isolation. Membership/display updates
     // for the same principal must not wipe local draft/attachments.
     if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
-      ++storageEpoch;++navigationEpoch;
+      ++storageEpoch;++navigationEpoch;accountData.closeStorageDialog();
       directoryAbort?.abort();directoryAbort=null;backgroundRooms=new Map();
       draftWorkMode=false;retiredRoomIds.clear();persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
       libraryIndexCache=new Map();libraryIndexPending=new Set();
@@ -1183,7 +1183,12 @@ export function mountApp({
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
-  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readSyncStatus:()=>cloudSyncStatus&&cloudSyncStatus.state!=='idle'?cloudSyncStatus:cloudDirectoryStatus??cloudSyncStatus,loadData:authEnabled?({identityId,signal})=>createCloudStorageClient({identityId}).usage({signal}):undefined,setLru:authEnabled?(identityId,enabled,signal)=>createCloudStorageClient({identityId}).setLru(enabled,{signal}):undefined});
+  const accountData=createAccountDataUI({t,locale:()=>lang,storageModel:()=>localStorageModel,
+    onStorageChanged:model=>{
+      if(model!==localStorageModel)return;
+      if(!model.cloudEnabled()){directoryAbort?.abort();cloudDirectoryStatus=null;cloudSyncStatus=null;accountData.syncChanged();}
+      syncCloudDirectory(model,auth.getIdentity(),storageEpoch);
+    },identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readSyncStatus:()=>cloudSyncStatus&&cloudSyncStatus.state!=='idle'?cloudSyncStatus:cloudDirectoryStatus??cloudSyncStatus,loadData:authEnabled?({identityId,signal})=>createCloudStorageClient({identityId}).usage({signal}):undefined,setLru:authEnabled?(identityId,enabled,signal)=>createCloudStorageClient({identityId}).setLru(enabled,{signal}):undefined});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');
@@ -1350,11 +1355,20 @@ export function mountApp({
     const identity=auth.getIdentity();
     if(authEnabled&&(!identity||auth.isBlocked()))return;
     const scope=authEnabled?identity.id:'static-preview';
-    hydrating=true;const epoch=storageEpoch;let model;
+    hydrating=true;const epoch=storageEpoch;let model,folderPrompt=false;
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:['idle','partial'].includes(status.state)&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:data=>{if(epoch===storageEpoch){if(data?.kind==='erase')void receiveRoomErasure(data,model,epoch);else{externalChange=true;storageNotice();}}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{onCloudPreference:enabled=>{
+        if(epoch!==storageEpoch||localStorageModel!==model)return;
+        if(!enabled){directoryAbort?.abort();cloudDirectoryStatus=null;cloudSyncStatus=null;}
+        accountData.refresh();
+        if(enabled)syncCloudDirectory(model,auth.getIdentity(),epoch);
+      },onFolderState:status=>{
+        if(epoch!==storageEpoch)return;
+        if(status.needsPrompt){if(localStorageModel===model&&model)accountData.folderPermissionLost();else folderPrompt=true;}
+        if(localStorageModel===model&&model){accountData.refresh();if(status.state==='mounted')syncCloudDirectory(model,auth.getIdentity(),epoch);}
+      },cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:['idle','partial'].includes(status.state)&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:data=>{if(epoch===storageEpoch){if(data?.kind==='erase')void receiveRoomErasure(data,model,epoch);else{externalChange=true;storageNotice();}}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='SAVED'||state==='ERROR'){storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
       },onEvent:(event,details)=>logger.emit(event,{},details)});
@@ -1371,7 +1385,8 @@ export function mountApp({
       libraryIndexCache=new Map();libraryIndexPending=new Set();
       importRoomWindow(initialId,firstWin);
       agentId=initialId;
-      storageReady=true;render();
+      storageReady=true;render();accountData.refresh();
+      if(folderPrompt)accountData.folderPermissionLost();
       if(authEnabled){syncCloudDirectory(model,auth.getIdentity(),epoch);}
     }catch(error){if(model&&model!==localStorageModel)await model.close().catch(()=>{});if(epoch===storageEpoch){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;storageError=error?.code??error?.name??'ERROR';storageNotice();logger.emit('storage.read',{}, {outcome:'failed'});}}
     finally{hydrating=false;if(epoch!==storageEpoch&&auth.getIdentity()&&!auth.isBlocked())void initializeStorage();}

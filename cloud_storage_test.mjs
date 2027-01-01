@@ -272,7 +272,7 @@ test('block CAS, retry, account isolation, history, snapshot expiry, quota and i
   const a=await h['storage.block.commit'](args,ctx);
   assert.deepEqual(await h['storage.block.commit'](args,ctx),a);
   assert.equal(f.objects.size,1);
-  assert.deepEqual((await h['storage.scope.head']({path},ctx)).head,{revision:a.revision,hash,size:4});
+  assert.deepEqual((await h['storage.scope.head']({path},ctx)).head,{revision:a.revision,hash,size:4,branchId:'main'});
   assert.equal((await h['storage.scope.head']({path},{actor:other})).head,null);
   await assert.rejects(h['storage.block.read']({path},{actor:other}),e=>e.code==='NOT_FOUND');
   await assert.rejects(h['storage.block.commit']({...args,id:crypto.randomUUID()},ctx),e=>e.code==='REVISION_CONFLICT');
@@ -477,7 +477,7 @@ test('sAPI/mAPI switching, storage delegation scopes, provider switch/probe, and
   await assert.rejects(rt.invokeExtension({kind:'extension',id:user.id,type:'user',grants:['storage.lru.set'],scopes:['storage.read']},'storage.lru.set',{enabled:false}),e=>e.code==='PERMISSION_DENIED');
 
   // Admin reset lists storage module targets including parameters & providers.
-  const resetList=await rt.invoke('diagnosis.reset.list',{module:['storage']},adminCtx);
+  const resetList=await rt.invoke('diagnosis.reset.list',{module:['storage'],limit:100},adminCtx);
   assert.ok(resetList.items.some(i=>i.id==='storage.provider.storage.objects'));
   assert.ok(resetList.items.some(i=>i.id==='parameter.runtime.edge.chatwindowsize'));
 });
