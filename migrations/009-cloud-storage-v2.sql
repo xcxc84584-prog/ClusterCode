@@ -181,7 +181,7 @@ BEGIN
       RETURN 'OPERATION_CONFLICT';
     END IF;
     IF b.state = 'committed' THEN RETURN 'committed'; END IF;
-    RETURN CASE WHEN b.state = 'aborted' THEN 'OPERATION_EXPIRED' ELSE 'OPERATION_PENDING' END;
+    RETURN CASE WHEN b.state = 'reserved' AND b.expires_at > now() THEN 'OPERATION_PENDING' ELSE 'OPERATION_EXPIRED' END;
   END IF;
   SELECT revision INTO h FROM cc_storage_head WHERE principal_id = p_owner AND path = p_path;
   IF h IS DISTINCT FROM p_parent THEN RETURN 'REVISION_CONFLICT'; END IF;
@@ -628,6 +628,57 @@ BEGIN
     'deleteKeys', unreferenced_keys,
     'pendingDevices', pending_devs
   );
+END $$;
+
+-- Current canonical tombstone descriptors only. A newer restored head cancels
+-- eligibility automatically. The account lock serializes opt-out/restore/purge.
+CREATE INDEX IF NOT EXISTS cc_storage_deleted_descriptor_due
+  ON cc_storage_block(committed_at,principal_id,path)
+  WHERE state='committed' AND hash='8ee4f0df3ee75f6bc9365eb02a064c1231dda04b8dc89d62d00bcc1d7d6f1b18';
+
+CREATE OR REPLACE FUNCTION cc_storage_purge_due(p_limit integer)
+RETURNS integer LANGUAGE plpgsql AS $$
+DECLARE
+  candidate RECORD;
+  account_row cc_storage_account%ROWTYPE;
+  targets jsonb;
+  plan_id uuid;
+  job_id uuid;
+  result jsonb;
+  count_purged integer := 0;
+  retention_hours integer;
+BEGIN
+  SELECT COALESCE((settings->>'storageDeletedRetentionHours')::integer,24)
+    INTO retention_hours FROM cc_runtime_policy WHERE singleton;
+  retention_hours := GREATEST(1,LEAST(720,COALESCE(retention_hours,24)));
+  FOR candidate IN
+    SELECT b.principal_id,b.path,b.revision
+    FROM cc_storage_block b
+    JOIN cc_storage_head h ON h.principal_id=b.principal_id AND h.path=b.path AND h.revision=b.revision
+    JOIN cc_storage_account a ON a.principal_id=b.principal_id
+    WHERE b.state='committed' AND b.hash='8ee4f0df3ee75f6bc9365eb02a064c1231dda04b8dc89d62d00bcc1d7d6f1b18'
+      AND b.committed_at<=now()-make_interval(hours=>retention_hours)
+      AND a.lru_enabled
+      AND (b.path ~ '^agents/[^/]+$' OR b.path ~ '^chat/[^/]+/(messages|files)/[^/]+$')
+    ORDER BY b.committed_at,b.principal_id,b.path
+    LIMIT GREATEST(1,LEAST(200,p_limit))
+  LOOP
+    SELECT * INTO account_row FROM cc_storage_account WHERE principal_id=candidate.principal_id FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND OR NOT account_row.lru_enabled THEN CONTINUE; END IF;
+    IF NOT EXISTS(SELECT 1 FROM cc_storage_head WHERE principal_id=candidate.principal_id AND path=candidate.path AND revision=candidate.revision) THEN CONTINUE; END IF;
+    -- Match exact paths, never a sibling or a user-supplied wildcard.
+    targets := jsonb_build_array(candidate.path,candidate.path||'/.parts/');
+    IF starts_with(candidate.path,'agents/') THEN
+      targets := targets||jsonb_build_array('chat/'||split_part(candidate.path,'/',2)||'/');
+    END IF;
+    plan_id := gen_random_uuid(); job_id := gen_random_uuid();
+    INSERT INTO cc_storage_delete_plan(id,principal_id,generation,paths,preview,expires_at)
+      VALUES(plan_id,candidate.principal_id,account_row.generation,targets,'{}'::jsonb,now()+interval '1 minute');
+    result := cc_storage_delete_commit(candidate.principal_id,plan_id,job_id,NULL,targets);
+    IF result->>'state' IN ('completed','pending_devices') THEN count_purged := count_purged+1;
+    ELSE DELETE FROM cc_storage_delete_plan WHERE id=plan_id; END IF;
+  END LOOP;
+  RETURN count_purged;
 END $$;
 
 CREATE OR REPLACE FUNCTION cc_storage_delete_ack(

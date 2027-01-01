@@ -319,6 +319,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  return {
   stage,stageDeletes,flush,readAll,readIndex,readPage,
   roomRetired:async id=>Boolean(await it.get('metadata','erased-room:'+encodeURIComponent(id))),
+  roomLogicallyDeleted:async id=>Boolean(await it.get('metadata','deleted-room:'+encodeURIComponent(id))),
   async acceptRoomErasure(encodedIds){
     // A confirmed permanent erase rewrites retained history. A different
     // open tab must not fork from the retired HEAD or re-stage the room.
@@ -342,10 +343,43 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     // Materialization only updates the exact local revision observed before
     // downloading; concurrent edits remain journaled and are not overwritten.
     await flush();
-    const [kind,id]=key.split('/');if((kind==='agents'||kind==='chat')&&await it.get('metadata','erased-room:'+id))return false;
+    const [kind,id]=key.split('/');if((kind==='agents'||kind==='chat')&&(await it.get('metadata','erased-room:'+id)||await it.get('metadata','deleted-room:'+id)))return false;
     const current=(await it.state({keys:[key]})).refs.get(key)??null;
     if(pending.has(key)||current!==expectedHash||current===null&&value===null||await it.get('metadata','outbox:record:'+key))return false;
+    if(kind==='agents'&&value===null){
+      // Hide the complete local room when its remote directory descriptor is deleted.
+      // Do not publish deletions back to cloud or discard version history.
+      const refs=await readIndex({prefix:'chat/'+id+'/'});
+      for(const k of refs.keys()){
+        if(pending.has(k)||await it.get('metadata','outbox:record:'+k))return false;
+      }
+      for(const k of refs.keys()){remoteKeys.add(k);pending.set(k,null);}
+    }
     remoteKeys.add(key);pending.set(key,value);dirty();await flush();return true;
+  },
+  async hasRemoteBranch(revisionId){return Boolean((await it.state({metadataOnly:true})).meta.branches['cloud-'+revisionId]);},
+  async preserveRemoteBranch(revisionId,records,{signal}={}){
+    if(!/^[a-f0-9]{64}$/.test(revisionId))throw error('INVALID_BRANCH');
+    const id='cloud-'+revisionId;
+    await flush();
+    for(let attempt=0;attempt<4;attempt++){
+      signal?.throwIfAborted();
+      const {meta,refs}=await it.state({keys:[...records.keys()]});
+      if(meta.branches[id])return false;
+      const values=new Map(),blobs=new Map(),target=new Map(refs);
+      for(const [key,value] of records){
+        const [kind,room]=key.split('/');
+        if((kind==='chat'||kind==='agents')&&(await it.get('metadata','erased-room:'+room)||await it.get('metadata','deleted-room:'+room)))return false;
+        if(value===null){target.delete(key);continue;}
+        const prepared=await prepareValue(value,{signal});target.set(key,prepared.hash);values.set(prepared.hash,prepared.data);
+        for(const [hash,blob] of prepared.blobs)blobs.set(hash,blob);
+      }
+      const changes=difference(refs,target);if(!changes.length)return false;
+      const node=await revision(meta.head,changes,{branch:id});
+      const next=structuredClone(meta);next.branches[id]={head:node.hash,state:'ACTIVE'};
+      try{await it.apply(meta.generation,{meta:next,versions:[node],values:[...values],blobs:[...blobs]});event('storage.conflict.preserved',Date.now());return true;}
+      catch(e){if(e.code!=='REVISION_CONFLICT'||attempt===3)throw e;}
+    }
   },
   indexPage:options=>it.indexPage?it.indexPage(options):Promise.resolve({generation:0,head:null,rows:[],hasMore:false,nextCursor:null}),
   rebuildRoomIndex:(prefix,options)=>it.rebuildRoomIndex?it.rebuildRoomIndex(prefix,options):Promise.resolve(0),

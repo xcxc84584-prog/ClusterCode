@@ -573,6 +573,10 @@ test('record coordinator transfers large attachment chunks and cold-loads only t
     assert.equal(dst.values.get('chat/r/messages/m2').value.text,'newer');
     assert.equal((await b.window('r',{limit:1,before:'older'})).hasMore,false);
     assert.equal(dst.values.get('chat/r/messages/m1').value.text,'older');
+    reads.length=0;
+    await b.directory();
+    await b.window('r',{limit:2});
+    assert.equal(reads.length,0,'unchanged canonical records must not download history or attachment payloads');
   }finally{await b.close();}
 });
 
@@ -701,4 +705,33 @@ test('PATH_ERASED: completed fences retire absent descriptors, preserve live dat
     const n=attempts.length;
     await sync.flush({manual:true});assert.equal(attempts.length,n);
   }finally{await sync.close();}
+});
+
+
+test('reload resumes an already reserved delete operation without creating another reservation',async()=>{
+  const f=fixture(),origin='https://cluster.example',ledger=new Map();
+  const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:user}:f.handlers[id](args,ctx)});
+  const request=async(url,init)=>gateway(new Request(origin+url,{...init,headers:{...init.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  const realReserve=f.metadata.reserve.bind(f.metadata);
+  let interrupted=false;
+  f.metadata.reserve=async(owner,row)=>{
+    const state=await realReserve(owner,row);
+    if(interrupted&&state==='reserved'){interrupted=false;throw Object.assign(Error('lost after reservation'),{code:'OUTCOME_UNKNOWN'});}
+    return state;
+  };
+  const openTrans=async()=>({close(){},async syncGet(k){return structuredClone(ledger.get(k));},async syncCAS(k,g,row){assert.equal(ledger.get(k)?.generation??0,g);ledger.set(k,{...structuredClone(row),generation:g+1});}});
+  const create=()=>createBlockSync(user.id,{openTrans,fetcher:request});
+  const key='virtual path/agents/room-reload';
+  let sync=await create();
+  await sync.write(key,new TextEncoder().encode('{"version":1,"deleted":true}'));
+  interrupted=true;
+  await assert.rejects(sync.push(key),{code:'OUTCOME_UNKNOWN'});
+  const operation=ledger.get(key).pending.id;
+  assert.ok(operation);assert.ok((await f.metadata.usage(user.id)).reservedBytes>0);
+  sync.close();sync=await create();
+  assert.equal((await sync.push(key)).state,'committed');
+  assert.equal(ledger.get(key).pending,null);
+  assert.equal((await f.metadata.usage(user.id)).reservedBytes,0);
+  assert.equal(f.objects.size,1);
+  sync.close();
 });

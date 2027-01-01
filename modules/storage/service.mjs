@@ -328,7 +328,8 @@ export function createStorageService({
         prunedAborted=await db(s=>s.pruneAborted(hours,ctx),ctx);
         if(typeof store.ensureOrphanJob==='function')await db(s=>s.ensureOrphanJob(hours,ctx),ctx);
       }
-      return {configured:true,processed,failed,directCleaned,prunedAborted};
+      const purged=typeof store?.purgeDue==='function'?await db(s=>s.purgeDue(limit,ctx),ctx):0;
+      return {configured:true,processed,failed,directCleaned,prunedAborted,purged};
     },
 
     'storage.reconcile.orphans':async({prefix='accounts/',cursor=null,limit=100},ctx)=>{
@@ -434,7 +435,7 @@ export function createStorageService({
           state=await db(s=>s.reserve(owner,row,ctx),ctx);
         }
         if(state==='committed')return {revision,state};
-        if(state!=='reserved')fail(state??'STORAGE_UNAVAILABLE','Storage reservation rejected');
+        if(state!=='reserved'&&state!=='OPERATION_PENDING')fail(state??'STORAGE_UNAVAILABLE','Storage reservation rejected');
         try{
           await objectStore(o=>o.put(blockKey(owner,id),bytes),ctx);
           const result=await db(s=>s.commit(owner,id,ctx),ctx);

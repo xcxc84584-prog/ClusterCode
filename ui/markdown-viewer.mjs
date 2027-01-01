@@ -1,6 +1,6 @@
 import {UI,$,esc,icon} from './components.mjs';
 import {isMarkdown} from './markdown-index.mjs';
-import {loadMarkdown,renderMarkdown} from './markdown.mjs';
+import {loadMarkdown,renderMarkdown,hydrateMermaid} from './markdown.mjs';
 import {mountMarkdownCopy} from './markdown-copy.mjs';
 import {scanDocumentMatches,clearDocumentMatches} from './markdown-viewer-search.mjs';
 import {downloadLocal} from './message-ui.mjs';
@@ -39,7 +39,7 @@ export async function openMarkdownFile(file,{t,logger,toast,back,save,locale='zh
     function render(){
       if(rendered===sourceEl.value)return;
       const priorScroll=panel.scrollTop;
-      body.innerHTML=renderMarkdown(sourceEl.value,lib);mountMarkdownCopy(body,{t,toast});panel.replaceChildren();rendered=sourceEl.value;currentHeading=null;
+      body.innerHTML=renderMarkdown(sourceEl.value,lib);mountMarkdownCopy(body,{t,toast});void hydrateMermaid(body);panel.replaceChildren();rendered=sourceEl.value;currentHeading=null;
       const roots=[],stack=[];
       for(const heading of body.querySelectorAll('h1,h2,h3,h4,h5,h6')){
         const level=Number(heading.tagName[1]),node={level,heading,children:[]};

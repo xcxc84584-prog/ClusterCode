@@ -29,7 +29,7 @@ const composition={
 };
 export function allowed(from,to){
   const a=owner(from),b=owner(to);
-  if(from==='ui/markdown.mjs'&&['vendor/marked.mjs','vendor/purify.mjs','vendor/katex.mjs'].includes(to))return true;
+  if(from==='ui/markdown.mjs'&&['vendor/marked.mjs','vendor/purify.mjs','vendor/katex.mjs','vendor/mermaid.esm.min.mjs'].includes(to))return true;
   if(!a||!b)return false;
   if(a==='public-contract')return b==='public-contract';
   if(a==='contract')return b==='contract'||b==='public-contract';

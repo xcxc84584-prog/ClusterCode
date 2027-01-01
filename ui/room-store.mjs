@@ -119,6 +119,14 @@ export function createRoomStore({onChange=()=>{}}={}) {
     files: id => Array.from(rooms.get(id)?.filesById.values() ?? []),
     file: (id, fileId) => rooms.get(id)?.filesById.get(fileId),
     append, prependMessages, updateMessages,
+    mergeRemote(id,message,messageId){
+      const room=state(id),old=room.messagesById.get(messageId);
+      if(message){const ids=(message.files??[]).map(f=>f.id);if(new Set(ids).size!==ids.length||ids.some(fid=>room.fileOwners.has(fid)&&room.fileOwners.get(fid)!==messageId))return;}
+      if(old)this.removeMessages(id,new Set([messageId]));
+      if(message)prependMessages(id,[message]);
+      room.messages.sort((a,b)=>(a.timestamp??a.persistOrder)-(b.timestamp??b.persistOrder)||String(a.id).localeCompare(String(b.id)));
+      room.positions.clear();room.messages.forEach((m,index)=>room.positions.set(m.id,index));
+    },
     windowState:id=>Object.freeze({...state(id).window}),
     setWindowState(id,patch){const room=state(id);room.window={...room.window,...patch};},
     removeMessages(id, ids) {

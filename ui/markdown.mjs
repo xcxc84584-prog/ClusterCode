@@ -2,7 +2,7 @@
 // Keep source as Markdown; all untrusted markup crosses the sanitizer once.
 import {protectMath,restoreMath} from './markdown-math.mjs';
 import {markdownTokens} from './markdown-syntax.mjs';
-import {protectSvg,decorateSvg} from './markdown-svg.mjs';
+import {protectSvg,decorateSvg,svgImageSource} from './markdown-svg.mjs';
 import {mountMarkdownCopy} from './markdown-copy.mjs';
 const limits=Object.freeze({maxSvgChars:2097152,maxSvgNodes:20000,maxSource:2097152,cacheChars:2097152});
 let pending;
@@ -84,4 +84,38 @@ export async function hydrateMarkdown(host,{onResult=()=>{},onResize=()=>{},t,to
     }
     onResult(ok);onResize();
   }catch{for(const n of nodes)n.dataset.mdState='fallback';onResult(false);}
+}
+
+
+// Render only mounted fenced diagrams; keep source as fallback on invalid syntax.
+// Never invoke Mermaid's bindFunctions or mount its SVG as live document markup.
+let diagramLibrary,diagramQueue=Promise.resolve(),diagramId=0;
+export function hydrateMermaid(host,{onResize=()=>{}}={}){
+  const nodes=[...host.querySelectorAll('pre code.language-mermaid')].filter(n=>!n.dataset.diagramState);
+  if(!nodes.length)return Promise.resolve();
+  for(const n of nodes)n.dataset.diagramState='queued';
+  const run=async()=>{
+    if(!nodes.some(n=>n.isConnected))return;
+    try{
+      diagramLibrary??=import('../vendor/mermaid.esm.min.mjs').then(({default:mermaid})=>{
+        mermaid.initialize({startOnLoad:false,securityLevel:'strict',htmlLabels:false,maxTextSize:65536,maxEdges:500,suppressErrorRendering:true});
+        return mermaid;
+      }).catch(e=>{diagramLibrary=null;throw e;});
+      const mermaid=await diagramLibrary;
+      for(const code of nodes){
+        if(!code.isConnected)continue;
+        const source=code.textContent;
+        if(source.length>65536||/%%\s*\{|^\s*---\s*$/m.test(source)){code.dataset.diagramState='fallback';continue;}
+        try{
+          const {svg}=await mermaid.render('cc-diagram-'+(++diagramId),source);
+          const src=svgImageSource(svg,limits);
+          if(!src||!code.isConnected)continue;
+          const image=document.createElement('img');image.src=src;image.alt='Mermaid diagram';image.className='md-mermaid';image.style.maxWidth='100%';
+          code.closest('pre').before(image);code.dataset.diagramState='ready';code.closest('pre').hidden=true;onResize();
+        }catch{code.dataset.diagramState='fallback';}
+      }
+    }catch{for(const code of nodes)code.dataset.diagramState='fallback';}
+  };
+  diagramQueue=diagramQueue.then(run,run);
+  return diagramQueue;
 }
