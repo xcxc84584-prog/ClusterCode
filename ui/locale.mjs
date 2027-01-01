@@ -149,14 +149,14 @@ const rangeWords={
  es:['Importar archivo UTF-8','Rango anterior','Rango siguiente','Posición en bytes','Ir a la posición','Descargar documento'],
  hi:['UTF-8 फ़ाइल आयात करें','पिछला भाग','अगला भाग','बाइट स्थिति','स्थिति पर जाएँ','दस्तावेज़ डाउनलोड करें']
 };
-const cacheKeys=['localCacheCapacity','localCacheUsed','localCacheEvicted','localCacheAuto','localBackupBytes'];
+const cacheKeys=['localCacheCapacity','localCacheUsed','localCacheEvicted','localCacheAuto','localBackupBytes','localCapacitySetting','localBrowserStorage','localCacheLimitLabel','localUsageDetails'];
 const cacheWords={
- 'zh-TW':['本地資料上限（MB）','IndexedDB 區塊資料','本地淘汰池','自動','有效備份資料'],
- en:['Local Data limit (MB)','IndexedDB block data','Local evicted pool','Auto','Valid backup data'],
- fr:['Limite locale (Mo)','Blocs IndexedDB','Données locales évincées','Auto','Sauvegardes valides'],
- ja:['ローカルデータ上限（MB）','IndexedDB ブロックデータ','退避データプール','自動','有効なバックアップ'],
- es:['Límite local (MB)','Bloques IndexedDB','Datos locales evacuados','Auto','Copias válidas'],
- hi:['स्थानीय डेटा सीमा (MB)','IndexedDB ब्लॉक डेटा','स्थानीय निकासी पूल','स्वतः','मान्य बैकअप डेटा']
+ 'zh-TW':['本地資料上限（MB）','IndexedDB 區塊資料','本地淘汰池','自動','有效備份資料','容量設定（MB）','瀏覽器存儲','本地資料上限','詳細資料'],
+ en:['Local Data limit (MB)','IndexedDB block data','Local evicted pool','Auto','Valid backup data','Capacity (MB)','Browser storage','Local data limit','Details'],
+ fr:['Limite locale (Mo)','Blocs IndexedDB','Données locales évincées','Auto','Sauvegardes valides','Capacité (Mo)','Stockage navigateur','Limite locale','Détails'],
+ ja:['ローカルデータ上限（MB）','IndexedDB ブロックデータ','退避データプール','自動','有効なバックアップ','容量設定（MB）','ブラウザー保存領域','ローカル上限','詳細'],
+ es:['Límite local (MB)','Bloques IndexedDB','Datos locales evacuados','Auto','Copias válidas','Capacidad (MB)','Almacenamiento web','Límite local','Detalles'],
+ hi:['स्थानीय डेटा सीमा (MB)','IndexedDB ब्लॉक डेटा','स्थानीय निकासी पूल','स्वतः','मान्य बैकअप डेटा','क्षमता (MB)','ब्राउज़र स्टोरेज','स्थानीय डेटा सीमा','विवरण']
 };
 export const locales = Object.keys(langs);
 const groups=[

@@ -324,16 +324,17 @@ with sync_playwright() as pw:
     # Actual browser handles are persisted by IndexedDB across reloads.
     folder_context=browser.new_context(viewport={"width":320,"height":720})
     folder_page=folder_context.new_page()
-    folder_page.add_init_script("""() => {
+    folder_page.add_init_script("""(() => {
       window.showDirectoryPicker=async()=> {
         const root=await navigator.storage.getDirectory();
         return root.getDirectoryHandle(window.testFolderName??'repository-a',{create:true});
       };
       Object.defineProperty(FileSystemDirectoryHandle.prototype,'queryPermission',{configurable:true,value:async()=> 'granted'});
       Object.defineProperty(FileSystemDirectoryHandle.prototype,'requestPermission',{configurable:true,value:async()=> 'granted'});
-    }""")
+    })()""")
     folder_page.goto(url+"#account-data")
     expect(folder_page.locator("#globalLoader")).not_to_be_visible()
+    assert "repository-a" in folder_page.evaluate("String(window.showDirectoryPicker)")
     folder_page.locator("#account-local-folder summary").click()
     mount=folder_page.locator("#account-folder-button")
     detach=folder_page.locator("#account-unmount-button")
@@ -362,6 +363,35 @@ with sync_playwright() as pw:
     expect(detach).not_to_be_visible()
     # Neither explicit unbind nor automatic invalidation deletes the data in A.
     assert folder_page.evaluate("""async id=>{const root=await navigator.storage.getDirectory(),a=await root.getDirectoryHandle('repository-a'),app=await a.getDirectoryHandle('ClusterCode-'+id);return !!await app.getFileHandle('mount.json');}""",binding)
+    # The new usage card shows actual metrics, persists the capacity input,
+    # and keeps the details disclosure collapsed by default.
+    folder_page.locator('[data-account-tab="usage"]').click()
+    expect(folder_page.locator(".account-storage-ring")).to_have_count(2)
+    details=folder_page.locator("#account-usage-details")
+    assert not details.evaluate("el=>el.open")
+    expect(folder_page.locator(".account-storage-ring").nth(1).locator(".account-ring-center strong")).to_have_text("—")
+    folder_page.locator("#account-cache-capacity").fill("1000")
+    folder_page.locator("[data-cache-save]").click()
+    expect(folder_page.locator(".account-storage-ring").nth(1)).to_have_attribute("role","progressbar")
+    expect(folder_page.locator("#account-cache-capacity")).to_have_value("1000")
+    details.locator("summary").click()
+    expect(details.locator("dl")).to_be_visible()
+    for i,(language,width,height) in enumerate((("zh-TW",320,720),("en",390,800),("fr",768,900),("ja",1280,720),("es",390,800),("hi",320,720))):
+        folder_page.set_viewport_size({"width":width,"height":height})
+        folder_page.evaluate("""([language,i])=>{localStorage.setItem('cluster-code.ui.lang',JSON.stringify(language));localStorage.setItem('cluster-code.ui.appearance4',JSON.stringify({color:i%2?'#f6f6f6':'#141414',star:i>=3}));}""",[language,i])
+        folder_page.reload()
+        expect(folder_page.locator("#globalLoader")).not_to_be_visible()
+        folder_page.locator('[data-account-tab="usage"]').click()
+        rings=folder_page.locator(".account-storage-ring")
+        expect(rings).to_have_count(2)
+        expect(folder_page.locator("#account-cache-capacity")).to_have_value("1000")
+        boxes=[r.bounding_box() for r in rings.all()]
+        assert abs(boxes[0]["width"]-boxes[1]["width"])<1 and abs(boxes[0]["y"]-boxes[1]["y"])<1,(language,boxes)
+        assert folder_page.locator(".account-local-card").evaluate("el=>el.scrollWidth<=el.clientWidth"),language
+        form=folder_page.locator(".account-local-summary").bounding_box()
+        inputbox=folder_page.locator("#account-cache-capacity").bounding_box()
+        savebox=folder_page.locator("[data-cache-save]").bounding_box()
+        assert inputbox["x"]+inputbox["width"]<=savebox["x"]+1 and savebox["x"]+savebox["width"]<=form["x"]+form["width"]+1
     folder_context.close()
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")

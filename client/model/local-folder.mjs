@@ -82,11 +82,11 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
     }
     await inspect(candidate);if(!live())return {...state};
     const current=await it.getMount();if(!live())return {...state};
-    if(current?.id!==candidate.id||(current?.binding??null)!==(candidate.binding??null)){record=current;return update(record?'checking':picker?'unmounted':'unsupported','MOUNT_CHANGED');}
+    if(current?.id!==candidate.id||(current?.binding??null)!==(candidate.binding??null)){record=current;refreshPending=!!current;return update(record?'checking':picker?'unmounted':'unsupported','MOUNT_CHANGED');}
     if(candidate.owner!==undefined&&!candidate.binding){await publish(candidate,{...candidate,binding:crypto.randomUUID()});}
     if(!live())return {...state};await it.clearMountPrompt(candidate.id);return live()?update(candidate.needsCatalog?'catalog-required':'mounted'):{...state};
    }catch(e){if(!live())return {...state};if(candidate&&damaged(e)){await invalidate(candidate,e);return {...state};}return update('unavailable',code(e));}
-  })();checking=job;try{return await job;}finally{if(checking===job)checking=null;}
+  })();checking=job;try{return await job;}finally{if(checking===job){checking=null;if(refreshPending&&!busy&&!closed){refreshPending=false;void check().catch(()=>{});}}}
  }
  async function bind(adoptOnly=false){
   assertOpen();if(busy)throw fail('MOUNT_BUSY');if(!picker)throw fail('MOUNT_UNSUPPORTED');
