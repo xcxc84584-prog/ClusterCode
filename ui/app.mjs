@@ -65,7 +65,7 @@ export function mountApp({
     onCreated: bindingType => logger.emit('binding.created', {bindingType}),
     onRemoved: bindingType => logger.emit('binding.removed', {bindingType})
   });
-  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false,cloudSyncStatus=null;
+  let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false,cloudSyncStatus=null,cloudDirectoryStatus=null;
   const retiredStorage=new Map();
   let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),olderLoads=new Map(),directoryAbort=null,libraryIndexCache=new Map(),libraryIndexPending=new Set(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
   const storageLabels={
@@ -79,12 +79,8 @@ export function mountApp({
   function storageNotice(){
     const el=$('#storageNotice');if(!persist||!el?.querySelector)return;
     const [fail,changed,retry]=storageLabels[lang]??storageLabels.en;
-    el.hidden=!storageError&&!externalChange&&!retiredError&&!cloudSyncStatus;
-    const status=cloudSyncStatus;
-    const cloudText=status?.state==='paused'
-      ?status.code==='QUOTA_EXCEEDED'?t('syncPausedQuota'):status.code==='REVISION_CONFLICT'?t('syncConflictNotice'):t('accountCloud')+' · '+status.code
-      :status?t('accountCloud')+' · '+t('progress')+(status.total?(' '+status.done+'/'+status.total):''):'';
-    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):externalChange?changed:cloudText;
+    el.hidden=!storageError&&!externalChange&&!retiredError;
+    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):externalChange?changed:'';
     el.querySelector('button').hidden=!storageError&&!retiredError;el.querySelector('button').textContent=retry;
   }
   const agentChanged=(id,value)=>{if(!hydrating)localStorageModel?.agent(id,value);};
@@ -346,9 +342,12 @@ export function mountApp({
     if(!authEnabled||!['user','member'].includes(identity?.type)||!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(identity.id))||globalThis.navigator?.onLine===false)return;
     directoryAbort?.abort();
     const controller=directoryAbort=new AbortController();
-    const cloud=createCloudStorageClient({identityId:identity.id}),progress=inlineProgress.start(t('loading'));
-    void model.syncDirectoryFromCloud(cloud,{signal:controller.signal}).then(result=>{
-      if(epoch!==storageEpoch||controller.signal.aborted||!result?.rooms?.length)return;
+    const cloud=createCloudStorageClient({identityId:identity.id});
+    cloudDirectoryStatus={state:'running',done:0,total:null};accountData.syncChanged();
+    void model.syncDirectoryFromCloud(cloud,{signal:controller.signal,onProgress:done=>{if(epoch===storageEpoch&&!controller.signal.aborted){cloudDirectoryStatus={state:'running',done,total:null};accountData.syncChanged();}}}).then(result=>{
+      if(epoch!==storageEpoch||controller.signal.aborted)return;
+      cloudDirectoryStatus=null;accountData.syncChanged();
+      if(!result?.rooms?.length)return;
       if(result.agents){
         const merged=new Map([...agents.values()].map(a=>[a.id,a]));
         for(const a of result.agents)if(!merged.has(a.id))merged.set(a.id,a);
@@ -361,7 +360,7 @@ export function mountApp({
         }
       }
       render();
-    }).catch(error=>{if(epoch===storageEpoch&&!controller.signal.aborted){storageError=error.code??'STORAGE_UNAVAILABLE';storageNotice();}}).finally(()=>progress.finish());
+    }).catch(error=>{if(epoch===storageEpoch&&!controller.signal.aborted){cloudDirectoryStatus={state:'paused',code:error.code??'STORAGE_UNAVAILABLE'};accountData.syncChanged();}});
   }
   function noteRoom(id){if(!localStorageModel)return;loadedRooms.delete(id);loadedRooms.add(id);void trimRooms();}
   async function trimRooms(){
@@ -1080,7 +1079,7 @@ export function mountApp({
       directoryAbort?.abort();directoryAbort=null;
       persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
       libraryIndexCache=new Map();libraryIndexPending=new Set();
-      storageReady=!persist;storageError=null;externalChange=false;cloudSyncStatus=null;storageJob?.finish();storageJob=null;
+      storageReady=!persist;storageError=null;externalChange=false;cloudSyncStatus=null;cloudDirectoryStatus=null;storageJob?.finish();storageJob=null;
       const previous=localStorageModel;localStorageModel=null;
       if(previous){
         const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
@@ -1091,7 +1090,7 @@ export function mountApp({
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
-  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,loadData:authEnabled?({identityId,signal})=>createCloudStorageClient({identityId}).usage({signal}):undefined,setLru:authEnabled?(identityId,enabled,signal)=>createCloudStorageClient({identityId}).setLru(enabled,{signal}):undefined});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readSyncStatus:()=>cloudSyncStatus&&cloudSyncStatus.state!=='idle'?cloudSyncStatus:cloudDirectoryStatus??cloudSyncStatus,loadData:authEnabled?({identityId,signal})=>createCloudStorageClient({identityId}).usage({signal}):undefined,setLru:authEnabled?(identityId,enabled,signal)=>createCloudStorageClient({identityId}).setLru(enabled,{signal}):undefined});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');
@@ -1262,7 +1261,7 @@ export function mountApp({
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status.state==='idle'?null:status;storageNotice();}},policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:status.state==='idle'&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
