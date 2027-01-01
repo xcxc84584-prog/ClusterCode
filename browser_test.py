@@ -1111,16 +1111,6 @@ def verify_account_data(browser):
             assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).width")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).width")
             assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).borderRadius")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).borderRadius")
             assert page.locator("#account-cloud-sync").bounding_box()["y"]<page.locator("#account-force").bounding_box()["y"]<page.locator("#account-folder-button").bounding_box()["y"]
-            # Exercise a legacy numeric DOMException code without touching user files.
-            if i==1:
-                page.evaluate("""() => { window.showDirectoryPicker = async () => { throw new DOMException('denied','NotAllowedError') } }""")
-                folder_button=page.locator("#account-folder-button")
-                page.locator('[data-account-tab="usage"]').click()
-                page.locator('[data-account-tab="permission"]').click()
-                expect(folder_button).to_be_enabled()
-                folder_button.click()
-                expect(page.locator("#account-folder-status")).to_contain_text("Cannot obtain folder write permission.")
-                expect(folder_button).to_be_enabled()
 
         page.locator('[data-account-tab="usage"]').click()
         expect(page.locator("#account-usage")).to_be_visible()
@@ -1243,10 +1233,14 @@ def verify_background_cloud_sync_location(browser):
     page.on("pageerror",lambda error:errors.append(str(error)))
     principal={"type":"user","id":"11111111-1111-4111-8111-111111111111","name":"Account"}
     pending=[]
+    # Persistent, eligible real storage model; emulate denied native picker safely.
+    page.add_init_script("""localStorage.setItem('cluster-code.ui.lang',JSON.stringify('en')); window.showDirectoryPicker = async () => { throw new DOMException('denied','NotAllowedError') };""")
     page.route(url,lambda r:r.fulfill(content_type="text/html",body=html))
     page.route("**/ui/main.mjs",lambda r:r.fulfill(content_type="text/javascript",body="import {mountApp} from './app.mjs'; mountApp({authEnabled:true,persist:true});"))
     page.route("**/api/auth/session",lambda r:r.fulfill(json={"identity":principal}))
     page.route("**/api/auth/visitor",lambda r:r.fulfill(json={"identity":principal}))
+    page.route("**/api/storage/device/register",lambda r:r.fulfill(json={"state":"active","deviceToken":r.request.post_data_json["deviceToken"],"registeredSeq":1}))
+    page.route("**/api/storage/pointer/ack",lambda r:r.fulfill(json={"pendingOps":[]}))
     page.route("**/api/storage/file/delete/ack",lambda r:r.fulfill(json={"pendingPaths":[]}))
     page.route("**/api/storage/usage",lambda r:r.fulfill(json={"identityId":principal["id"],"cloudStorage":{"usedBytes":0,"totalBytes":5000000000,"lruEnabled":True}}))
     page.route("**/api/storage/index",lambda r:pending.append(r))
@@ -1262,6 +1256,13 @@ def verify_background_cloud_sync_location(browser):
     expect(page.locator("#workspaceProgress")).to_be_hidden()
     pending[0].fulfill(status=503,json={"code":"STORAGE_UNAVAILABLE"})
     expect(page.locator("#account-sync-notice")).to_be_visible()
+    page.locator('[data-account-tab="permission"]').click()
+    page.locator("#account-backup summary").click()
+    folder_button=page.locator("#account-folder-button")
+    expect(folder_button).to_be_enabled()
+    folder_button.click()
+    expect(page.locator("#account-folder-status")).to_contain_text("Cannot obtain folder write permission.")
+    expect(folder_button).to_be_enabled()
     page.locator(".account-data-back").click()
     expect(page.locator("#accountDataPage")).to_be_hidden()
     expect(page.locator("#storageNotice")).to_be_hidden()
