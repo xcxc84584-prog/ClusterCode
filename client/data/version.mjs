@@ -44,10 +44,11 @@ export async function decodeValue(data,readBlob,{verify=false,signal}={}){
  if(tag==='undefined')return undefined;if(tag==='negative-zero')return -0;if(tag==='scalar')return v;
  if(tag==='array'){const result=[];for(const x of v)result.push(await decodeValue(x,readBlob,{verify,signal}));return result;}
  if(tag==='object'){const result=[];for(const [k,x] of v)result.push([k,await decodeValue(x,readBlob,{verify,signal})]);return Object.fromEntries(result);}
+ if(tag==='tree-blob'){const blob=await readBlob(v);if(!(blob instanceof Blob)||blob.size!==name||blob.type!==type||!v.startsWith('tree:'))throw bad('CORRUPT_BLOB');return blob;}
  if(tag==='blob'){const blob=await readBlob(v);if(!(blob instanceof Blob)||verify&&await blobDigest(blob,{signal})!==v)throw bad('CORRUPT_BLOB');return name===null?blob.slice(0,blob.size,type):new File([blob],name,{type,lastModified:modified});}
  throw bad('CORRUPT_VALUE');
 }
-export function blobRefs(data,out=new Set()){const [tag,v]=data;if(tag==='blob')out.add(v);else if(tag==='object')for(const [,x] of v)blobRefs(x,out);else if(tag==='array')for(const x of v)blobRefs(x,out);return out;}
+export function blobRefs(data,out=new Set()){const [tag,v]=data;if(tag==='blob'||tag==='tree-blob')out.add(v);else if(tag==='object')for(const [,x] of v)blobRefs(x,out);else if(tag==='array')for(const x of v)blobRefs(x,out);return out;}
 export function difference(before,after){const result=[];for(const key of new Set([...before.keys(),...after.keys()])){const a=before.get(key)??null,b=after.get(key)??null;if(a!==b)result.push({key,before:a,after:b});}return result.sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);}
 export async function revision(parent,changes,{time=Date.now(),nonce=crypto.randomUUID(),branch='main'}={}){
  const body={parent,time,nonce,branch,changes};return {...body,hash:await sha256(JSON.stringify(body))};

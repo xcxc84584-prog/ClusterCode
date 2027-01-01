@@ -3,6 +3,7 @@ from http.server import ThreadingHTTPServer
 from threading import Thread
 from pathlib import Path
 import os
+import tempfile
 from playwright.sync_api import sync_playwright, expect
 from serve import Handler, ROUTE
 
@@ -203,6 +204,45 @@ with sync_playwright() as pw:
     second.locator("[data-doc-member]").select_option(sub)
     expect(second.locator("[data-doc-source]")).to_have_value("A durable dirty text")
     second.close()
+    # Import a real >20 MB file and use the bounded editor rather than
+    # installing its entire content into the textarea.
+    with tempfile.TemporaryDirectory() as directory:
+        large=Path(directory)/"large.txt"
+        with large.open("wb") as handle:
+            handle.write(b"x"*127999)
+            handle.write("🥝\r\n".encode())
+            for _ in range(22):
+                handle.write(b"z"*1000000)
+            handle.write(b"END")
+        n=large.stat().st_size
+        page.locator("[data-doc-import]").set_input_files(str(large))
+        expect(page.locator("[data-doc-list]")).to_have_value("cluster/local/documents/large.txt",timeout=30000)
+        expect(page.locator("[data-doc-source]")).to_be_editable(timeout=30000)
+        assert page.locator("[data-doc-source]").evaluate("el=>el.value.length")==127999
+        page.locator("[data-doc-next]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("🥝\n"+"z"*127994,timeout=10000)
+        page.locator("[data-doc-source]").focus()
+        page.locator("[data-doc-source]").evaluate("el=>el.setSelectionRange(0,2)")
+        page.keyboard.insert_text("🍋")
+        expect(page.locator('[data-doc-action="save"]')).to_be_enabled()
+        page.locator("[data-doc-jump]").fill(str(n-3))
+        page.locator("[data-doc-go]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("END")
+        page.locator("[data-doc-source]").fill("TAIL")
+        expect(page.locator('[data-doc-action="save"]')).to_be_enabled()
+        page.locator('[data-doc-action="save"]').click()
+        expect(page.locator('[data-doc-action="save"]')).not_to_be_enabled()
+        page.reload()
+        expect(page.locator("#globalLoader")).not_to_be_visible()
+        page.locator('[data-work="editor"]').click()
+        page.locator("[data-doc-list]").select_option("cluster/local/documents/large.txt")
+        expect(page.locator("[data-doc-source]")).to_be_editable()
+        page.locator("[data-doc-jump]").fill(str(n-3))
+        page.locator("[data-doc-go]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("TAIL")
+        page.locator("[data-doc-jump]").fill("127999")
+        page.locator("[data-doc-go]").click()
+        expect(page.locator("[data-doc-source]")).to_have_value("🍋\n"+"z"*127994)
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result

@@ -314,3 +314,11 @@ body.toolbar-collapsed #toolbarHost {height:0}
 .local-editor-freeze-card p{font-size:15px;color:var(--muted);margin:0}
 .local-editor-freeze-card button{color:#e55;border:1px solid currentColor;background:transparent;border-radius:999px;padding:10px 16px;font:inherit;cursor:pointer}
 .local-editor-freeze-card button[hidden]{display:none}
+
+.local-editor-range{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.local-editor-range [data-doc-range]{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.local-editor-range form{display:flex;align-items:center;gap:4px;flex:0 1 160px;min-width:120px}
+.local-editor-range input{flex:1;width:0;min-width:65px;height:34px;font-variant-numeric:tabular-nums}
+.local-editor-range .iconbtn{width:34px;height:34px;flex:none}
+.local-editor-range button:disabled{opacity:.4}
+.local-editor-files input[data-doc-import][hidden]{display:none}

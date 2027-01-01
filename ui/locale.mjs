@@ -131,10 +131,19 @@ const documentWords={
  es:['Nombre del archivo','Crear documento','Miembro del archivo','Solicitar edición','Liberar edición','Crear subarchivo','Establecer como principal','Seleccionar archivo','Editor actual','Solo lectura','Guardando datos de trabajo','Confirmación pendiente (trabajo local guardado)','Rechazar traspaso','¿Rechazar el traspaso?','Esperando respuesta','Transfiriendo acceso','Esperando validación','Confirma el trabajo o crea un subarchivo para conservar los cambios.'],
  hi:['फ़ाइल का नाम','दस्तावेज़ बनाएँ','फ़ाइल सदस्य','संपादन अनुमति माँगें','संपादन अनुमति छोड़ें','उपफ़ाइल बनाएँ','मुख्य फ़ाइल बनाएँ','फ़ाइल चुनें','वर्तमान संपादक','केवल पढ़ें','कार्य डेटा सहेज रहे हैं','कमिट लंबित (स्थानीय कार्य सहेजा गया)','हस्तांतरण अस्वीकार करें','पहचान हस्तांतरण अस्वीकार करें?','उत्तर की प्रतीक्षा','अनुमति हस्तांतरण जारी','डेटा सत्यापन की प्रतीक्षा','कार्य कमिट करें या बदलाव सुरक्षित रखने के लिए उपफ़ाइल बनाएँ।']
 };
+const rangeKeys=['documentImport','documentPrevious','documentNext','documentOffset','documentJump','documentDownload'];
+const rangeWords={
+ 'zh-TW':['匯入 UTF-8 文件','上一段','下一段','位元組位置','跳轉','下載文件'],
+ en:['Import UTF-8 file','Previous range','Next range','Byte offset','Go to offset','Download document'],
+ fr:['Importer un fichier UTF-8','Plage précédente','Plage suivante','Position en octets','Aller à la position','Télécharger le document'],
+ ja:['UTF-8 ファイルを読み込む','前の範囲','次の範囲','バイト位置','位置へ移動','文書をダウンロード'],
+ es:['Importar archivo UTF-8','Rango anterior','Rango siguiente','Posición en bytes','Ir a la posición','Descargar documento'],
+ hi:['UTF-8 फ़ाइल आयात करें','पिछला भाग','अगला भाग','बाइट स्थिति','स्थिति पर जाएँ','दस्तावेज़ डाउनलोड करें']
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[documentWords,documentKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[documentWords,documentKeys],[rangeWords,rangeKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

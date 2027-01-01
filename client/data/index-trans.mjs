@@ -1,4 +1,5 @@
-import {prepareBlockTree,readBlockTree,pieces,verifyBlockTree,patchBlockTree} from './block-tree.mjs';
+import {sha256} from './stream.mjs';
+import {prepareBlockTree,readBlockTree,pieces,verifyBlockTree,patchBlockTree,checkTreeKey,treeKey,verifyBlockPayloads} from './block-tree.mjs';
 // One private browser database per verified application principal. No network.
 const stores=['objects','values','blobs','versions','metadata','blockData','managedFiles','memberVersions','memberWork'];
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
@@ -19,11 +20,13 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  }
  const get=(store,key)=>transact([store],'readonly',s=>request(s(store).get(key)));
  const isTree=value=>value?.schemaVersion===2;
- const storeTree=(value,options)=>readBlockTree(value,key=>get('blockData',key),options);
- async function decode(store,value){if(!isTree(value))return value;const blob=await storeTree(value);return store==='values'?JSON.parse(await blob.text()):blob;}
- async function readBlob(key,options){const value=await get('blobs',key);if(value===undefined)return value;if(value instanceof Blob){if(!options)return value;const {start=0,end=value.size,signal}=options;signal?.throwIfAborted();if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>value.size)throw Error('INVALID_RANGE');return value.slice(start,end,value.type);}return storeTree(value,options);}
- async function entries(store){const rows=await transact([store],'readonly',async s=>{const os=s(store),[keys,values]=await Promise.all([request(os.getAllKeys()),request(os.getAll())]);return keys.map((k,i)=>[k,values[i]]);});if(['values','blobs'].includes(store))for(const row of rows)row[1]=await decode(store,row[1]);return rows;}
- async function getMany(store,keys){const rows=await transact([store],'readonly',s=>Promise.all(keys.map(key=>request(s(store).get(key)))));if(['values','blobs'].includes(store))for(let i=0;i<rows.length;i++)rows[i]=await decode(store,rows[i]);return rows;}
+ const loadBlock=key=>get('blockData',key);
+ const storeTree=(value,options)=>readBlockTree(value,loadBlock,options);
+ async function manifest(key){const value=await get('blobs',key);if(isTree(value))return checkTreeKey(key,value);throw Error('CORRUPT_BLOB');}
+ async function decode(store,value,key){if(!isTree(value)){if(store==='blobs'&&key?.startsWith('tree:')&&value!==undefined)throw Error('CORRUPT_BLOB');return value;}if(store==='blobs')await checkTreeKey(key,value);const blob=await storeTree(value);return store==='values'?JSON.parse(await blob.text()):blob;}
+ async function readBlob(key,options){const value=await get('blobs',key);if(value===undefined)return value;if(value instanceof Blob){if(key.startsWith('tree:'))throw Error('CORRUPT_BLOB');if(!options)return value;const {start=0,end=value.size,signal}=options;signal?.throwIfAborted();if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>value.size)throw Error('INVALID_RANGE');return value.slice(start,end,value.type);}await checkTreeKey(key,value);return storeTree(value,options);}
+ async function entries(store){const rows=await transact([store],'readonly',async s=>{const os=s(store),[keys,values]=await Promise.all([request(os.getAllKeys()),request(os.getAll())]);return keys.map((k,i)=>[k,values[i]]);});if(['values','blobs'].includes(store))for(const row of rows)row[1]=await decode(store,row[1],row[0]);return rows;}
+ async function getMany(store,keys){const rows=await transact([store],'readonly',s=>Promise.all(keys.map(key=>request(s(store).get(key)))));if(['values','blobs'].includes(store))for(let i=0;i<rows.length;i++)rows[i]=await decode(store,rows[i],keys[i]);return rows;}
  resolve({
   close:()=>db.close(),
   getMount:()=>get('metadata','local-folder'),
@@ -33,7 +36,19 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async clearMountPrompt(id){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if(current?.id===id&&current.prompted)os.put({...current,prompted:false},'local-folder');});},
   async setMount(expected,record){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if((current?.id??null)!==expected)throw Object.assign(Error('MOUNT_CONFLICT'),{code:'MOUNT_CONFLICT'});os.put(record,'local-folder');});},
   has:(store,key)=>transact([store],'readonly',async s=>await request(s(store).getKey(key))!==undefined),
-  get:async(store,key)=>['values','blobs'].includes(store)?decode(store,await get(store,key)):get(store,key),readBlobRange:readBlob,entries,getMany,keys:store=>transact([store],'readonly',s=>request(s(store).getAllKeys())),
+  get:async(store,key)=>['values','blobs'].includes(store)?decode(store,await get(store,key),key):get(store,key),readBlobRange:readBlob,blobManifest:manifest,
+  async copyBlob(key,sink,{signal}={}){
+   const tree=await manifest(key);await verifyBlockTree(tree);let bytes=0,previous,blob;
+   for(const piece of pieces(tree.root)){signal?.throwIfAborted();const h=piece.head;if(previous!==h.key){blob=await loadBlock(h.key);if(!(blob instanceof Blob)||blob.size!==h.length||await sha256(await blob.arrayBuffer())!==h.hash)throw Error('HASH_MISMATCH');previous=h.key;}await sink.write(blob.slice(piece.offset,piece.offset+piece.length,tree.type));bytes+=piece.length;}
+   return bytes;
+  },
+  async verifyBlob(key,{deep=false,signal}={}){
+   const tree=await manifest(key);await verifyBlockTree(tree);
+   if(deep)return verifyBlockPayloads(tree,loadBlock,{signal});
+   const keys=[...new Set([...pieces(tree.root)].map(p=>p.head.key))];
+   for(let i=0;i<keys.length;i+=128){signal?.throwIfAborted();const rows=await transact(['blockData'],'readonly',s=>Promise.all(keys.slice(i,i+128).map(k=>request(s('blockData').getKey(k)))));if(rows.some(k=>k===undefined))throw Error('MISSING_DATA');}
+   return true;
+  },entries,getMany,keys:store=>transact([store],'readonly',s=>request(s(store).getAllKeys())),
   async state({keys,prefix,signal,metadataOnly=false,includeSnapshot=false}={}){
    signal?.throwIfAborted();return transact(['objects','metadata'],'readonly',async s=>{
     const os=s('objects'),metadata=request(s('metadata').get('state')),refs=new Map();
@@ -60,13 +75,21 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
    if(!Number.isInteger(limit)||limit<1||limit>200)throw RangeError('Invalid limit');
    return transact(['versions'],'readonly',s=>new Promise((ok,no)=>{signal?.throwIfAborted();const items=[],cursor=typeof before==='object'&&before!==null?before:null,r=s('versions').index('time').openCursor(cursor?IDBKeyRange.upperBound(cursor.time):Number.isFinite(before)?IDBKeyRange.upperBound(before,true):null,'prev');r.onerror=()=>no(r.error);r.onsuccess=()=>{if(signal?.aborted){no(signal.reason);return;}const c=r.result;if(!c||items.length>=limit){ok(items);return;}if(!cursor||c.key<cursor.time||c.primaryKey<cursor.hash)items.push(c.value);c.continue();};}));
   },
-  async apply(expected,{meta,snapshot,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],managed}){
+  async apply(expected,{meta,snapshot,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],managed,trees=[]}){
    // Hash and split outside the IndexedDB write transaction. Deduplication
    // is rechecked inside the actual atomic commit below.
    const prepared=[],retired=new Set();
    for(const [name,items] of [['values',values],['blobs',blobs]])for(const [key,value] of items)if(await get(name,key)===undefined){const blob=name==='values'?new Blob([JSON.stringify(value)],{type:'application/json'}):value;let result;
     if(name==='blobs'&&managed?.patchBase?.next===key){const old=await get('blobs',managed.patchBase.previous);if(isTree(old))result=await patchBlockTree(old,await storeTree(old),blob);}
     prepared.push([name,key,result??await prepareBlockTree(blob)]);}
+   for(const tree of trees){
+    const {key,manifest,blocks}=tree;await verifyBlockTree(manifest);if(await treeKey(manifest)!==key)throw Error('HASH_MISMATCH');
+    const heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));
+    const seen=new Set();for(const [id,data] of blocks){const h=heads.get(id);if(seen.has(id)||!h||!(data instanceof Blob)||data.size!==h.length)throw Error('INVALID_DATA');if(await sha256(await data.arrayBuffer())!==h.hash)throw Error('HASH_MISMATCH');seen.add(id);}
+    // New Data is hashed again before publication; immutable inherited Data
+    // is validated when accessed, and existence rechecked in the transaction.
+    prepared.push(['blobs',key,{manifest,blocks}]);
+   }
    for(const [name,keys] of [['values',removeValues],['blobs',removeBlobs]])for(const key of keys){const old=await get(name,key);if(isTree(old)){await verifyBlockTree(old);for(const piece of pieces(old.root))retired.add(piece.head.key);}}
    if(retired.size){
     for(const [name,removed] of [['values',removeValues],['blobs',removeBlobs]]){
@@ -90,6 +113,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     }
     // Immutable content-addressed records: do not clone/write existing payloads.
     for(const [name,key,{manifest,blocks}] of prepared)if(await request(s(name).getKey(key))===undefined){for(const [id,data] of blocks)s('blockData').add(data,id);s(name).add(manifest,key);}
+    for(const {manifest} of trees)for(const id of new Set([...pieces(manifest.root)].map(p=>p.head.key)))if(await request(s('blockData').getKey(id))===undefined)throw Error('MISSING_DATA');
     for(const [key,value] of changes)value===null?s('objects').delete(key):s('objects').put(value,key);
     for(const node of versions)s('versions').put(node,node.hash);
     for(const key of removeVersions)s('versions').delete(key);

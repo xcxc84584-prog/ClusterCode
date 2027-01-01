@@ -1,6 +1,6 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
-const usage='storage local document create <path>; info|read|write|commit|pending <path> [-Sub ID]; file list|info|create|switch <path>; identity [path]|acquire|release|lock|unlock <path>|device|requests|locks|reject|cancel|advance <RequestID>|folder <path>; storage local version list|show|restore <path> [VersionID]; version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage [local] status|usage|verify|list [cluster/local/path]|mount status';
+const usage='storage local document create <path>; info|read|write|commit|pending <path> [-Sub ID]; read <path> -Start B -Bytes N; write <path> -Start B -Bytes N -Input text -Base ID; meter|threshold; snapshot list <path>; file list|info|create|switch <path>; identity [path]|acquire|release|lock|unlock <path>|device|requests|locks|reject|cancel|advance <RequestID>|folder <path>; storage local version list|show|restore <path> [VersionID]; version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage [local] status|usage|verify|list [cluster/local/path]|mount status';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -54,17 +54,22 @@ async function managedCommand(d,op,mode,args,signal){
   const [path,...rest]=args,action=mode?.toLowerCase(),hasVersion=['show','restore'].includes(action);
   const version=hasVersion?rest.shift():null,f=select(rest),sub=f['-sub'];
   if(action==='list')return d.versions(path,sub);
-  if(action==='show'&&version)return (await d.read(path,sub,version)).blob.text();
+  if(action==='show'&&version){const w=await d.readWindow(path,sub,{version,working:false});return w.end===w.size?w.text:w;}
   if(action==='restore'&&version)return d.restore(path,sub,await epoch(path,sub),version);
   throw Error('INVALID_DOCUMENT_VERSION_COMMAND');
  }
+ if(op==='meter'&&!mode)return d.meter();
+ if(op==='threshold'&&!mode)return (await d.meter()).thresholds;
+ if(op==='snapshot'&&mode==='list'&&args.length){const [path,...rest]=args,f=select(rest),info=await d.info(path);return info.members.find(m=>m.id===(f['-sub']??info.main))?.snapshots??[];}
+ if(op==='pending'&&!mode)return d.meter();
+ if(op==='commit'&&!mode){const result=[];for(const path of await d.list()){const info=await d.info(path);for(const m of info.members)if(m.identity.status==='EDITING'){const w=await d.draftInfo(path,m.id);if(w)result.push({path,member:m.id,...await d.commit(path,m.id,m.identity.epoch,w.revision)});}}return result;}
  if(['info','read','write','commit','pending'].includes(op)){
-  requirePath();const f=select(args,op==='write'?['-input','-base']:op==='read'?['-version']:[]),sub=f['-sub'];
+  requirePath();const f=select(args,op==='write'?['-input','-base','-start','-bytes']:op==='read'?['-version','-start','-bytes']:[]),sub=f['-sub'];
   if(op==='info')return d.info(mode);
-  if(op==='read')return (await d.read(mode,sub,f['-version'])).blob.text();
-  if(op==='write'){if(!Object.hasOwn(f,'-input')||!f['-base'])throw Error('MISSING_PARAMETER');return d.stage(mode,sub,await epoch(mode,sub),f['-base'],f['-input']);}
-  const work=await d.draft(mode,sub);
-  if(op==='pending')return work?{base:work.base,revision:work.revision,bytes:work.blob.size,dirty:true}:{dirty:false};
+  if(op==='read'){const explicit=f['-start']!==undefined||f['-bytes']!==undefined,w=await d.readWindow(mode,sub,{version:f['-version'],working:false,start:Number(f['-start']??0),limit:Number(f['-bytes']??128000),signal});return explicit||w.end!==w.size?w:w.text;}
+  if(op==='write'){if(!Object.hasOwn(f,'-input')||!f['-base'])throw Error('MISSING_PARAMETER');const e=await epoch(mode,sub);if(f['-start']!==undefined||f['-bytes']!==undefined){if(f['-start']===undefined||f['-bytes']===undefined)throw Error('MISSING_RANGE');const w=await d.readWindow(mode,sub,{start:Number(f['-start']),limit:Number(f['-bytes']),signal});if(w.head!==f['-base'])throw Error('STALE_BASE');return d.stageWindow(mode,sub,e,w,f['-input'],{signal});}return d.stage(mode,sub,e,f['-base'],f['-input']);}
+  const work=await d.draftInfo(mode,sub);
+  if(op==='pending')return work?{base:work.base,revision:work.revision,bytes:work.delta?.total??null,size:work.size,dirty:true}:{dirty:false};
   return d.commit(mode,sub,await epoch(mode,sub),work?.revision);
  }
  throw Error(usage);
@@ -82,7 +87,7 @@ export function createVersionCLI(scope,options={}){
   try{
    signal?.throwIfAborted();
    if(kind==='storage'){
-    if(['document','file','identity','version','info','read','write','commit','pending'].includes(op))return await managedCommand(local.documents,op,mode,args,signal);
+    if(['document','file','identity','version','info','read','write','commit','pending','meter','threshold','snapshot'].includes(op))return await managedCommand(local.documents,op,mode,args,signal);
     if(op==='list'&&!args.length)return {paths:await local.listPaths(mode,{signal})};
     if(op==='mount'&&mode==='status'&&!args.length)return await local.folder.check();
     if(words.length!==2)throw Error('Invalid storage arguments');

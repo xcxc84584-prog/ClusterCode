@@ -95,3 +95,17 @@ export async function readBlockTree(manifest,load,{start=0,end=manifest.size,sig
  async function read(n,base){if(!n||base>=end||base+n.bytes<=start)return;signal?.throwIfAborted();const pos=base+size(n.left);await read(n.left,base);if(pos<end&&pos+n.length>start){const blob=await load(n.head.key);if(!(blob instanceof Blob))throw fail('MISSING_DATA');if(blob.size!==n.head.length||await sha256(await blob.arrayBuffer())!==n.head.hash)throw fail('HASH_MISMATCH');parts.push(blob.slice(n.offset+Math.max(0,start-pos),n.offset+Math.min(n.length,end-pos)));}await read(n.right,pos+n.length);}
  await read(manifest.root,0);return new Blob(parts,{type:manifest.type});
 }
+
+// Tree identifiers authenticate the full manifest, independently of the legacy
+// byte-stream digest. A range write therefore never hashes unrelated Data.
+export const treeKey=async manifest=>'tree:'+await sha256(JSON.stringify(['cc-tree-v2',manifest.size,manifest.type,manifest.root?.hash??null]));
+export async function checkTreeKey(key,manifest){
+ if(!manifest||manifest.schemaVersion!==2||typeof key!=='string')throw fail('CORRUPT_BLOB');
+ if(key.startsWith('tree:')&&await treeKey(manifest)!==key)throw fail('HASH_MISMATCH');
+ return manifest;
+}
+export async function verifyBlockPayloads(manifest,load,{signal}={}){
+ await verifyBlockTree(manifest);const seen=new Set();
+ for(const piece of pieces(manifest.root)){signal?.throwIfAborted();const h=piece.head;if(seen.has(h.key))continue;seen.add(h.key);const blob=await load(h.key);if(!(blob instanceof Blob)||blob.size!==h.length||await sha256(await blob.arrayBuffer())!==h.hash)throw fail('HASH_MISMATCH');}
+ return true;
+}

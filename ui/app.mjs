@@ -1128,7 +1128,7 @@ export function mountApp({
       rooms=createRoomStore({onChange:roomChanged});
       persistedRooms=recovered.roomIndex;loadedRooms=new Set([initialId]);roomLoads=new Map();importRoom(firstRoom);
       agentId=initialId;
-      storageReady=true;render();accountData.refresh();void checkLocalFolder();
+      storageReady=true;render();accountData.refresh();void model.documents.autoCommit().catch(()=>{});void checkLocalFolder();
     }catch(error){if(model&&model!==localStorageModel)await model.close().catch(()=>{});if(epoch===storageEpoch){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;storageError=error?.code??error?.name??'ERROR';storageNotice();logger.emit('storage.read',{}, {outcome:'failed'});}}
     finally{hydrating=false;if(epoch!==storageEpoch&&auth.getIdentity()&&!auth.isBlocked())void initializeStorage();}
   }

@@ -23,7 +23,7 @@ test('persistent member identity, fixed-source SUB, stale Draft recovery, scoped
   assert.equal((await tx.counts()).blockData,before+2,'only changed UTF-8 bytes + encoded value');
   const committed=await d.commit(path,main.member,main.epoch,first.revision);
   assert.equal(await (await d.read(path,sub.member)).blob.text(),initial);
-  const uncommitted=await d.stage(path,main.member,main.epoch,committed.head,'A durable dirty');
+  const uncommitted=await d.stage(path,main.member,main.epoch,committed.head,initial.replace('🥝','🍊'));
   assert.ok(uncommitted.dirty);
   let request=await b.documents.request(path,main.member);
   assert.equal(request.status,'PENDING');assert.equal(request.deadline,now+10_000);
@@ -41,10 +41,10 @@ test('persistent member identity, fixed-source SUB, stale Draft recovery, scoped
   assert.equal(granted.status,'EDITING');assert.notEqual(granted.epoch,main.epoch);
   await assert.rejects(d.stage(path,main.member,main.epoch,committed.head,'stale'),{code:'IDENTITY_NOT_HELD'});
   await assert.rejects(b.documents.switchMain(path,sub.member),{code:'IDENTITY_NOT_HELD'});
-  const work=await b.documents.stage(path,main.member,granted.epoch,committed.head,'B valid');
+  const work=await b.documents.stage(path,main.member,granted.epoch,committed.head,initial.replace('🥝','🍇'));
   const result=await b.documents.commit(path,main.member,granted.epoch,work.revision);
   assert.equal(result.recovered.length,1);
-  assert.equal(await (await d.read(path,result.recovered[0])).blob.text(),'A durable dirty');
+  assert.equal(await (await d.read(path,result.recovered[0])).blob.text(),initial.replace('🥝','🍊'));
   assert.equal(await d.draft(path,main.member),null);
   const restored=await b.documents.restore(path,main.member,granted.epoch,main.head);
   assert.notEqual(restored.head,main.head);
