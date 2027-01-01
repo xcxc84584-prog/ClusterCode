@@ -14,15 +14,8 @@ function deadline(ms){
   return {signal:controller.signal,close:()=>clearTimeout(timer)};
 }
 
-export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>{},onState=()=>{},locks=globalThis.navigator?.locks,timeoutMs=defaults.identityQueryTimeoutMs,storage=deviceStorage(),events=globalThis.window,now=Date.now}){
-  let identity=null,phase=enabled?'idle':'disabled',problem=null,inflight,epoch=0,retryAt=0,retryTimer=null,autoRetries=0;
-  function clearRetry(){clearTimeout(retryTimer);retryTimer=null;}
-  function defer(error){
-    retryAt=now()+(error.retryAfterMs??5000);clearRetry();
-    if(autoRetries>=3)return;const version=epoch;autoRetries++;
-    retryTimer=setTimeout(()=>{retryTimer=null;if(version===epoch)void ensure({refreshOnly:true});},Math.max(0,retryAt-now())+Math.floor(Math.random()*250));retryTimer.unref?.();
-  }
-  const temporary=new Set(['BACKPRESSURE','AUTH_NETWORK','AUTH_TIMEOUT','SERVICE_UNAVAILABLE','AUTH_HTTP_429','AUTH_HTTP_502','AUTH_HTTP_503','AUTH_HTTP_504']);
+export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>{},onState=()=>{},locks=globalThis.navigator?.locks,timeoutMs=defaults.identityQueryTimeoutMs,storage=deviceStorage(),events=globalThis.window}){
+  let identity=null,phase=enabled?'idle':'disabled',problem=null,inflight,epoch=0;
   const snapshot=()=>({identity:phase==='verified'?identity:null,error:phase==='unavailable'});
   const state=()=>({phase,code:problem?.code??null,trace:problem?.trace??null,blocked:identity?.type==='blacklist'});
   const publish=()=>{onState(snapshot(),state());};
@@ -34,7 +27,7 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
       const trace=r.headers.get('x-cc-trace-id');
       const safeTrace=/^[0-9a-f-]{36}$/i.test(trace??'')?trace:null;
       let data;try{data=await r.json();}catch{if(r.ok)throw failure('AUTH_INVALID_RESPONSE',safeTrace);}
-      if(!r.ok){const e=failure(knownCodes.has(data?.code)?data.code:('AUTH_HTTP_'+r.status),safeTrace);if(r.status===429){const seconds=Number(r.headers.get('retry-after'));e.retryAfterMs=Math.min(60000,Math.max(1000,seconds>0?seconds*1000:5000));}throw e;}
+      if(!r.ok)throw failure(knownCodes.has(data?.code)?data.code:('AUTH_HTTP_'+r.status),safeTrace);
       return data;
     }catch(e){throw limit.signal.aborted?failure('AUTH_TIMEOUT'):typeof e?.code==='string'?e:failure('AUTH_NETWORK');}finally{limit.close();}
   }
@@ -42,7 +35,7 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
     try{if(next&&next.type!=='blacklist'){const value=JSON.stringify({id:next.id,type:next.type});if(storage?.getItem(identityRecordKey)!==value)storage?.setItem(identityRecordKey,value);}else storage?.removeItem(identityRecordKey);}catch{/* storage may be disabled; cookies remain authoritative */}
   }
   function update(next,{persist=true,verified=true}={}){
-    const old=identity;identity=next;if(verified){phase='verified';problem=null;retryAt=0;autoRetries=0;clearRetry();}
+    const old=identity;identity=next;if(verified){phase='verified';problem=null;}
     if(persist)remember(next);
     if(old&&(!next||old.id!==next.id||old.type!==next.type||old.memberLevel!==next.memberLevel||old.memberName!==next.memberName||old.name!==next.name))onChange(old,next);
     publish();
@@ -89,16 +82,12 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
       if((pendingWrite||waitingLock)&&!['BACKPRESSURE','INVALID_ORIGIN','INVALID_IDENTITY','AUTH_HTTP_403','AUTH_HTTP_429'].includes(e.code)){
         try{const recovered=await readSession();if(version===epoch&&recovered){update(recovered);return;}}catch{}
       }
-      if(version===epoch){
-        setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_LOCK'));
-        if(e.code==='BACKPRESSURE'||e.code==='AUTH_HTTP_429')defer(e);
-      }
+      if(version===epoch)setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_LOCK'));
     }
   }
   function ensure(options={}){
     if(!enabled)return Promise.resolve();
     if(inflight)return inflight;
-    if(now()<retryAt)return Promise.resolve();
     // Give the shared promise its identity before publishing callbacks.
     const version=epoch;const shared=Promise.resolve().then(()=>{if(version!==epoch)return;setPhase('checking');return resolve(options,version);}).finally(()=>{if(inflight===shared)inflight=null;});
     inflight=shared;return shared;
@@ -114,7 +103,7 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
     }
   }
   function logout(){
-    const previous=inflight,previousId=identity?.id,version=++epoch;clearRetry();retryAt=0;autoRetries=0;
+    const previous=inflight,previousId=identity?.id,version=++epoch;
     setPhase('checking');update(null,{persist:false,verified:false});
     const task=Promise.resolve(previous).catch(()=>{}).then(()=>performLogout(version,previousId));
     const shared=task.finally(()=>{if(inflight===shared)inflight=null;});
@@ -126,12 +115,10 @@ export function createAuthClient({enabled,fetcher=globalThis.fetch,onChange=()=>
     let next;try{next=JSON.parse(e.newValue??'null');}catch{}
     if(identity&&next?.id===identity.id){if(next.type!==identity.type)void ensure({refreshOnly:true});return;}
     if(!identity&&!next)return;
-    const previous=inflight;++epoch;clearRetry();retryAt=0;autoRetries=0;setPhase('checking');update(null,{persist:false,verified:false});
+    const previous=inflight;++epoch;setPhase('checking');update(null,{persist:false,verified:false});
     void Promise.resolve(previous).catch(()=>{}).then(()=>ensure({refreshOnly:true}));
   }
   if(enabled)events?.addEventListener?.('storage',changed);
 
-  return {ensure,request,snapshot,state,
-    localReadIdentity:()=>identity&&identity.type!=='blacklist'&&(phase==='verified'||phase==='unavailable'&&temporary.has(problem?.code))&&(!identity.expiresAt||Date.parse(identity.expiresAt)>now())?identity:null,
-    markError:e=>{if(e?.code==='BACKPRESSURE'||e?.code==='AUTH_HTTP_429')defer(e);setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_UNAVAILABLE'));},logout,dispose:()=>{clearRetry();events?.removeEventListener?.('storage',changed);}};
+  return {ensure,request,snapshot,state,markError:e=>setPhase('unavailable',typeof e?.code==='string'?e:failure('AUTH_UNAVAILABLE')),logout,dispose:()=>events?.removeEventListener?.('storage',changed)};
 }

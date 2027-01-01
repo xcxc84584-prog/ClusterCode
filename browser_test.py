@@ -1027,7 +1027,7 @@ def verify_settings_loader_layout(browser):
 
 
 def verify_account_data(browser):
-    """Account UI with explicit mocked authoritative usage and billing fixtures."""
+    """UI-only fixtures; no account usage service or fabricated production values."""
     html=Path(__file__).with_name("index.html").read_text().replace("connect-src 'none'","connect-src 'self'")
     url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
     for i,(locale,width,height) in enumerate((("zh-TW",320,568),("en",390,844),("fr",390,844),("ja",844,390),("es",1280,720),("hi",320,568))):
@@ -1038,23 +1038,12 @@ def verify_account_data(browser):
         page.add_init_script(f"localStorage.setItem('cluster-code.ui.lang',JSON.stringify('{locale}'));"
                              f"localStorage.setItem('cluster-code.ui.appearance4',JSON.stringify({{color:'{'#f6f6f6' if i%2 else '#141414'}',star:{str(i>=3).lower()}}}));")
         page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
-        # Visitor has no storage; registered and member fixtures supply authoritative
-        # quota/usage, account-scoped LRU updates and selected CSV records.
+        # First fixture deliberately omits a real quota; others exercise the
+        # optional, read-only presentation boundary and selected CSV records.
         kind="visitor" if i==0 else "user" if i==1 else "member"
         identity={"type":kind,"id":"verified-account","name":"Account name "*12}
         page.route("**/api/auth/session",lambda route:route.fulfill(json={"identity":identity}))
         page.route("**/api/auth/visitor",lambda route:route.fulfill(json={"identity":identity}))
-        lru={"enabled":True}
-        quota=5_000_000_000 if kind=="user" else 10_000_000_000
-        def usage_route(route):
-            assert route.request.headers.get("x-cc-identity")==identity["id"]
-            route.fulfill(json={"identityId":identity["id"],"cloudStorage":{"usedBytes":1_200_000_000,"totalBytes":quota,"lruEnabled":lru["enabled"]}})
-        def lru_route(route):
-            assert route.request.headers.get("x-cc-identity")==identity["id"]
-            lru["enabled"]=route.request.post_data_json["enabled"]
-            route.fulfill(json=lru)
-        page.route("**/api/storage/usage",usage_route)
-        page.route("**/api/storage/lru",lru_route)
         page.route("**/ui/main.mjs",lambda route:route.fulfill(content_type="text/javascript",body="""import {mountApp} from './app.mjs';
           mountApp({authEnabled:true,readAccountData:id=>""" + ("null" if i==0 else """({identityId:id,cloudStorage:{usedBytes:1200000000,totalBytes:5000000000},remainingTokens:7580000,tokenRecords:[
             {time:'2026-12-01T04:00:00Z',model:'Alpha',input:100,output:20,cached:70},
@@ -1075,52 +1064,13 @@ def verify_account_data(browser):
         assert header.evaluate("el=>el.scrollWidth<=el.clientWidth"),locale
         assert all(b["x"]>=0 and b["x"]+b["width"]<=width+1 for b in [v.bounding_box() for v in header.locator("button").all()])
         assert header.locator("#settings").count()==0
-        cleanup=page.locator("#account-cleanup")
-        if kind=="visitor":
-            expect(page.locator("#account-cleanup-card")).to_be_hidden()
-        else:
-            expect(page.locator("#account-cleanup-card")).to_be_visible()
-            assert not cleanup.evaluate("el=>el.open")
-            cleanup.locator("summary").click()
-            # Check the scroll geometry throughout the chevron's transition,
-            # including intermediate rotated bounds (not just the final state).
-            overflow = cleanup.evaluate("""async el => {
-              const widths = [];
-              for (let i=0;i<16;i++) {
-                await new Promise(resolve=>requestAnimationFrame(resolve));
-                if (el.scrollWidth>el.clientWidth) widths.push([el.scrollWidth,el.clientWidth]);
-              }
-              return widths;
-            }""")
-            assert not overflow, (locale, width, overflow)
-            expect(page.locator("#account-lru")).to_be_visible()
-            expect(page.locator("#account-lru")).to_be_checked()
-            page.locator("#account-lru").click()
-            expect(page.locator("#account-lru")).not_to_be_checked()
-            expect(page.locator("#account-lru")).to_be_enabled()
-            assert not lru["enabled"]
-            assert cleanup.evaluate("el=>el.open"),"Toggle refresh must preserve expanded card"
-            assert cleanup.evaluate("el=>el.scrollWidth<=el.clientWidth")
-            backup=page.locator("#account-backup")
-            expect(backup).to_be_visible()
-            assert not backup.evaluate("el=>el.open")
-            backup.locator("summary").click()
-            for selector in ["#account-cloud-sync","#account-force","#account-folder-button"]:
-                expect(backup.locator(selector)).to_be_visible()
-            assert backup.evaluate("el=>el.scrollWidth<=el.clientWidth")
-            assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).width")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).width")
-            assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).borderRadius")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).borderRadius")
-            assert page.locator("#account-cloud-sync").bounding_box()["y"]<page.locator("#account-force").bounding_box()["y"]<page.locator("#account-folder-button").bounding_box()["y"]
-
         page.locator('[data-account-tab="usage"]').click()
         expect(page.locator("#account-usage")).to_be_visible()
-        expect(page.locator("#account-lru")).to_be_hidden()
-        assert page.locator("#account-storage #account-lru").count()==0
         expect(page.locator("#account-tokens")).not_to_have_text("—")
         assert page.locator("#account-tokens progress").count()==0
-        expect(page.locator("#account-storage progress")).to_have_count(0 if kind=="visitor" else 1)
-        if kind!="visitor":
-            expect(page.locator("#account-storage progress")).to_have_attribute("value","24" if kind=="user" else "12")
+        assert page.locator("#account-storage progress").count()==(1 if kind=="member" else 0)
+        if kind=="member":
+            assert page.locator("#account-storage progress").get_attribute("value")=="24"
             assert page.locator(".account-storage-label").bounding_box()["y"]>=page.locator("#account-storage progress").bounding_box()["y"]
         page.locator('[data-account-tab="billing"]').click()
         bill=page.locator("#account-bill")
@@ -1159,117 +1109,6 @@ def verify_account_data(browser):
         context.close()
     print("Account data: six locales, palettes, narrow header, browser navigation, closed bill and CSV range passed")
 
-def verify_account_sync_progress(browser):
-    """Real account renderer: live progress from the existing status contract; no fake completion."""
-    html=Path(__file__).with_name("index.html").read_text()
-    url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
-    for locale,width,height,color,star in (("zh-TW",320,568,"#141414",True),("en",390,844,"#f6f6f6",False),
-      ("fr",390,844,"#322a4a",True),("ja",844,390,"#e3e7ec",False),
-      ("es",1280,720,"#141414",False),("hi",320,568,"#f6f6f6",True)):
-        context=browser.new_context(viewport={"width":width,"height":height})
-        page=context.new_page()
-        errors=[]
-        page.on("pageerror",lambda error:errors.append(str(error)))
-        page.add_init_script(f"localStorage.setItem('cluster-code.ui.lang',JSON.stringify('{locale}'));"
-                             f"localStorage.setItem('cluster-code.ui.appearance4',JSON.stringify({{color:'{color}',star:{str(star).lower()}}}));")
-        page.route(url,lambda route:route.fulfill(content_type="text/html",body=html))
-        # Test the actual shared account renderer, feeding only sync events (the real
-        # storage pipeline has its own record sync integration tests).
-        page.route("**/ui/main.mjs",lambda route:route.fulfill(content_type="text/javascript",body="""
-          import {createAccountDataUI} from './account-data.mjs';
-          import {translations} from './locale.mjs';
-          import {createAppearance} from './theme.mjs';
-          import {createPreferenceStore} from './preference-store.mjs';
-          const lang=JSON.parse(localStorage.getItem('cluster-code.ui.lang'));
-          const trans=translations(lang),t=k=>trans.t(k),L=i=>trans.label(i);
-          createAppearance({store:createPreferenceStore(),L,t,language:()=>lang}).apply();
-          let status=null,principal={type:'user',id:'fixture',name:'Account'};
-          const snap={identityId:'fixture',cloudStorage:{usedBytes:95412,totalBytes:5000000000,lruEnabled:true}};
-          const ui=createAccountDataUI({t,locale:()=>lang,identity:()=>principal,authState:()=>({phase:'confirmed'}),
-              readData:()=>snap,loadData:async()=>snap,setLru:async(id,enabled)=>({enabled}),readSyncStatus:()=>status});
-          window.setSync=(next)=>{status=next;ui.syncChanged();};
-          window.setVisitor=()=>{principal={type:'visitor',id:'visitor'};ui.refresh();};
-          document.querySelector('#globalLoader').hidden=true;try{document.querySelector('#globalLoader').close()}catch{}
-          ui.open();
-        """))
-        page.goto(url)
-        page.locator('[data-account-tab="usage"]').click()
-        expect(page.locator("#account-sync")).to_be_hidden()
-        page.evaluate("setSync({state:'running',done:13,total:20})")
-        track=page.locator("#account-sync progress")
-        expect(track).to_have_attribute("value","65")
-        expect(page.locator("#account-sync")).to_be_visible()
-        heading=page.locator(".account-storage-heading")
-        assert heading.evaluate("el=>el.scrollWidth<=el.clientWidth"),locale
-        assert track.bounding_box()["width"]>0,locale
-        assert page.locator("#account-sync").bounding_box()["y"]<page.locator("#account-storage progress").bounding_box()["y"],locale
-        page.evaluate("setSync({state:'running',done:0,total:null})")
-        assert track.get_attribute("value") is None
-        page.evaluate("setSync({state:'queued',done:1,total:1})")
-        assert track.get_attribute("value") is None  # new queued work is not a completed sync
-        page.evaluate("setSync({state:'paused',code:'QUOTA_EXCEEDED'})")
-        expect(page.locator("#account-sync-notice")).to_be_visible()
-        expect(track).to_have_count(0)
-        page.evaluate("setSync({state:'idle',done:20,total:20})")
-        expect(track).to_have_attribute("value","100")
-        expect(page.locator("#account-sync-notice")).to_be_hidden()
-        page.locator('[data-account-tab="permission"]').click()
-        expect(page.locator("#account-sync")).to_be_hidden()
-        page.locator('[data-account-tab="usage"]').click()
-        expect(track).to_have_attribute("value","100")
-        page.evaluate("setVisitor()")
-        expect(page.locator("#account-sync")).to_be_hidden()
-        assert not errors,errors
-        context.close()
-    print("Cloud sync: six locales, light/dark, narrow and desktop; real progress, queued, paused, idle and visitor verified")
-
-def verify_background_cloud_sync_location(browser):
-    """The real workspace must not show background cloud index activity as a floating bar."""
-    html=Path(__file__).with_name("index.html").read_text().replace("connect-src 'none'","connect-src 'self'")
-    url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
-    context=browser.new_context(viewport={"width":390,"height":844})
-    page=context.new_page()
-    errors=[]
-    page.on("pageerror",lambda error:errors.append(str(error)))
-    principal={"type":"user","id":"11111111-1111-4111-8111-111111111111","name":"Account"}
-    pending=[]
-    # Persistent, eligible real storage model; emulate denied native picker safely.
-    page.add_init_script("""localStorage.setItem('cluster-code.ui.lang',JSON.stringify('en')); window.showDirectoryPicker = async () => { throw new DOMException('denied','NotAllowedError') };""")
-    page.route(url,lambda r:r.fulfill(content_type="text/html",body=html))
-    page.route("**/ui/main.mjs",lambda r:r.fulfill(content_type="text/javascript",body="import {mountApp} from './app.mjs'; mountApp({authEnabled:true,persist:true});"))
-    page.route("**/api/auth/session",lambda r:r.fulfill(json={"identity":principal}))
-    page.route("**/api/auth/visitor",lambda r:r.fulfill(json={"identity":principal}))
-    page.route("**/api/storage/device/register",lambda r:r.fulfill(json={"state":"active","deviceToken":r.request.post_data_json["deviceToken"],"registeredSeq":1}))
-    page.route("**/api/storage/pointer/ack",lambda r:r.fulfill(json={"pendingOps":[]}))
-    page.route("**/api/storage/file/delete/ack",lambda r:r.fulfill(json={"pendingPaths":[]}))
-    page.route("**/api/storage/usage",lambda r:r.fulfill(json={"identityId":principal["id"],"cloudStorage":{"usedBytes":0,"totalBytes":5000000000,"lruEnabled":True}}))
-    page.route("**/api/storage/index",lambda r:pending.append(r))
-    page.goto(url)
-    expect(page.locator("#globalLoader")).to_be_hidden()
-    page.locator("#settings").click()
-    page.locator('[data-act="accountData"]').click()
-    page.locator('[data-account-tab="usage"]').click()
-    expect(page.locator("#account-sync progress")).to_be_visible()
-    assert page.locator("#account-sync progress").get_attribute("value") is None
-    assert pending,"Real cloud directory request must be pending"
-    expect(page.locator("#storageNotice")).to_be_hidden()
-    expect(page.locator("#workspaceProgress")).to_be_hidden()
-    pending[0].fulfill(status=503,json={"code":"STORAGE_UNAVAILABLE"})
-    expect(page.locator("#account-sync-notice")).to_be_visible()
-    page.locator('[data-account-tab="permission"]').click()
-    page.locator("#account-backup summary").click()
-    folder_button=page.locator("#account-folder-button")
-    expect(folder_button).to_be_enabled()
-    folder_button.click()
-    expect(page.locator("#account-folder-status")).to_contain_text("Cannot obtain folder write permission.")
-    expect(folder_button).to_be_enabled()
-    page.locator(".account-data-back").click()
-    expect(page.locator("#accountDataPage")).to_be_hidden()
-    expect(page.locator("#storageNotice")).to_be_hidden()
-    assert not errors,errors
-    context.close()
-    print("Real background cloud directory activity and errors are confined to account Usage")
-
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     Thread(target=server.serve_forever, daemon=True).start()
@@ -1279,8 +1118,6 @@ if __name__ == "__main__":
             verify_auth_brand(browser)
             verify_settings_loader_layout(browser)
             verify_account_data(browser)
-            verify_account_sync_progress(browser)
-            verify_background_cloud_sync_location(browser)
             verify_sidebar_motion(browser)
             verify_production(browser)
             verify_responsive(browser)

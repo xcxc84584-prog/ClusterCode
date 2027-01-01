@@ -3,12 +3,6 @@ import {runtimePolicyDefaults as defaults} from './iam-policy.mjs';
 export const localStorageDefaults=Object.freeze({localFlushMs:defaults.localFlushMs,localSnapshotEvery:defaults.localSnapshotEvery,localStorageWarningPercent:defaults.localStorageWarningPercent});
 const spec=(id,method,description,request,response,options={})=>localApi(id,method,description,request,response,{},null,options);
 export const apiContracts=[
- spec('storage.local.force-preview','previewForceSync','Read-only force-sync comparison; never delete unmaterialized data',{},'preview'),
- spec('storage.local.cloud-toggle','setCloudEnabled','Enable or pause the current device automatic cloud sync; retain outbox',{enabled:'boolean'},'boolean'),
- spec('storage.local.folder.mount','mountFolder','Mount a user-authorized account-scoped Folder',{},'mount state'),
- spec('storage.local.folder.restore','restoreFolderPermission','Restore a remembered Folder handle after user gesture',{},'mount state'),
- spec('storage.local.folder.unmount','unmountFolder','Forget the local mount without deleting data',{},'void'),
- spec('storage.local.folder.status','folderStatus','Inspect local mount capability and permission state',{},'mount state'),
  spec('storage.local.stage','stage','Stage an owned local object change',{path:'string',value:'plain JSON-like data, undefined, Blob or File; null deletes'},'void'),
  spec('storage.local.flush','flush','Commit pending local changes atomically',{},'void'),
  spec('storage.local.retry','retry','Retry pending local changes without discarding them',{},'void'),

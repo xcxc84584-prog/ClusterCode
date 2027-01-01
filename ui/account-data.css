@@ -19,11 +19,11 @@
 .account-data-content{max-width:780px;margin:0 auto;padding:20px max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 .account-card{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
 .star .account-card{background-image:linear-gradient(220deg,var(--surface-hi),var(--surface-lo))}
-.account-card h2{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 14px;overflow-wrap:anywhere}
+.account-card h2{font-size:13px;font-weight:600;color:var(--muted);margin:0 0 14px;overflow-wrap:anywhere}
 .account-text{display:block;max-width:100%;line-height:1.55}
 .account-role{max-width:36%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.account-permission,.account-usage{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
-.account-permission[hidden],.account-usage[hidden],.account-card[hidden],.account-sync[hidden],.account-lru[hidden],.account-sync-notice[hidden]{display:none}
+.account-usage{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.account-usage[hidden],.account-card[hidden]{display:none}
 .account-number{font-size:clamp(22px,4vw,28px);font-weight:650;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #account-storage{color:var(--muted);font-size:12px}
 .account-storage-track{appearance:none;display:block;width:100%;height:6px;border:0;border-radius:999px;overflow:hidden;background:var(--raised);accent-color:var(--accent)}
@@ -51,41 +51,3 @@
 @media(max-width:640px){.account-usage{grid-template-columns:1fr}.account-data-header{gap:4px;padding-inline:max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-right))}.account-data-back{width:32px}.account-tabs button{gap:4px;padding:5px 4px;font-size:12px}.account-data-content{padding-top:14px}}
 @media(max-width:360px){.account-data-header h1{font-size:13px}.account-data-header .account-tabs{width:65%}.account-tabs button .icon,.account-tabs button .icon svg{width:14px;height:14px}.account-card{padding:12px}.account-metric{padding:9px}}
 @media(prefers-reduced-motion:reduce){#account-bill[open] .account-bill-body{animation:none}}
-.account-storage-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;margin-bottom:14px}
-.account-storage-heading h2{margin:0;min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.account-sync{display:flex;align-items:center;gap:5px;max-width:48%;flex:0 0 min(44%,155px);min-width:0;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
-.account-sync .icon{flex:none;color:var(--accent);width:15px;height:15px}
-.account-sync .icon svg{width:15px;height:15px}
-.account-sync-value{flex:none;max-width:48%;white-space:nowrap}
-.account-sync-track{appearance:none;flex:1;width:0;min-width:16px;height:5px;border:0;border-radius:999px;background:var(--raised);accent-color:var(--accent);overflow:hidden}
-.account-sync-track::-webkit-progress-bar{background:var(--raised)}
-.account-sync-track::-webkit-progress-value{background:var(--accent);border-radius:999px}
-.account-sync-track::-moz-progress-bar{background:var(--accent);border-radius:999px}
-.account-sync-track:indeterminate::-webkit-progress-bar{background:transparent}
-.account-sync-track:indeterminate{background:linear-gradient(90deg,var(--raised) 0%,var(--accent) 45%,var(--raised) 90%);background-size:200% 100%;animation:account-sync-pulse 1.4s linear infinite}
-@keyframes account-sync-pulse{to{background-position:200% 0}}
-.account-sync-notice{margin:10px 0 0;color:var(--muted);overflow-wrap:anywhere}
-:is(#account-cleanup,#account-backup) summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;cursor:pointer;min-height:32px;outline-offset:3px}
-:is(#account-cleanup,#account-backup) summary::-webkit-details-marker{display:none}
-:is(#account-cleanup,#account-backup){min-width:0}
-:is(#account-cleanup,#account-backup) summary h2{margin:0;font-size:15px;min-width:0;flex:1}
-/* Rotate the drawing inside a fixed box: the moving corners must not enlarge the scrollable details area. */
-:is(#account-cleanup,#account-backup) summary .icon{flex:none;overflow:hidden}
-:is(#account-cleanup,#account-backup) summary .icon svg{transition:transform var(--motion-normal) var(--motion-ease)}
-:is(#account-cleanup,#account-backup)[open] summary .icon svg{transform:rotate(180deg)}
-:is(#account-cleanup,#account-backup)[open] .account-cleanup-body{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;animation:account-bill-in var(--motion-normal) var(--motion-ease) both}
-.account-lru{min-height:44px;color:var(--text);align-items:center;gap:9px}
-.account-lru .icon{color:var(--muted);flex:none}
-.account-lru label{min-width:0;overflow-wrap:anywhere;cursor:pointer}
-.account-lru input{appearance:none;position:relative;width:44px;height:25px;flex-shrink:0;margin:0;border:1px solid var(--line);border-radius:999px;background:var(--raised);cursor:pointer;transition:background var(--motion-normal) var(--motion-ease)}
-.account-lru input::before{content:'';position:absolute;width:19px;height:19px;left:2px;top:2px;background:var(--muted);border-radius:50%;transition:transform var(--motion-normal) var(--motion-ease)}
-.account-lru input:checked{background:var(--accent);border-color:var(--accent)}
-.account-lru input:checked::before{transform:translateX(19px);background:var(--bg)}
-.account-lru input:disabled{opacity:.55;cursor:default}
-.account-cleanup-notice{margin-top:8px;line-height:1.65;overflow-wrap:anywhere}
-@media(prefers-reduced-motion:reduce){:is(#account-cleanup,#account-backup)[open] .account-cleanup-body,.account-sync-track:indeterminate{animation:none}:is(#account-cleanup,#account-backup) summary .icon svg,.account-lru input,.account-lru input::before{transition:none}}
-
-.account-backup-folder{border-top:1px solid var(--line);padding-top:9px;margin-top:7px}
-.account-backup-dialog{max-width:min(420px,calc(100vw - 40px));color:var(--text);background:var(--panel,var(--bg));border:1px solid var(--line);border-radius:16px;padding:18px}
-.account-backup-dialog::backdrop{background:rgba(0,0,0,.55)}
-.account-backup-dialog p{line-height:1.6;overflow-wrap:anywhere}

@@ -1,4 +1,3 @@
-import {edgeAdmissionLeaseMs,createAdmission} from '../../contracts/admission.mjs';
 const json=(status,body,extra={})=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer',...extra}});
 const cookieName='__Host-cc_admin';
 const cookie=(value,age)=>cookieName+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+Math.max(0,Math.floor(age));
@@ -54,8 +53,8 @@ export function createMcpDispatcher(invoke){return async({message:msg,version},c
   return rpc(id,{content:[{type:'text',text:text??'null'}],isError:false});
  }catch(e){return rpc(id,{content:[{type:'text',text:e.code==='OUTCOME_UNKNOWN'?'OUTCOME_UNKNOWN · Trace '+ctx.traceId:e.code??'COMMAND_FAILED'}],isError:true});}
 };}
-export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{},edge=false,now=Date.now}){
- const admission=createAdmission({now,leaseMs:edge?edgeAdmissionLeaseMs:0});
+export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}}){
+ let active=0,adminActive=0;
  return async (req,context={})=>{
   const traceId=context.traceId??crypto.randomUUID();
   const path=new URL(req.url).pathname,isMcp=path==='/mcp/diagnosis',auth=bearer(req),hasAuth=req.headers.has('authorization'),givenOrigin=req.headers.get('origin');
@@ -63,11 +62,9 @@ export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}
   if(!isMcp&&req.method!=='POST')return json(405,{code:'METHOD_NOT_ALLOWED'});
   if(isMcp&&!auth||hasAuth&&!auth)return json(401,{code:'INVALID_IDENTITY'},{'WWW-Authenticate':'Bearer'});
   const p=policy(),jar=credentials(req),adminLane=!hasAuth&&(path==='/api/diagnosis/admin'||path==='/api/diagnosis/logout'||req.headers.get('x-cc-diagnosis-mode')==='admin'&&!!jar[cookieName]);
-  const deadlineAt=Math.min(context.deadlineAt??Infinity,Date.now()+p.diagnosisTimeoutMs);
-  const permit=admission.acquire(adminLane?'admin':'ordinary',adminLane?(p.diagnosisAdminConcurrency??4):p.diagnosisConcurrency,{deadlineAt});
-  if(!permit)return json(429,{code:'BACKPRESSURE'},{'X-CC-Trace-ID':traceId,'Retry-After':'5'});
-  const timeout=AbortSignal.timeout(p.diagnosisTimeoutMs),signal=AbortSignal.any([context.signal??req.signal,timeout]);
-  const ctx={...context,traceId,signal,deadlineAt,admissionLane:adminLane?'identity':'normal',transport:isMcp?'mcp':givenOrigin?'web':'internal'};
+  if(adminLane?adminActive>=(p.diagnosisAdminConcurrency??4):active>=p.diagnosisConcurrency)return json(429,{code:'BACKPRESSURE'});
+  if(adminLane)adminActive++;else active++;const timeout=AbortSignal.timeout(p.diagnosisTimeoutMs),signal=AbortSignal.any([req.signal,timeout]);
+  const ctx={...context,traceId,signal,deadlineAt:Date.now()+p.diagnosisTimeoutMs,transport:isMcp?'mcp':givenOrigin?'web':'internal'};
   const call=async(id,args,context=ctx)=>{if(context.signal?.aborted)throw Object.assign(Error('Request deadline exceeded'),{code:'CANCELLED'});const result=await invoke(id,args,context);if(context.signal?.aborted)throw Object.assign(Error('Request completed after deadline'),{code:['diagnosis.execute','iam.admin.authenticate','iam.admin.logout','mcp.dispatch'].includes(id)?'OUTCOME_UNKNOWN':'TIMEOUT'});return result;};
   try{
    // Ingress validation and admission precede configuration I/O; the overall
@@ -94,6 +91,6 @@ export function createDiagnosisGateway({origin,invoke,policy,prepare=async()=>{}
    if(path==='/api/diagnosis/session'){const [result,catalog]=await Promise.all([call('diagnosis.identity.get',{},actorContext),call('diagnosis.catalog',{},actorContext)]);return json(200,{result,...catalog});}
    if(path==='/api/diagnosis/complete')return json(200,await call('diagnosis.complete',await body(req,signal),actorContext));
    return json(404,{code:'NOT_FOUND'});
-  }catch(e){const response=errorResponse(e);response.headers.set('X-CC-Trace-ID',ctx.traceId);if(response.status===429)response.headers.set('Retry-After','5');return response;}finally{permit.release();}
+  }catch(e){const response=errorResponse(e);response.headers.set('X-CC-Trace-ID',ctx.traceId);return response;}finally{if(adminLane)adminActive--;else active--;}
  };
 }

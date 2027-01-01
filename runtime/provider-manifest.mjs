@@ -1,4 +1,3 @@
-import {edgeAdmissionLeaseMs,createAdmission} from '../contracts/admission.mjs';
 // Provider registration, actual observation, and desired enablement are distinct.
 // Fixed capability keys bound memory; no input, URL, secret or response payload
 // enters telemetry. Counts are from this runtime only; Worker restarts reset them.
@@ -19,29 +18,25 @@ export function createProviderManifest({google,passwordConfigured,neonConfigured
   byKey.set(key(row.capability,row.id),safe);const list=byCapability.get(row.capability)??[];list.push(safe);byCapability.set(row.capability,list);
  }
  const registered=[...byKey.values()];
- const permits=createAdmission({now,leaseMs:edge?edgeAdmissionLeaseMs:0});
  const states=new Map(registered.map(r=>[key(r.capability,r.id),{active:0,requests:0,failed:0,cancelled:0,durationMs:0,last:null,lastHealthy:null,streak:0,until:0,recovering:false}]));
  const capacity=2048,samples=new Array(capacity);let cursor=0,length=0;
  function observe(capability,work,ctx={},classifyValue=()=>'ok',providerId){
   const candidates=byCapability.get(capability)??[],row=providerId?byKey.get(key(capability,providerId)):candidates.length===1?candidates[0]:undefined,state=row&&states.get(key(capability,row.id));
   if(!state)throw Error('Unregistered provider capability');
-  const limited=capability.endsWith('.oauth'),policy=admission(),recovering=limited&&state.until>0,k=key(capability,row.id);
-  if(state.recovering&&!state.recovering.live())state.recovering=false;
-  if(limited&&(state.until>now()||state.recovering||recovering&&permits.active(k)>0))throw Object.assign(Error('Supplier circuit open or recovering.'),{code:'BACKPRESSURE',admissionCause:'SUPPLIER_CIRCUIT'});
-  const permit=permits.acquire(k,limited?policy.maxActive:Infinity,{deadlineAt:ctx.deadlineAt});
-  if(!permit)throw Object.assign(Error('Supplier saturated.'),{code:'BACKPRESSURE',admissionCause:'SUPPLIER_LIMIT'});
-  if(recovering)state.recovering=permit;
-  const start=now();
+  const limited=capability.endsWith('.oauth'),policy=admission(),recovering=limited&&state.until>0;
+  if(limited&&(state.active>=policy.maxActive||state.until>now()||state.recovering||recovering&&state.active>0))throw Object.assign(Error('Supplier saturated or circuit open.'),{code:'BACKPRESSURE'});
+  if(recovering)state.recovering=true;
+  const start=now();state.active++;
   const finish=(outcome,error)=>{
    const ts=now(),durationMs=Math.max(0,ts-start);
-   if(!permit.release())return;state.requests++;state.durationMs+=durationMs;state.last=ts;
+   state.active--;state.requests++;state.durationMs+=durationMs;state.last=ts;
    if(outcome==='failed')state.failed++;if(outcome==='cancelled')state.cancelled++;
    // Rejected credentials or validation errors are not provider outages.
    if(outcome==='ok'&&(recovering||!state.until)){state.lastHealthy={at:ts,health:'healthy'};state.streak=0;state.until=0;}
    else if(outcome==='failed'){state.lastHealthy={at:ts,health:'unhealthy'};if(limited&&(++state.streak>=policy.maxFailures||state.until>0))state.until=ts+policy.cooldownMs;}
-   if(recovering&&state.recovering===permit)state.recovering=false;
+   if(recovering)state.recovering=false;
    samples[cursor]={key:key(capability,row.id),ts,durationMs,outcome};cursor=(cursor+1)%capacity;length=Math.min(length+1,capacity);
-   const event={event:'provider.operation',providerId:row.id,provider:row.id,capability,traceId:ctx.traceId,principalId:ctx.actor?.id,principalType:ctx.actor?.role,outcome,durationMs,...(error?.code?{code:error.code,cause:error.admissionCause}: {})};
+   const event={event:'provider.operation',providerId:row.id,provider:row.id,capability,traceId:ctx.traceId,principalId:ctx.actor?.id,principalType:ctx.actor?.role,outcome,durationMs,...(error?.code?{code:error.code}: {})};
    try{audit(event);}catch{}
    try{ctx.recordObservation?.(event);}catch{}
   };
@@ -60,8 +55,8 @@ export function createProviderManifest({google,passwordConfigured,neonConfigured
   })};
  }
  function list(){
-  return registered.map(row=>{const k=key(row.capability,row.id),s=states.get(k);if(s.recovering&&!s.recovering.live())s.recovering=false;const health=s.lastHealthy&&now()-s.lastHealthy.at<=freshMs()?s.lastHealthy.health:'unknown';
-   return {...row,health,circuit:s.recovering?'half-open':s.until>now()?'open':s.until>0?'recovery-ready':'closed',observedAt:s.lastHealthy?.at??null,metrics:s.requests?{source:'current-runtime',requests:s.requests,failures:s.failed,cancelled:s.cancelled,active:permits.active(k),meanLatencyMs:s.durationMs/s.requests}:null};
+  return registered.map(row=>{const s=states.get(key(row.capability,row.id)),health=s.lastHealthy&&now()-s.lastHealthy.at<=freshMs()?s.lastHealthy.health:'unknown';
+   return {...row,health,circuit:s.recovering?'half-open':s.until>now()?'open':s.until>0?'recovery-ready':'closed',observedAt:s.lastHealthy?.at??null,metrics:s.requests?{source:'current-runtime',requests:s.requests,failures:s.failed,cancelled:s.cancelled,active:s.active,meanLatencyMs:s.durationMs/s.requests}:null};
   });
  }
  return {list,metrics,observe};

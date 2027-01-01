@@ -12,33 +12,11 @@ export function createRoomStore({onChange=()=>{}}={}) {
     if (!rooms.has(id)) {
       const messages=[],attachments=[];
       rooms.set(id, {draft:'', attachments, attachmentView:protect(attachments), view:'chat', queries:new Map(), messages,
-        window:{oldestCursor:null,hasMoreOlder:false,totalMessages:0,cloudOnly:false,syncCode:'000'},
         nextOrder:0,messageView:protect(messages), positions:new Map(), messagesById:new Map(), filesById:new Map(),fileOwners:new Map()});
     }
     return rooms.get(id);
   }
   const snapshot=room=>room&&Object.freeze({draft:room.draft,attachments:room.attachmentView,view:room.view,scrollTop:room.scrollTop});
-  function prependMessages(id, older){
-    const room=state(id);
-    if(!Array.isArray(older)||!older.length)return 0;
-    const added=[];
-    for(const message of older){
-      if(!message||room.messagesById.has(message.id))continue;
-      const ids=(message.files??[]).map(f=>f.id).filter(Boolean);
-      if(new Set(ids).size!==ids.length||ids.some(fid=>room.filesById.has(fid)))continue;
-      const record=messageRecord({...message,persistOrder:message.persistOrder??0});
-      room.nextOrder=Math.max(room.nextOrder,record.persistOrder+1);
-      added.push(record);
-      room.messagesById.set(record.id,record);
-      for(const file of record.files??[])if(file.id){room.filesById.set(file.id,file);room.fileOwners.set(file.id,record.id);}
-    }
-    if(!added.length)return 0;
-    added.sort((a,b)=>a.persistOrder-b.persistOrder);
-    room.messages.unshift(...added);
-    room.positions.clear();
-    room.messages.forEach((m,index)=>room.positions.set(m.id,index));
-    return added.length;
-  }
   function append(id, message) {
     const room = state(id);
     if(room.messagesById.has(message.id))return false;
@@ -118,17 +96,7 @@ export function createRoomStore({onChange=()=>{}}={}) {
     message: (id, messageId) => rooms.get(id)?.messagesById.get(messageId),
     files: id => Array.from(rooms.get(id)?.filesById.values() ?? []),
     file: (id, fileId) => rooms.get(id)?.filesById.get(fileId),
-    append, prependMessages, updateMessages,
-    mergeRemote(id,message,messageId){
-      const room=state(id),old=room.messagesById.get(messageId);
-      if(message){const ids=(message.files??[]).map(f=>f.id);if(new Set(ids).size!==ids.length||ids.some(fid=>room.fileOwners.has(fid)&&room.fileOwners.get(fid)!==messageId))return;}
-      if(old)this.removeMessages(id,new Set([messageId]));
-      if(message)prependMessages(id,[message]);
-      room.messages.sort((a,b)=>(a.timestamp??a.persistOrder)-(b.timestamp??b.persistOrder)||String(a.id).localeCompare(String(b.id)));
-      room.positions.clear();room.messages.forEach((m,index)=>room.positions.set(m.id,index));
-    },
-    windowState:id=>Object.freeze({...state(id).window}),
-    setWindowState(id,patch){const room=state(id);room.window={...room.window,...patch};},
+    append, updateMessages,
     removeMessages(id, ids) {
       const room = rooms.get(id);
       if (!room) return;
