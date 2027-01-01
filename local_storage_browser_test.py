@@ -213,8 +213,12 @@ with sync_playwright() as pw:
             break
         page.wait_for_timeout(25)
     assert state["id"] and state["id"]!=old_room and state["retired"] and not state["oldExists"] and state["attached"]=="after.txt", state
-    page.locator('[data-act="fresh"]').click()
-    page.locator('[data-act="fresh"]').click()
+    # Repeated New Chat presses and draft-mode toggles must not materialize an agent.
+    for _ in range(10):
+        page.locator('[data-act="fresh"]').click()
+    page.wait_for_timeout(700)
+    empty_state=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const h=await m.hydrate();await m.close();return h.agents.map(a=>a.id);}""")
+    assert empty_state==[state["id"]], empty_state
     page.locator("#draft").fill("another independent room")
     page.locator('[data-act="submit"]').click()
     expect(page.locator("#messageList")).to_contain_text("another independent room")
@@ -225,6 +229,27 @@ with sync_playwright() as pw:
         page.wait_for_timeout(25)
     assert new_state["id"] and new_state["id"]!=state["id"] and new_state["id"]!=old_room, new_state
     assert len(set(new_state["ids"]))==len(new_state["ids"])
+    assert set(new_state["ids"])=={state["id"],new_state["id"]}, new_state
+    # User reproduction: send -> reload -> history -> delete once.
+    page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    expect(page.locator("#draft")).to_be_enabled()
+    page.locator('[data-act="past"]').click()
+    row=page.locator('[data-history-room="'+new_state["id"]+'"]')
+    expect(row).to_be_visible()
+    row.press("Delete")
+    page.locator('[data-act="historyBegin"]').click()
+    page.locator('[data-act="historyConfirm"]').click()
+    page.locator('[data-act="historyDelete"]').click()
+    expect(page.locator("#historyRows")).not_to_contain_text("another independent room")
+    expect(page.locator("#historyRows")).to_contain_text("new room after permanent erase")
+    deleted=page.evaluate("""async(id)=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');const h=await m.hydrate();await m.close();return !h.agents.some(a=>a.id===id)&&!h.messages.has(id);}""",new_state["id"])
+    assert deleted, "history list refreshed before local deletion committed"
+    page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    page.locator('[data-act="past"]').click()
+    expect(page.locator("#historyRows")).not_to_contain_text("another independent room")
+    expect(page.locator("#historyRows")).to_contain_text("new room after permanent erase")
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result
