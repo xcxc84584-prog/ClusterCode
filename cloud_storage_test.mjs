@@ -68,6 +68,7 @@ function fixture(options={}){
       const r=rev&&rows.get(ownerKey(owner,rev));
       return r?.state==='committed'&&r.path===p?r:null;
     },
+    async roomErased(owner,prefix){return tombstones.has(ownerKey(owner,prefix))||tombstones.has(ownerKey(owner,'chat/'));},
     async expired(limit){return [...rows.values()].filter(r=>['reserved','deleting'].includes(r.state)).slice(0,limit);},
     async reserve(owner,b){
       if([...tombstones.values()].some(t=>t.owner===owner&&pathMatches(t.path,b.path)&&b.expected===null))return 'PATH_ERASED';
@@ -308,19 +309,29 @@ test('manifests, dedup refcounts, direct upload, full download/delete/tombstone 
   assert.equal(dl.blobs[0].data,btoa(String.fromCharCode(...bytes)));
   assert.equal(dl.externalBackupsNotice,externalBackupsNotice);
 
+  // A whole-room delete includes the directory identity and its parts,
+  // not merely the data prefix. Its neighboring agent must remain.
+  await h['storage.block.commit']({path:'virtual path/agents/r1',id:crypto.randomUUID(),hash:h1,bytes},ctx);
+  await h['storage.block.commit']({path:'virtual path/agents/r10',id:crypto.randomUUID(),hash:h1,bytes},ctx);
   // Register offline device and preview + confirm delete of chat/r1/.
   await f.metadata.registerDevice(user.id,'offline-dev');
   const preview=await h['storage.file.delete']({paths:['virtual path/chat/r1/'],deviceId:'online-dev'},ctx);
   assert.equal(preview.confirmRequired,true);
+  assert.deepEqual(preview.paths,['virtual path/agents/r1','virtual path/agents/r1/.parts/','virtual path/chat/r1/']);
   const delRes=await h['storage.file.delete']({paths:['virtual path/chat/r1/'],plan:preview.plan,confirm:true,deviceId:'online-dev'},ctx);
   assert.equal(delRes.status,'pending_devices');
   assert.deepEqual(new Set(delRes.pendingDevices),new Set(['online-dev','offline-dev']));
-  await h['storage.delete.ack']({deviceId:'online-dev',paths:['virtual path/chat/r1/']},ctx);
+  await h['storage.delete.ack']({deviceId:'online-dev',paths:preview.paths},ctx);
+  assert.equal((await h['storage.scope.head']({path:'virtual path/agents/r1'},ctx)).head,null);
+  assert.ok((await h['storage.scope.head']({path:'virtual path/agents/r10'},ctx)).head);
+  assert.equal((await h['storage.scope.head']({path:'virtual path/chat/r1/'},ctx)).erased,true);
+  assert.equal((await h['storage.scope.head']({path:'virtual path/chat/r10/'},ctx)).erased,false);
+  assert.equal((await h['storage.scope.head']({path:'virtual path/chat/r1/'},{actor:other})).erased,false);
   // Shared blob h1 MUST survive because files/keep still references it.
   assert.equal(f.blobs.size,1);
   // Tombstone fences resurrection!
   await assert.rejects(h['storage.block.commit']({path:'virtual path/chat/r1/b0',id:crypto.randomUUID(),hash:h1,bytes},ctx),e=>e.code==='PATH_ERASED');
-  const ack=await h['storage.delete.ack']({deviceId:'offline-dev',paths:['virtual path/chat/r1/']},ctx);
+  const ack=await h['storage.delete.ack']({deviceId:'offline-dev',paths:preview.paths},ctx);
   assert.deepEqual(ack.pendingPaths,[]);
   assert.equal(f.tombstones.get(user.id+':chat/r1/').state,'completed');
 

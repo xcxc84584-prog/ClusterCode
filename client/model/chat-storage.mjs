@@ -1,3 +1,4 @@
+import {createCloudStorageClient} from './cloud-storage.mjs';
 import {createRecordSync} from './record-sync.mjs';
 import {createLocalStorageModel} from './local-storage.mjs';
 import {createVirtualPathResolver} from '../../contracts/public/storage-apis.mjs';
@@ -302,6 +303,14 @@ export async function createChatStorage(scope,options={}){
 
   return {
     ...local,
+    async isRoomErased(id,{checkCloud=false}={}){
+      if(id===null)return false;
+      if(await local.roomRetired(id))return true;
+      if(!checkCloud||!cloudEnabled||globalThis.navigator?.onLine===false)return false;
+      // Legacy complete deletions may have left a directory entry behind.
+      // A folder probe uses the existing scoped head API, never a data scan.
+      try{return (await createCloudStorageClient({identityId:scope,fetcher:options.fetcher}).head('virtual path/'+roomPath(id)+'/')).erased===true;}catch{return false;}
+    },
     close:async()=>{await recordSync?.close();await local.close();},
     agent,
     room,

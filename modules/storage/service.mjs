@@ -62,6 +62,17 @@ function normalizeBulkPaths(paths){
   return [...seen].sort();
 }
 
+// Full chat erasure includes the directory/agent identity. Record-level
+// deletion and backup selection retain their existing narrower semantics.
+function normalizeDeletePaths(paths){
+  const selected=new Set(normalizeBulkPaths(paths));
+  for(const path of selected){
+    const match=/^chat\/([^/]+)\/$/.exec(path);
+    if(match&&match[1]!=='~draft'){selected.add('agents/'+match[1]);selected.add('agents/'+match[1]+'/.parts/');}
+  }
+  return [...selected].sort();
+}
+
 export function createStorageService({
   metadata,
   objects,
@@ -374,6 +385,10 @@ export function createStorageService({
       const {owner}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         const rel=storagePath(path);
+        if(path.endsWith('/')&&/^chat\/[^/]+$/.test(rel)){
+          const erased=await db(s=>s.roomErased?s.roomErased(owner,rel+'/',ctx):false,ctx);
+          return {head:null,erased:erased===true};
+        }
         const r=await db(s=>s.find(owner,rel,null,ctx),ctx);
         return {head:r?{revision:r.revision,hash:r.hash,size:r.size,...(r.recordOrder==null?{}:{recordOrder:Number(r.recordOrder)})}:null};
       },ctx);
@@ -670,7 +685,7 @@ export function createStorageService({
     'storage.file.delete':async({paths,plan=null,confirm=false,deviceId=null},ctx)=>{
       const {owner}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
-        const normalized=normalizeBulkPaths(paths);
+        const normalized=normalizeDeletePaths(paths);
         const dev=normalizeDeviceId(deviceId);
         if(dev)await db(s=>s.registerDevice?s.registerDevice(owner,dev,ctx):undefined,ctx);
         const ttl=getPolicy().controlPlanSeconds??defaults.controlPlanSeconds;

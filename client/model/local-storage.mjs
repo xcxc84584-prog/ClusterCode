@@ -17,7 +17,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  if(channel)channel.onmessage=({data})=>{
   if(data?.kind==='status-query'){channel.postMessage({kind:'status-reply',query:data.query,writerId,state,pending:pending.size,writing});return;}
   if(data?.kind==='status-reply'){statusQueries.get(data.query)?.set(data.writerId,{state:data.state,pending:data.pending,writing:data.writing});return;}
-  if(data?.kind==='head'||data==='changed')try{onExternalChange(data);}catch{}
+  if(data?.kind==='head'||data?.kind==='erase'||data==='changed')try{onExternalChange(data);}catch{}
  };
  const announce=meta=>channel?.postMessage({kind:'head',head:meta.head,generation:meta.generation+1});
  function status(next,e){state=next;try{onStatus({state,pending:pending.size+writing,code:e?.code??e?.name});}catch{}}
@@ -197,6 +197,10 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  async function permanentErase(selectors,{signal,authorize}={}){
   const start=Date.now();await flush();signal?.throwIfAborted();
   const normalized=selectors.map(p=>{const full=p.startsWith('virtual path/')?p:'virtual path/'+p;return storagePath(full)+(full.endsWith('/')?'/':'');});
+  const erasedRooms=normalized.map(p=>/^chat\/([^/]+)\/$/.exec(p)?.[1]).filter(id=>id&&id!=='~draft');
+  // Even legacy cloud tombstones that erased only chat/<id>/ authorize
+  // removal of the matching local directory identity, not its siblings.
+  for(const id of erasedRooms){normalized.push('agents/'+id,'agents/'+id+'/.parts/');}
   const matches=key=>selectBackupPath(normalized,key);
   const {meta,refs}=await it.state({signal});
   const nextRefs=new Map();
@@ -256,10 +260,13 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
    versions:keepVersions,
    removeVersions,
    removeValues,
-   removeBlobs,eraseRecordSelectors:normalized
+   removeBlobs,eraseRecordSelectors:[...new Set(normalized)],erasedRooms:[...new Set(erasedRooms)]
   });
   base=nextMeta.head;
-  announce(nextMeta);
+  if(erasedRooms.length){
+    const notice={kind:'erase',rooms:[...new Set(erasedRooms)],head:nextMeta.head,generation:meta.generation+1};
+    channel?.postMessage(notice);try{onExternalChange(notice);}catch{}
+  }else announce(nextMeta);
   event('storage.delete.committed',start);
   return {
    erasedPaths:refs.size-nextRefs.size,
@@ -311,6 +318,21 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  }
  return {
   stage,stageDeletes,flush,readAll,readIndex,readPage,
+  roomRetired:async id=>Boolean(await it.get('metadata','erased-room:'+encodeURIComponent(id))),
+  async acceptRoomErasure(encodedIds){
+    // A confirmed permanent erase rewrites retained history. A different
+    // open tab must not fork from the retired HEAD or re-stage the room.
+    const ids=new Set();
+    for(const id of encodedIds)if(await it.get('metadata','erased-room:'+id))ids.add(id);
+    if(!ids.size)return false;
+    const erased=key=>{const [kind,id]=key.split('/');return (kind==='chat'||kind==='agents')&&ids.has(id);};
+    for(const key of pending.keys())if(erased(key)){pending.delete(key);remoteKeys.delete(key);}
+    await drain?.catch(()=>{});
+    for(const key of pending.keys())if(erased(key)){pending.delete(key);remoteKeys.delete(key);}
+    const {meta}=await it.state({metadataOnly:true});base=meta.head;
+    if(pending.size){status('DIRTY');schedule();}else status('SAVED');
+    return true;
+  },
   recordOutbox:async()=>((await it.outboxList?.())??[]).filter(e=>e.kind==='record'),
   acknowledgeRecord:entry=>it.recordAcknowledge?.(entry),
   deferRecord:(entry,patch)=>it.recordDefer?.(entry,patch),
@@ -320,6 +342,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     // Materialization only updates the exact local revision observed before
     // downloading; concurrent edits remain journaled and are not overwritten.
     await flush();
+    const [kind,id]=key.split('/');if((kind==='agents'||kind==='chat')&&await it.get('metadata','erased-room:'+id))return false;
     const current=(await it.state({keys:[key]})).refs.get(key)??null;
     if(pending.has(key)||current!==expectedHash||current===null&&value===null||await it.get('metadata','outbox:record:'+key))return false;
     remoteKeys.add(key);pending.set(key,value);dirty();await flush();return true;

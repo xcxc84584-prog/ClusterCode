@@ -103,6 +103,13 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       `);
     },
 
+    async roomErased(owner,prefix,ctx){
+      const sql=sqlFor(ctx);
+      const row=first(await sql`SELECT CASE WHEN EXISTS(SELECT 1 FROM cc_storage_tombstone
+        WHERE principal_id=${owner}::uuid AND path IN (${prefix},'chat/')) THEN 1 ELSE 0 END AS erased`);
+      return Number(row?.erased)===1;
+    },
+
     async expired(limit,ctx){
       const sql=sqlFor(ctx);
       return sql`
@@ -459,7 +466,7 @@ export function createShardedStorageStore(shards){
     return shards[(h>>>0)%shards.length];
   };
   const ownerOps=[
-    'usage','page','find','lru','reserve','commit','cancel','release',
+    'usage','page','find','roomErased','lru','reserve','commit','cancel','release',
     'publishManifest','readManifest','listManifestHistory','listBlockHistory','findBackupMaterial','createRestorePlan','readRestorePlan','restoreArchive','touchLru','planLru','reclaimLru',
     'registerDevice','createDeletePlan','commitDelete','ackDelete',
     'authorizeDirect','getDirect','finalizeDirect','releaseDirectQuota',
