@@ -236,7 +236,7 @@ export function createVersionCLI(scope,options={}){
             const cloud=cloudClient();
             if(!flags.confirm){
               const result=await cloud.previewDelete(positional,{deviceId:options.deviceId??null,signal});
-              deletePlan={owner,plan:result.plan,paths:positional,expires:Date.parse(result.expiresAt),generation:(await local.inspect({signal})).generation};
+              deletePlan={owner,plan:result.plan,paths:positional,normalizedPaths:result.paths??positional,expires:Date.parse(result.expiresAt),generation:(await local.inspect({signal})).generation};
               return {...result,next:'storage delete '+positional.map(p=>'"'+p+'"').join(' ')+' -Plan '+result.plan+' -Confirm'};
             }
             const planId=flags.plan??(deletePlan?.owner===owner?deletePlan.plan:null);
@@ -245,11 +245,16 @@ export function createVersionCLI(scope,options={}){
             // Retain the same plan on a failed/unknown response; never create a
             // replacement automatically or erase local data without cloud commit ACK.
             const cloudRes=await cloud.confirmDelete(positional,{plan:planId,deviceId:options.deviceId??null,signal});
+            const confirmedPaths=deletePlan.normalizedPaths;
             deletePlan=null;
-            const localRes=await local.permanentErase(positional,{signal});
+            const localRes=await local.permanentErase(confirmedPaths,{signal});
             const sync=await createBlockSync(owner,options);
-            try{await sync.eraseLedger(positional,{signal});}finally{sync.close();}
-            if(options.deviceId){const pending=(await cloud.ackDelete(options.deviceId,[],{signal})).pendingPaths??[];const targets=pending.filter(p=>positional.some(t=>p===t.slice(13)||p===t.slice(13)+'/.parts/'));await cloud.ackDelete(options.deviceId,targets,{signal});}
+            try{await sync.eraseLedger(confirmedPaths,{signal});}finally{sync.close();}
+            if(options.deviceId){
+              const pending=(await cloud.ackDelete(options.deviceId,[],{signal})).pendingPaths??[];
+              const targets=pending.filter(p=>confirmedPaths.includes('virtual path/'+p));
+              for(let i=0;i<targets.length;i+=storageProtocol.maxBulkPaths)await cloud.ackDelete(options.deviceId,targets.slice(i,i+storageProtocol.maxBulkPaths),{signal});
+            }
             return {cloud:cloudRes,local:localRes,externalBackupsNotice};
           }
           if(!flags.confirm){

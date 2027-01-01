@@ -105,14 +105,14 @@ const viewerWords={
  hi:['बदलने के लिए स्वाइप करें · ज़ूम के लिए पिंच करें','ज़ूम के लिए पिंच करें · हिलाने के लिए खींचें','कोई शीर्षक नहीं','विस्तार करें','समेटें','पिछला परिणाम','अगला परिणाम','खोज साफ़ करें']
 };
 const accountKeys=["accountData","accountPermission","accountUsage","accountBilling","accountName","accountVisitor","accountUser","accountMember","accountBlocked","accountUnverified","accountCloud","accountNotOpen","accountNoData","accountTokens","accountTokenBill","accountInput","accountOutput","accountCache","accountCacheRate","accountStart","accountEnd","accountAllDates","accountHistory","accountBadDates","accountRecordCount","accountLocalDates","accountStorageUsed","accountLru","accountLruNotice","accountLruFailed","backupPicker","loadOlderMessages","loadedScopeNotice","selectLoaded","offlineUncached","syncPausedQuota","syncConflictNotice"];
-const storageUiKeys=["accountCleanup","accountCleanupCloud","accountSync","accountSyncQueued","accountSyncPaused","accountSyncComplete"];
+const storageUiKeys=["accountCleanup","accountCleanupCloud","accountSync","accountSyncQueued","accountSyncPaused","accountSyncComplete","accountSyncPartial"];
 const storageUiWords={
- "zh-TW":["自動清理","雲端空間","雲端同步","等待同步","同步暫停","同步完成"],
- en:["Automatic cleanup","Cloud space","Cloud sync","Sync queued","Sync paused","Sync complete"],
- fr:["Nettoyage automatique","Espace cloud","Synchronisation cloud","Synchronisation en attente","Synchronisation en pause","Synchronisation terminée"],
- ja:["自動クリーンアップ","クラウド容量","クラウド同期","同期待ち","同期停止","同期完了"],
- es:["Limpieza automática","Espacio en la nube","Sincronización en la nube","Sincronización en espera","Sincronización en pausa","Sincronización completa"],
- hi:["स्वचालित सफ़ाई","क्लाउड स्थान","क्लाउड सिंक","सिंक की प्रतीक्षा","सिंक रुका","सिंक पूर्ण"]
+ "zh-TW":["自動清理","雲端空間","雲端同步","等待同步","同步暫停","同步完成","{n} 筆資料僅保留本機：雲端路徑已永久刪除"],
+ en:["Automatic cleanup","Cloud space","Cloud sync","Sync queued","Sync paused","Sync complete","{n} records remain local: cloud paths were permanently deleted"],
+ fr:["Nettoyage automatique","Espace cloud","Synchronisation cloud","Synchronisation en attente","Synchronisation en pause","Synchronisation terminée","{n} éléments restent locaux : chemins cloud supprimés définitivement"],
+ ja:["自動クリーンアップ","クラウド容量","クラウド同期","同期待ち","同期停止","同期完了","{n} 件はローカルのみ：クラウドパスは完全に削除済み"],
+ es:["Limpieza automática","Espacio en la nube","Sincronización en la nube","Sincronización en espera","Sincronización en pausa","Sincronización completa","{n} registros solo locales: rutas eliminadas permanentemente"],
+ hi:["स्वचालित सफ़ाई","क्लाउड स्थान","क्लाउड सिंक","सिंक की प्रतीक्षा","सिंक रुका","सिंक पूर्ण","{n} रिकॉर्ड केवल स्थानीय हैं: क्लाउड पथ स्थायी रूप से हटाए गए"]
 };
 const accountWords={
  "zh-TW":["帳號數據","權限","用量","帳單","帳號","訪客","普通用戶","會員","已停用","身份尚未驗證","雲端存儲空間","未開放","尚無可用資料","剩餘 Token 額度","Token使用量帳單","累計輸入 TOKEN","累計輸出 TOKEN","累計快取 TOKEN","平均快取命中率","起始日期","結束日期","全部時間","歷史帳單","起始日期不得晚於結束日期","{n} 筆紀錄","日期依裝置時區","已使用 {used} / {total}","LRU 自動清理","僅回收可安全重建或已備份的歷史版本；關閉或無候選時暫停同步。","設定未確認，請重新開啟頁面確認。","選擇 ClusterCode 備份 (.ccb)","載入更早訊息","僅顯示已載入窗口","全選（已載入）","離線且尚未快取","空間已滿，同步暫停","偵測到雲端與本地衝突，已保留雙方版本"],

@@ -1261,7 +1261,7 @@ export function mountApp({
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:status.state==='idle'&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{cloudEnabled:authEnabled&&['user','member'].includes(identity?.type),onSyncStatus:status=>{if(epoch===storageEpoch){cloudSyncStatus=status;accountData.syncChanged({usageChanged:['idle','partial'].includes(status.state)&&status.done>0});}},policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}

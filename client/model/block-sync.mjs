@@ -221,7 +221,7 @@ export async function createBlockSync(identityId,{
     if(it.outboxList&&it.outboxDelete){
       const items=await it.outboxList({signal});
       for(const item of items){
-        if(matches(item.path))await it.outboxDelete(item.id);
+        if(item.kind!=='record'&&matches(item.path))await it.outboxDelete(item.id);
       }
     }
     return {removed};
