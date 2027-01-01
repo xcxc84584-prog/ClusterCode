@@ -43,5 +43,66 @@ test('authorized independent physical blocks pool rechecks marker and verifies e
  const app=root.dirs.get(record.directory);assert.ok(app.dirs.has('blocks'));assert.equal(app.dirs.has('backups'),false);
  permission='denied';await assert.rejects(folder.readBlock({...row,location}),{code:'MOUNT_PERMISSION_REQUIRED'});permission='granted';
  app.dirs.get('blocks').files.set(row.key+'.bin',new Blob(['corrupt']));await assert.rejects(folder.readBlock({...row,location}),{code:'HASH_MISMATCH'});
- await folder.writeBlock(row,data);assert.equal(await (await folder.readBlock({...row,location})).text(),'some Data');
+ assert.equal(record,null);assert.equal(folder.status().status,'unmounted');assert.equal(await app.dirs.get('blocks').files.get(row.key+'.bin').text(),'corrupt');
+ await folder.mount();assert.notEqual(folder.status().mountId,location.mountId);await assert.rejects(folder.readBlock({...row,location}),{code:'MOUNT_REQUIRED'});
+ const replacement=await folder.writeBlock(row,data);assert.equal(await (await folder.readBlock({...row,location:replacement})).text(),'some Data');
+});
+
+test('replacing the active folder never deletes detached files, rejects foreign repositories, and detaches missing committed data',async()=>{
+ const owner='mount-owner',filesystems=new Map();
+ const notFound=()=>new DOMException('missing','NotFoundError');
+ function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,queryPermission:async()=> 'granted',
+  async getDirectoryHandle(n,{create=false}={}){if(!dirs.has(n)){if(!create)throw notFound();dirs.set(n,dir(n));}return dirs.get(n);},
+  async getFileHandle(n,{create=false}={}){if(!files.has(n)){if(!create)throw notFound();files.set(n,new Blob([]));}return {getFile:async()=>{if(!files.has(n))throw notFound();return files.get(n);},createWritable:async()=>{let data;return {write:async b=>{data=b instanceof Blob?b:new Blob([b]);},close:async()=>files.set(n,data),abort:async()=>{}};}};}
+ };}
+ const first=dir('A'),second=dir('B');let selected=first,record=null,fault,refs={blocks:[],backups:[]},cancel=false;
+ const adapter={scope:owner,getMount:async()=>record,getMountFault:async()=>fault,mountRefs:async id=>filesystems.has(id)?refs:{blocks:[],backups:[]},
+  setMount:async(expected,next,options)=>{assert.equal(expected,record?.id??null);assert.equal(options.binding,record?.binding??null);record=next;fault=options.fault;},
+  clearMountPrompt:async()=>{}};
+ const model=createLocalFolder(adapter,{picker:async()=>{if(cancel)throw new DOMException('cancel','AbortError');return selected;}});
+ await model.check();await model.mount();const old=record,app=first.dirs.get(old.directory);filesystems.set(old.id,app);
+ const data=new Blob(['preserve']),row={key:crypto.randomUUID(),hash:await sha256(await data.arrayBuffer()),size:data.size};
+ const loc=await model.writeBlock(row,data);refs.blocks.push(row);
+ cancel=true;assert.equal((await model.mount()).mountId,old.id);cancel=false;
+ selected=second;await model.mount();const replacement=record;assert.notEqual(replacement.id,old.id);
+ assert.equal(await app.dirs.get('blocks').files.get(row.key+'.bin').text(),'preserve');
+ await assert.rejects(model.readBlock({...row,location:loc}),{code:'MOUNT_REQUIRED'});assert.equal(record.id,replacement.id);
+ await model.unmount();assert.equal(record,null);assert.equal(model.status().mountId,null);assert.ok(second.dirs.has(replacement.directory));
+ selected=app;await model.adopt();assert.equal(record.id,old.id);assert.notEqual(record.binding,old.binding);await model.finishCatalog();
+ assert.equal(await (await model.readBlock({...row,location:{mountId:old.id}})).text(),'preserve');
+ app.dirs.get('blocks').files.delete(row.key+'.bin');const result=await model.check();assert.equal(result.status,'unmounted');assert.equal(record,null);
+ assert.equal(result.code,'NotFoundError');assert.equal((await model.check()).code,'NotFoundError');
+ selected=second;assert.equal((await model.mount()).status,'mounted');assert.notEqual(record.id,old.id);
+ const foreign=dir('ClusterCode-'+crypto.randomUUID());foreign.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id:foreign.name.slice(12),owner:'other'})]));selected=foreign;
+ const current=record;await assert.rejects(model.mount(),{code:'MOUNT_OWNER_MISMATCH'});assert.equal(record,current);
+ model.close();
+});
+
+test('binding CAS fences detached in-flight LRF eviction and backup publication',async()=>{
+ const tx=await openIndexTrans('binding-cas-'+crypto.randomUUID()),id=crypto.randomUUID(),binding=crypto.randomUUID(),nextId=crypto.randomUUID();
+ try{
+  await tx.setMount(null,{id,binding});const data=new Blob(['safe data']),{meta}=await tx.state();
+  await tx.apply(meta.generation,{meta,blobs:[['stable',data]]});
+  tx.setBlockSource({write:async()=>({mountId:id,binding,pool:'blocks'}),read:async()=>{
+   await tx.setMount(id,{id:nextId,binding:crypto.randomUUID()},{binding});return data;
+  }});
+  await assert.rejects(tx.evict(1),{code:'MOUNT_CHANGED'});assert.equal((await tx.get('blobs','stable')).size,data.size);
+  const mount=await tx.getMount();await assert.rejects(tx.setMount(id,null,{binding}),{code:'MOUNT_CONFLICT'});
+  const job=await tx.captureBackup({id:crypto.randomUUID(),kind:'FULL',mountId:mount.id,binding:mount.binding});
+  await tx.setMount(mount.id,null,{binding:mount.binding,fault:'MOUNT_DATA_MISSING'});
+  assert.equal(await tx.getMount(),undefined);assert.equal(await tx.getMountFault(),'MOUNT_DATA_MISSING');
+  assert.equal((await tx.getBackup(job.record.id)).status,'FAILED');
+  await assert.rejects(tx.publishBackup(job.record.id,{mountId:mount.id}),/BACKUP_EXPIRED/);
+  const after=await tx.state();assert.equal(after.meta.deltaMeter?.fullBaseline,undefined);
+ }finally{tx.close();}
+});
+
+test('a stalled filesystem probe never prevents explicit unbind or resurrects a stale mount',async()=>{
+ const owner='owner',id=crypto.randomUUID();let resolveProbe,record={id,binding:crypto.randomUUID(),owner,directory:'ClusterCode-'+id,handle:{
+  kind:'directory',name:'stalled',queryPermission:()=>new Promise(resolve=>{resolveProbe=resolve;})
+ }};
+ const folder=createLocalFolder({scope:owner,getMount:async()=>record,setMount:async(expected,next)=>{assert.equal(record.id,expected);record=next;},clearMountPrompt:async()=>{}},{picker:async()=>{throw Error('not needed');}});
+ const checking=folder.check();while(!resolveProbe)await new Promise(r=>setTimeout(r,0));
+ assert.equal(folder.status().status,'checking');assert.equal((await folder.unmount()).status,'unmounted');
+ resolveProbe('granted');await checking;assert.equal(record,null);assert.equal(folder.status().status,'unmounted');folder.close();
 });

@@ -66,6 +66,8 @@ Object.entries({
   lock: 'M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3',
   folder: 'M3 5h7l2 3h9v12H3z',
   'folder-plus': 'M3 5h7l2 3h9v12H3zM12 11v6m-3-3h6',
+  'folder-minus': 'M3 5h7l2 3h9v12H3zM9 14h6',
+  'folder-swap': 'M3 5h7l2 3h9v12H3zM8 12h8l-2-2M16 16H8l2 2',
   usage: 'M3 20V4m0 16h18M7 16v-4m5 4V8m5 8V5m4 11V3',
   receipt: 'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM8 8h8m-8 4h8'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');

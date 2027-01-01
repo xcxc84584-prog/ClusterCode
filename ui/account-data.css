@@ -63,7 +63,9 @@
 .account-folder-text{min-width:0;display:grid;gap:4px}
 .account-folder-text strong{font-size:14px;font-weight:500}
 .account-folder-text span{display:block}
-#account-folder-button:disabled{opacity:.55}
+#account-folder-button:disabled,#account-unmount-button:disabled{opacity:.55}
+#account-unmount-button[hidden]{display:none}
+.account-folder-text strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .account-local-quota{margin:12px 0 6px}
 .storage-permission-dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(360px,calc(100% - 32px));padding:22px;box-shadow:0 10px 40px #0004}
 .storage-permission-dialog::backdrop{background:#0008}

@@ -150,14 +150,14 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'historyConfirm'});
   assert.match(get('#settingsDialog').innerHTML,/historyDelete/);
   click({act:'historyBack'});assert.match(get('#historyRows').innerHTML,/pending history/);
-  click({act:'historyConfirm'});click({act:'historyDelete'});
+  click({act:'historyConfirm'});click({act:'historyDelete'});await Promise.resolve();
   assert.doesNotMatch(get('#historyRows').innerHTML,/pending history/);
   assert.doesNotMatch(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/pending history/);
   assert.match(get('#historyRows').innerHTML,/Main Agent/);
   // Fixture Agent identity remains available after deleting its demo chat.
   const mainRow={dataset:{historyRoom:'main'}};
   events.keydown.forEach(fn=>fn({key:'Delete',target:{closest:()=>mainRow},preventDefault(){}}));
-  click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});
+  click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});await Promise.resolve();
   assert.doesNotMatch(get('#historyRows').innerHTML,/Main Agent/);
   assert.match(get('#pendingRows').innerHTML+' '+get('#treeRows').innerHTML,/Main Agent/);
   assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
@@ -190,6 +190,40 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   assert.doesNotMatch(get('#settingsDialog').innerHTML,/data-act="diagnosis"/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);
   await new Promise(resolve=>setTimeout(resolve,1850));
+});
+
+test('history waits for async deletion, coalesces repeated clicks and does not replace a newer modal',async()=>{
+  const {createHistoryUI}=await import('./ui/history.mjs'),{UI}=await import('./ui/components.mjs');
+  const listeners={},nodes=new Map();
+  function get(key){
+    if(!nodes.has(key))nodes.set(key,{classList:new Set(),style:{},scrollTop:0,innerHTML:'',focus(){},setAttribute(){},
+      querySelectorAll(){return [];},addEventListener(){},removeEventListener(){}});
+    const node=nodes.get(key);node.classList.contains=node.classList.has;node.classList.remove=node.classList.delete;
+    return node;
+  }
+  globalThis.document={querySelector:get,querySelectorAll:()=>[],addEventListener:(key,fn)=>(listeners[key]??=[]).push(fn)};
+  globalThis.window={addEventListener(){}};
+  let data=[{id:'a',name:'First'},{id:'b',name:'Second'}],calls=0,settle;
+  const history=createHistoryUI({interactions:{},rooms:()=>data,L:String,t:key=>key,dot:()=>'',rename(){},remove(ids){
+    calls++;
+    return new Promise(resolve=>{settle=ok=>{if(ok)data=data.filter(a=>!ids.includes(a.id));resolve(ok);};});
+  }});
+  const confirm=id=>{history.open();const row={dataset:{historyRoom:id}};listeners.keydown.forEach(fn=>fn({key:'Delete',target:{closest:()=>row},preventDefault(){}}));history.actions.historyBegin();history.actions.historyConfirm();};
+  confirm('a');
+  const first=history.actions.historyDelete();
+  assert.equal(calls,1);assert.match(get('#settingsDialog').innerHTML,/historyDelete/);
+  assert.equal(get('[data-act=historyDelete]').disabled,true);
+  await history.actions.historyDelete();assert.equal(calls,1);
+  // First failure preserves selection/confirmation for an actual retry.
+  settle(false);await first;assert.match(get('#settingsDialog').innerHTML,/historyDelete/);assert.equal(get('[data-act=historyDelete]').disabled,false);
+  const retry=history.actions.historyDelete();settle(true);await retry;
+  assert.equal(calls,2);assert.doesNotMatch(get('#historyRows').innerHTML,/First/);assert.match(get('#historyRows').innerHTML,/Second/);
+  confirm('b');const final=history.actions.historyDelete();
+  UI.modal('<p>Newer unrelated modal</p>');
+  settle(true);await final;
+  assert.equal(calls,3);assert.match(get('#settingsDialog').innerHTML,/Newer unrelated modal/);
+  history.open();assert.doesNotMatch(get('#historyRows').innerHTML,/Second/);
+  UI.close();
 });
 
 test('absolute palette roles remain readable at all lightness levels', () => {

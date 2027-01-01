@@ -567,7 +567,7 @@ def verify(browser, width, height, dpr):
     assert page.locator('#results [aria-pressed="true"]').count() == 1
     page.locator('#historyCommit').click()
     page.locator('[data-act="historyDelete"]').click()
-    assert page.locator('#results').get_by_text("History test room").count() == 0
+    expect(page.locator('#results').get_by_text("History test room")).to_have_count(0)
     assert page.locator('#results').get_by_text("Main Agent").count() == 1
     assert page.locator('#sideBody').get_by_text("History test room").count() == 0
     page.locator('[data-act="close"]').click()
@@ -1059,7 +1059,7 @@ def verify_account_data(browser):
         assert not folder.evaluate("el=>el.open")
         folder.locator("summary").click()
         expect(page.locator("#account-folder-status")).to_be_visible()
-        assert folder.locator("button").count()==2  # mount + recover existing local backup; no cloud controls
+        assert folder.locator("button:visible").count()==2  # mount + recover existing local backup; disconnected button hidden
         expect(folder.locator("#account-catalog-button")).to_be_visible()
         assert folder.evaluate("el=>el.scrollWidth<=el.clientWidth")
         folder.locator("summary").click()

@@ -81,13 +81,13 @@ test('v2 decimal block limits, UTF-8 boundaries, red-black tree and partial read
 test('persistent mount verifies folder identity and claims one permission prompt per loss',async()=>{
  const {createLocalFolder}=await import('./client/model/local-folder.mjs');
  let record,permission='granted',requests=0,marker='';const fs={kind:'directory',name:'local-test',queryPermission:async()=>permission,requestPermission:async()=>{requests++;return permission;},getDirectoryHandle:async name=>{assert.ok(name.startsWith('ClusterCode-'));return fs;},getFileHandle:async()=>({getFile:async()=>new Blob([marker]),createWritable:async()=>({write:async x=>{marker=x;},close:async()=>{},abort:async()=>{}})})};
- const it={getMount:async()=>record,setMount:async(expected,r)=>{assert.equal(expected,null);assert.equal(record,undefined);record=r;},claimMountPrompt:async id=>{assert.equal(record.id,id);if(record.prompted)return false;record.prompted=true;return true;},clearMountPrompt:async id=>{assert.equal(record.id,id);record.prompted=false;}};
+ const it={getMount:async()=>record,setMount:async(expected,r)=>{assert.equal(expected,record?.id??null);record=r;},claimMountPrompt:async id=>{assert.equal(record.id,id);if(record.prompted)return false;record.prompted=true;return true;},clearMountPrompt:async id=>{assert.equal(record.id,id);record.prompted=false;}};
  const first=createLocalFolder(it,{picker:async()=>fs});assert.equal((await first.check()).status,'unmounted');assert.equal((await first.mount()).status,'mounted');first.close();
  permission='prompt';const second=createLocalFolder(it,{picker:async()=>fs});assert.equal((await second.check({claimPrompt:true})).prompt,true);assert.equal((await second.check({claimPrompt:true})).prompt,undefined);assert.equal(requests,0);
  assert.equal((await second.recover()).status,'permission-required');assert.equal(requests,1);assert.equal((await second.check({claimPrompt:true})).prompt,undefined);
  permission='granted';assert.equal((await second.recover()).status,'mounted');permission='denied';assert.equal((await second.check({claimPrompt:true})).prompt,true);
- permission='granted';marker='{"id":"wrong"}';assert.equal((await second.check()).status,'unavailable');assert.equal(second.status().code,'MOUNT_IDENTITY_MISMATCH');
- await assert.rejects(second.mount(),/MOUNT_ALREADY_EXISTS/);
+ permission='granted';marker='{"id":"wrong"}';assert.equal((await second.check()).status,'unmounted');assert.equal(second.status().code,'MOUNT_IDENTITY_MISMATCH');assert.equal(record,null);
+ assert.equal((await second.mount()).status,'mounted');assert.ok(record.id);await second.unmount();assert.equal(record,null);
 });
 
 test('persistent red-black splices match byte-array edits, including range deletion and old versions',async()=>{

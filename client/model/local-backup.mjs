@@ -23,6 +23,9 @@ async function verifyData(data,row){
 export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,restoreFiles,restoreLegacy}={}){
  let active,closed=false;
  const ensure=()=>{if(closed)throw fail('STORAGE_CLOSED');};
+ // Diagnosis opens a separate model; lazily resolve its persisted mount rather
+ // than requiring the user to visit the account-data UI first.
+ async function mountState(){const state=folder.status();return ['loading','checking'].includes(state.status)&&folder.check?folder.check():state;}
  async function metadata(record){
   if(!record||record.status!=='VALID')throw fail('BACKUP_NOT_VALID');
   const pool=await folder.openBackup(record.kind,record.id,{mountId:record.mountId}),blob=await pool.read('manifest.json');
@@ -74,9 +77,9 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
   active=(async()=>{
    let capture;
    try{
-    capture=await it.captureBackup({id,kind,includeDirty,automatic});
+    const mount=await mountState();if(mount.status!=='mounted')throw fail('MOUNT_REQUIRED');capture=await it.captureBackup({id,kind,includeDirty,automatic,mountId:mount.mountId??undefined,binding:mount.binding});
     const {record,docs,dirty}=capture,base=record.base?await metadata(await it.getBackup(record.base)):null;
-    if(base)await validate(base.body,base.pool,null,()=>it.touchBackup(id));const pool=await folder.openBackup(record.kind,id,{create:true}),values=[];
+    if(base)await validate(base.body,base.pool,null,()=>it.touchBackup(id));const pool=await folder.openBackup(record.kind,id,{create:true,mountId:record.mountId}),values=[];if(record.binding!==undefined&&pool.binding!==record.binding)throw fail('MOUNT_CHANGED');
     for(const value of record.documentPins??record.pins){ensure();const ref=await documentRef(it,value);values.push({...ref,data:await it.get('values',value)});}
     const legacyCapture=capture.legacy?await prepareLegacyBackup(it,capture.legacy,base?.body.legacy):null;
     const required=requiredBlocks(values,legacyCapture?.blocks??[]),baseRows=new Map((base?.body.localBlocks??[]).map(row=>[row.key,row])),localBlocks=[];
@@ -175,7 +178,7 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
  // verified physical manifests, Fulls first, then Diffs. Invalid directories
  // are reported and never published as valid or used for retention.
  async function rebuildCatalog(){
-  ensure();if(!folder.listBackups)throw fail('CATALOG_UNAVAILABLE');const records=[],failed=[],entries=new Map();
+  ensure();if(!folder.listBackups)throw fail('CATALOG_UNAVAILABLE');const expected=await mountState(),records=[],failed=[],entries=new Map();
   for(const entry of (await folder.listBackups()).sort((a,b)=>(a.kind==='FULL'?0:1)-(b.kind==='FULL'?0:1))){
    try{const pool=await folder.openBackup(entry.kind,entry.id),json=await pool.read('manifest.json'),m=JSON.parse(await json.text()),body=m.body;
     if(body.owner!==it.scope||body.id!==entry.id||body.kind!==entry.kind||await sha256(JSON.stringify(body))!==m.hash)throw fail('BACKUP_OWNER_OR_HASH_MISMATCH');
@@ -183,18 +186,18 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
     records.push({id:entry.id,kind:entry.kind,base:body.base,time:body.time,counter:body.counter,scope:body.scope,hash:m.hash,status:'VALID',mountId:pool.mountId,files:body.docs.length,dirtyCount:body.dirty.length,pins:[],bytes:body.localBlocks.reduce((n,r)=>n+r.size,0)+json.size});
    }catch(e){failed.push({id:entry.id,code:e.code??e.message});}
   }
-  const imported=await it.importBackupCatalog(records);if(!failed.length)await folder.finishCatalog?.();return {imported,valid:records.length,failed};
+  const imported=await it.importBackupCatalog(records);if(!failed.length)await folder.finishCatalog?.(expected);return {imported,valid:records.length,failed};
  }
  const jobs=createRestoreJobs(it,{withBackup,validate,physicalBlock,previewRestore,restoreFiles,restoreLegacy,onEvent});
  async function remove(id){
-  ensure();const records=await it.listBackups(),target=records.find(b=>b.id===id),latest=records.filter(b=>b.status==='VALID'&&b.kind==='FULL').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];
-  if(target?.kind==='FULL'&&latest&&latest.id!==id){await verify(latest.id);const latestDiff=records.filter(b=>b.status==='VALID'&&b.base===latest.id).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];if(latestDiff)await verify(latestDiff.id);}
-  const group=await it.beginBackupDelete(id),removed=[];
+  ensure();const mount=await mountState();if(mount.status!=='mounted')throw fail('MOUNT_REQUIRED');const records=(await it.listBackups()).filter(b=>!mount.mountId||b.mountId===mount.mountId),target=records.find(b=>b.id===id),latest=records.filter(b=>b.status==='VALID'&&b.kind==='FULL').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];
+  if(!target)throw fail('MOUNT_REQUIRED');if(target?.kind==='FULL'&&latest&&latest.id!==id){await verify(latest.id);const latestDiff=records.filter(b=>b.status==='VALID'&&b.base===latest.id).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];if(latestDiff)await verify(latestDiff.id);}
+  const group=await it.beginBackupDelete(id,{mountId:mount.mountId??undefined}),removed=[];
   for(const b of group){await folder.removeBackup(b.kind,b.id,b.mountId);await it.finishBackupDelete(b.id);removed.push(b.id);}
   return {removed};
  }
  async function cleanup({preview=false}={}){
-  const settings=await it.backupRetention(),records=(await it.listBackups()).filter(b=>b.status==='VALID').sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
+  const mount=await mountState(),settings=await it.backupRetention(),records=(await it.listBackups()).filter(b=>mount.status==='mounted'&&b.status==='VALID'&&(!mount.mountId||b.mountId===mount.mountId)).sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
   const fulls=records.filter(b=>b.kind==='FULL'),latest=fulls.at(-1),latestDiff=records.filter(b=>b.kind==='DIFF'&&b.base===latest?.id).at(-1),targets=[];
   let total=records.reduce((n,b)=>n+b.bytes,0),count=fulls.length;
   const over=()=>settings.bytes!==null&&total>settings.bytes;

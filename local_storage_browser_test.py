@@ -3,6 +3,7 @@ from http.server import ThreadingHTTPServer
 from threading import Thread
 from pathlib import Path
 import os
+import re
 import tempfile
 from playwright.sync_api import sync_playwright, expect
 from serve import Handler, ROUTE
@@ -179,6 +180,7 @@ with sync_playwright() as pw:
       await cli.close();await lazy.close();return true;
     }""")
     assert result
+    page.locator("#files").set_input_files({"name":"durable.txt","mimeType":"text/plain","buffer":b"durable attachment"})
     page.locator("#draft").fill("durable browser chat")
     expect(page.locator('[data-act="submit"]')).to_be_enabled(timeout=5000)
     page.locator('[data-act="submit"]').click()
@@ -195,6 +197,41 @@ with sync_playwright() as pw:
     page.reload()
     expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#messageList")).to_contain_text("durable browser chat")
+    # Production history must reflect the committed deletion on the first
+    # confirmation, including an unloaded (lazy) room and its attachment.
+    page.locator('[data-act="fresh"]').click()
+    page.locator("#files").set_input_files({"name":"second.txt","mimeType":"text/plain","buffer":b"second attachment"})
+    page.locator("#draft").fill("second durable browser chat")
+    page.locator('[data-act="submit"]').click()
+    for _ in range(200):
+        rooms=page.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const m=await createChatStorage('static-preview');try{return (await m.hydrateIndex()).agents.map(a=>({id:a.id,name:a.name}));}finally{await m.close();}}""")
+        if len(rooms)==2:
+            break
+        page.wait_for_timeout(25)
+    assert len(rooms)==2, rooms
+    # Hydration loads only the first index room. Delete the other via history,
+    # without first visiting its content, to test lazy enumeration.
+    survivor,removed=rooms
+    page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    page.locator('[data-act="past"]').click()
+    row=page.locator(f'[data-history-room="{removed["id"]}"]')
+    expect(row).to_be_visible()
+    row.press("Delete")
+    page.locator('[data-act="historyBegin"]').click()
+    page.locator('#historyCommit').click()
+    page.locator('[data-act="historyDelete"]').click()
+    expect(page.locator('#settingsDialog')).to_have_class(re.compile('modal-stage-history-list'))
+    expect(page.locator(f'[data-history-room="{removed["id"]}"]')).to_have_count(0)
+    expect(page.locator(f'[data-history-room="{survivor["id"]}"]')).to_have_count(1)
+    refs=page.evaluate("""async id=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{const {refs}=await tx.state();return [...refs.keys()].filter(key=>key==='agents/'+id||key.startsWith('chat/'+id+'/'));}finally{tx.close();}}""",removed["id"])
+    assert refs==[], refs
+    page.reload()
+    expect(page.locator("#globalLoader")).not_to_be_visible()
+    page.locator('[data-act="past"]').click()
+    expect(page.locator(f'[data-history-room="{removed["id"]}"]')).to_have_count(0)
+    expect(page.locator(f'[data-history-room="{survivor["id"]}"]')).to_have_count(1)
+    page.locator('[data-act="close"]').click()
     # The production editor uses the same principal database in two tabs.
     # Check the actual overlay and controls, not just the model state.
     page.locator('[data-work="editor"]').click()
@@ -283,6 +320,49 @@ with sync_playwright() as pw:
         page.locator("[data-doc-jump]").fill("127999")
         page.locator("[data-doc-go]").click()
         expect(page.locator("[data-doc-source]")).to_have_value("🍋\n"+"z"*127994)
+    # Real account-data UI with OPFS as a deterministic directory-picker stand-in.
+    # Actual browser handles are persisted by IndexedDB across reloads.
+    folder_context=browser.new_context(viewport={"width":320,"height":720})
+    folder_page=folder_context.new_page()
+    folder_page.add_init_script("""() => {
+      window.showDirectoryPicker=async()=> {
+        const root=await navigator.storage.getDirectory();
+        return root.getDirectoryHandle(window.testFolderName??'repository-a',{create:true});
+      };
+      Object.defineProperty(FileSystemDirectoryHandle.prototype,'queryPermission',{configurable:true,value:async()=> 'granted'});
+      Object.defineProperty(FileSystemDirectoryHandle.prototype,'requestPermission',{configurable:true,value:async()=> 'granted'});
+    }""")
+    folder_page.goto(url+"#account-data")
+    expect(folder_page.locator("#globalLoader")).not_to_be_visible()
+    folder_page.locator("#account-local-folder summary").click()
+    mount=folder_page.locator("#account-folder-button")
+    detach=folder_page.locator("#account-unmount-button")
+    expect(mount).to_be_enabled()
+    mount.click()
+    expect(detach).to_be_visible()
+    expect(mount).to_be_enabled()
+    binding=folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{return (await tx.getMount()).id;}finally{tx.close();}}""")
+    folder_page.evaluate("window.testFolderName='repository-b'")
+    mount.click()
+    expect(folder_page.locator("#account-folder-status")).to_contain_text("repository-b")
+    assert folder_page.locator("#account-local-folder").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{
+      const m=await tx.getMount();const app=await m.handle.getDirectoryHandle(m.directory);await app.removeEntry('mount.json');
+      }finally{tx.close();}}""")
+    folder_page.reload()
+    expect(folder_page.locator("#globalLoader")).not_to_be_visible()
+    folder_page.locator("#account-local-folder summary").click()
+    expect(detach).not_to_be_visible()
+    expect(mount).to_be_enabled()
+    assert folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{return !(await tx.getMount());}finally{tx.close();}}""")
+    mount.click()
+    expect(detach).to_be_visible()
+    expect(mount).to_be_enabled()
+    detach.click()
+    expect(detach).not_to_be_visible()
+    # Neither explicit unbind nor automatic invalidation deletes the data in A.
+    assert folder_page.evaluate("""async id=>{const root=await navigator.storage.getDirectory(),a=await root.getDirectoryHandle('repository-a'),app=await a.getDirectoryHandle('ClusterCode-'+id);return !!await app.getFileHandle('mount.json');}""",binding)
+    folder_context.close()
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result

@@ -56,7 +56,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       '<h1 class="ellipsis" title="'+esc(label)+'">'+esc(label)+'</h1><nav class="switch account-tabs" aria-label="'+esc(label)+'">'+tabs.map(([id,glyph,key])=>'<button type="button" data-account-tab="'+id+'" title="'+esc(t(key))+'" aria-label="'+esc(t(key))+'" aria-pressed="'+(active===id)+'" class="'+(active===id?'active':'')+'">'+icon(glyph)+'<span class="ellipsis">'+esc(t(key))+'</span></button>').join('')+'</nav></header>'+
       '<div class="account-data-scroll"><div class="account-data-content">'+
       '<div id="account-permission" class="account-permission"><section class="account-card" aria-label="'+esc(t('accountName'))+'"><h2>'+esc(t('accountName'))+'</h2><div id="account-identity"></div></section>'+
-      '<section class="account-card"><details id="account-local-folder"><summary><h2>'+esc(t('storageBackup'))+'</h2>'+icon('down')+'</summary><div class="account-folder-body"><div class="row">'+icon('folder')+'<div class="grow account-folder-text"><strong>'+esc(t('localDeviceStorage'))+'</strong><span id="account-folder-status" class="small ellipsis" role="status"></span></div>'+UI.iconButton('folder-plus',t('mountFolder'),{id:'account-folder-button',extra:'data-account-action="mount"'})+UI.iconButton('past',t('adoptBackupFolder'),{id:'account-catalog-button',extra:'data-account-action="catalog"'})+'</div><div id="account-catalog-result" class="small account-catalog-result" role="status" hidden></div></div></details></section></div>'+
+      '<section class="account-card"><details id="account-local-folder"><summary><h2>'+esc(t('storageBackup'))+'</h2>'+icon('down')+'</summary><div class="account-folder-body"><div class="row">'+icon('folder')+'<div class="grow account-folder-text"><strong>'+esc(t('localDeviceStorage'))+'</strong><span id="account-folder-status" class="small ellipsis" role="status"></span></div>'+UI.iconButton('folder-plus',t('mountFolder'),{id:'account-folder-button',extra:'data-account-action="mount"'})+UI.iconButton('folder-minus',t('unmountFolder'),{id:'account-unmount-button',extra:'data-account-action="unmount"'})+UI.iconButton('past',t('adoptBackupFolder'),{id:'account-catalog-button',extra:'data-account-action="catalog"'})+'</div><div id="account-catalog-result" class="small account-catalog-result" role="status" hidden></div></div></details></section></div>'+
       '<div id="account-usage" class="account-usage" hidden><section class="account-card"><h2>'+esc(t('localStorageUsage'))+'</h2><div id="account-local-usage" role="status">'+esc(t('accountNoData'))+'</div></section><section class="account-card"><h2>'+esc(t('accountCloud'))+'</h2><div id="account-storage"></div></section><section class="account-card"><h2>'+esc(t('accountTokens'))+'</h2><div id="account-tokens"></div></section></div>'+
       '<section id="account-billing" class="account-card" hidden><details id="account-bill"><summary><h2>'+esc(t('accountTokenBill'))+'</h2>'+icon('down')+'</summary><div class="account-bill-body">'+
       '<div class="account-metrics">'+metrics.map((key,i)=>'<div class="account-metric"><span class="small">'+esc(t(key))+'</span><strong id="account-metric-'+i+'">—</strong></div>').join('')+'</div>'+
@@ -106,14 +106,16 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   }
   function refreshMount(){
     if(!visible)return;const model=readLocal(),value=model?.folder.status(),status=el('account-folder-status'),button=el('account-folder-button');
-    const key={unmounted:'mountUnmounted',mounted:'mountMounted',unsupported:'mountUnsupported','permission-required':'mountPending',unavailable:'mountUnavailable','catalog-required':'rebuildBackupCatalog'}[value?.status]??'accountNoData';
-    const label=t(key)+(value?.name?' · '+value.name:'');status.textContent=label;status.title=label;
-    const recover=!!value?.mountId,action=t(recover?'recoverFolder':'mountFolder');button.setAttribute('aria-label',action);button.title=action;
-    button.disabled=mountBusy===model||!value||['loading','mounted','unsupported','catalog-required'].includes(value.status);
-    button.innerHTML=icon(recover?'reset':'folder-plus');
-    const catalog=el('account-catalog-button'),result=el('account-catalog-result'),catalogLabel=t(recover?'rebuildBackupCatalog':'adoptBackupFolder');
+    const key={unmounted:'mountUnmounted',mounted:'mountMounted',checking:'backupCatalogWorking',unsupported:'mountUnsupported','permission-required':'mountPending',unavailable:'mountUnavailable','catalog-required':'rebuildBackupCatalog'}[value?.status]??'accountNoData';
+    const lost=!value?.mountId&&['MOUNT_IDENTITY_MISMATCH','MOUNT_DATA_MISSING','NotFoundError','TypeMismatchError'].includes(value?.code);const label=t(lost?'mountDamagedDetached':key)+(value?.name?' · '+value.name:'');status.textContent=label;status.title=label;
+    const recover=value?.status==='permission-required',bound=!!value?.mountId,action=t(recover?'recoverFolder':bound?'rebindFolder':'mountFolder');button.setAttribute('aria-label',action);button.title=action;
+    button.disabled=mountBusy===model||!value||['loading','unsupported'].includes(value.status);
+    button.innerHTML=icon(recover?'reset':bound?'folder-swap':'folder-plus');
+    if(value?.status!=='permission-required')closeRecovery();
+    const unmount=el('account-unmount-button');unmount.hidden=!bound;unmount.disabled=mountBusy===model||!bound;
+    const catalog=el('account-catalog-button'),result=el('account-catalog-result'),catalogLabel=t(bound?'rebuildBackupCatalog':'adoptBackupFolder');
     catalog.title=catalogLabel;catalog.setAttribute('aria-label',catalogLabel);
-    catalog.disabled=mountBusy===model||!value||['loading','unsupported','permission-required','unavailable'].includes(value.status);
+    catalog.disabled=mountBusy===model||!value||['loading','checking','unsupported','permission-required','unavailable'].includes(value.status);
     if(catalogResult?.model!==model)catalogResult=null;
     result.hidden=!catalogResult;result.textContent=catalogResult?t(catalogResult.label)+(catalogResult.detail?' · '+catalogResult.detail:''):'';
 
@@ -131,7 +133,13 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   }
   async function mountAction(model=readLocal()){
     if(!model||model!==readLocal()||mountBusy===model)return;const status=model.folder.status();mountBusy=model;refreshMount();
-    try{await (status.mountId?model.folder.recover():model.folder.mount());}catch{}finally{if(mountBusy===model)mountBusy=null;refreshMount();}
+    try{catalogResult=null;const next=await (status.status==='permission-required'?model.folder.recover():model.folder.mount());if(next.status==='catalog-required'){const value=await model.backup.rebuildCatalog();catalogResult={model,label:value.failed.length?'backupCatalogFailed':'backupCatalogReady',detail:String(value.failed.length||value.valid)};}}catch(error){catalogResult={model,label:'mountActionFailed',detail:error.code??error.name};}finally{if(mountBusy===model)mountBusy=null;refreshMount();}
+  }
+  async function unmountAction(){
+    const model=readLocal();if(!model||mountBusy===model)return;
+    mountBusy=model;catalogResult=null;closeRecovery();refreshMount();
+    try{await model.folder.unmount();}catch(error){catalogResult={model,label:'mountActionFailed',detail:error.code??error.name};}
+    finally{if(mountBusy===model)mountBusy=null;refreshMount();}
   }
   async function rebuildCatalog(){
     const model=readLocal();if(!model||mountBusy===model)return;mountBusy=model;
@@ -193,6 +201,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     const action=e.target.closest('[data-account-action]')?.dataset.accountAction;
     if(action==='back')back();
     else if(action==='mount')void mountAction();
+    else if(action==='unmount')void unmountAction();
     else if(action==='catalog')void rebuildCatalog();
     else if(action==='reset'){start=end='';el('account-start').value=el('account-end').value='';updateBills();}
     else if(action==='download'&&rows?.length)downloadLocal(new Blob([tokenCsv(rows)],{type:'text/csv;charset=utf-8'}),'ClusterCode-Token-'+(start||'all')+'_'+(end||'all')+'.csv');

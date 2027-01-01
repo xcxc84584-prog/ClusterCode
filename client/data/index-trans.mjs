@@ -77,10 +77,11 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
      if(!location?.mountId)throw Error('MOUNT_IDENTITY_MISMATCH');
      const verified=await retryBlockIO(()=>blockSource.read({...row,location}));
      if(!(verified instanceof Blob)||verified.size!==row.size||await sha256(await verified.arrayBuffer())!==row.hash)throw Error('HASH_MISMATCH');
-     const published=await transact(['blockData','blockMeta'],'readwrite',async s=>{
+     const published=await transact(['blockData','blockMeta','metadata'],'readwrite',async s=>{
+      if(location.binding!==undefined){const mount=await request(s('metadata').get('local-folder'));if(mount?.id!==location.mountId||(mount?.binding??null)!==location.binding)throw fail('MOUNT_CHANGED');}
       const os=s('blockMeta'),rows=await request(os.getAll()),first=ordered(rows).find(r=>!condition||condition(r)),current=await request(os.get(row.key));
       if(first?.key!==row.key||current.at!==row.at||current.hits!==row.hits||current.hash!==row.hash||current.location||await request(s('blockData').getKey(row.key))===undefined)return false;
-      os.put({...current,location},row.key);s('blockData').delete(row.key);return true;
+      const {binding:_,...physical}=location;os.put({...current,location:physical},row.key);s('blockData').delete(row.key);return true;
      });
      if(!published){if(++races>12)throw Error('CACHE_CONFLICT');continue;}races=0;freed+=row.size;moved.push(row.key);lastEviction={status:'running',requested:bytes,freed};
     }
@@ -171,6 +172,11 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   scope,close:()=>db.close(),
   setBlockSource:source=>{blockSource=source;},cacheStatus,setCapacity,cleanIdle,evict,
   getMount:()=>get('metadata','local-folder'),
+  getMountFault:()=>get('metadata','local-folder-fault'),
+  async mountRefs(id){return transact(['blockMeta','backups'],'readonly',async s=>({
+   blocks:(await request(s('blockMeta').getAll())).filter(r=>r.location?.mountId===id).map(r=>({key:r.key,size:r.size})),
+   backups:(await request(s('backups').getAll())).filter(r=>r.mountId===id&&r.status==='VALID').map(r=>({id:r.id,kind:r.kind,hash:r.hash}))
+  }));},
   async localDevice(){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata');let id=await request(os.get('local-device'));if(!id){id=crypto.randomUUID();os.add(id,'local-device');}return id;});},
   async managedPins(){return transact(['memberVersions','memberWork','backups'],'readonly',async s=>{const versions=await request(s('memberVersions').getAll()),work=await request(s('memberWork').getAll()),backups=await request(s('backups').getAll());return [...new Set([...versions,...work].map(v=>v.value).concat(backups.filter(b=>b.status==='WRITING').flatMap(b=>b.pins)))];});},
   async orphanCandidates(){
@@ -240,12 +246,13 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
    for(let i=0;i<keys.length;i++){const f=files[i],members=[];if(f.deletedAt)continue;for(const m of f.members.filter(m=>!m.deletedAt)){const v=await request(s('memberVersions').get(m.head));if(!v||v.member!==m.id)throw Error('CORRUPT_MEMBER_VERSION');members.push({id:m.id,value:v.value,head:v.id});}rows.push({path:'cluster/local/'+keys[i],id:f.id,main:f.main,members});}
    return rows;
   });},
-  async captureBackup({id,kind,includeDirty=false,automatic=false,time=Date.now()}){
+  async captureBackup({id,kind,includeDirty=false,automatic=false,time=Date.now(),mountId,binding}){
    return transact(['objects','versions','metadata','managedFiles','memberVersions','memberWork','backups'],'readwrite',async s=>{
     const os=s('backups'),records=await request(os.getAll());
+    if(binding!==undefined){const current=await request(s('metadata').get('local-folder'));if(current?.id!==mountId||(current?.binding??null)!==binding)throw fail('MOUNT_CHANGED');}
     const active=records.find(b=>b.status==='WRITING'&&b.expires>time);if(active)throw Error('BACKUP_BUSY');
     for(const b of records.filter(b=>b.status==='WRITING'))os.put({...b,status:'FAILED',code:'INTERRUPTED',pins:[]},b.id);
-    const full=records.filter(b=>b.status==='VALID'&&b.kind==='FULL').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];
+    const full=records.filter(b=>b.status==='VALID'&&b.kind==='FULL'&&(mountId===undefined||b.mountId===mountId)).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];
     if(kind==='DIFF'&&!full){if(!automatic)throw Error('FULL_BACKUP_REQUIRED');kind='FULL';}
     const files=s('managedFiles'),[keys,values]=await Promise.all([request(files.getAllKeys()),request(files.getAll())]),docs=[],pins=new Set();
     for(let i=0;i<keys.length;i++){
@@ -262,7 +269,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     const dirty=includeDirty?(await request(s('memberWork').getAll())).map(w=>({path:'cluster/local/'+w.path,member:w.member,base:w.base,value:w.value,revision:w.revision,time:w.time})):[];for(const w of dirty){pins.add(w.value);const base=await request(s('memberVersions').get(w.base));if(!base||base.member!==w.member)throw Error('CORRUPT_MEMBER_VERSION');w.baseVersion=base;pins.add(base.value);}
     const meta=(await request(s('metadata').get('state')))??initial(),counter=meta.deltaMeter?.committed??'0';
     const documentPins=[...pins],legacy=await captureLegacy(s,meta,pins);
-    const record={id,kind,base:kind==='DIFF'?full.id:null,time,counter,includeDirty,scope:'account-local',status:'WRITING',expires:time+600_000,pins:[...pins],documentPins};
+    const record={id,kind,base:kind==='DIFF'?full.id:null,...(mountId===undefined?{}:{mountId}),...(binding===undefined?{}:{binding}),time,counter,includeDirty,scope:'account-local',status:'WRITING',expires:time+600_000,pins:[...pins],documentPins};
     os.add(record,id);return {record,docs,dirty,legacy};
    });
   },
@@ -271,7 +278,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async publishBackup(id,published){
    return transact(['metadata','backups'],'readwrite',async s=>{
     const os=s('backups'),b=await request(os.get(id));if(b?.status!=='WRITING'||b.expires<Date.now())throw Error('BACKUP_EXPIRED');
-    const metadata=s('metadata'),meta=(await request(metadata.get('state')))??initial(),meter={...meta.deltaMeter};
+    const metadata=s('metadata');if(b.binding!==undefined){const current=await request(metadata.get('local-folder'));if(current?.id!==b.mountId||(current?.binding??null)!==b.binding||published.mountId!==b.mountId)throw fail('MOUNT_CHANGED');}const meta=(await request(metadata.get('state')))??initial(),meter={...meta.deltaMeter};
     if(b.kind==='FULL'||b.base)meter.diffBaseline=b.counter;if(b.kind==='FULL')meter.fullBaseline=b.counter;
     const result={...b,...published,pins:[],documentPins:[],status:'VALID'};os.put(result,id);metadata.put({...meta,deltaMeter:meter,generation:meta.generation+1},'state');return result;
    });
@@ -279,9 +286,9 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async pinBackupRead(ids,token,{release=false}={}){
    return transact(['backups'],'readwrite',async s=>{const os=s('backups'),now=Date.now();for(const id of ids){const b=await request(os.get(id));if(!b||!release&&b.status!=='VALID')throw Error('BACKUP_NOT_VALID');const readers=Object.fromEntries(Object.entries(b.readers??{}).filter(([,expires])=>expires>now));if(release)delete readers[token];else readers[token]=now+600_000;os.put({...b,readers},id);}});
   },
-  async beginBackupDelete(id){
+  async beginBackupDelete(id,{mountId}={}){
    return transact(['metadata','backups'],'readwrite',async s=>{
-    const os=s('backups'),records=await request(os.getAll()),tasks=await request(s('metadata').getAll(IDBKeyRange.bound('restore-task:','restore-task:\uffff'))),target=records.find(b=>b.id===id),now=Date.now();if(!target||!['VALID','DELETING'].includes(target.status))throw Error('BACKUP_NOT_VALID');
+    const os=s('backups'),records=(await request(os.getAll())).filter(b=>mountId===undefined||b.mountId===mountId),tasks=await request(s('metadata').getAll(IDBKeyRange.bound('restore-task:','restore-task:\uffff'))),target=records.find(b=>b.id===id),now=Date.now();if(!target||!['VALID','DELETING'].includes(target.status))throw Error('BACKUP_NOT_VALID');
     const valid=records.filter(b=>b.status==='VALID').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id)),full=valid.find(b=>b.kind==='FULL'),latestDiff=valid.find(b=>b.kind==='DIFF'&&b.base===full?.id);
     if(id===full?.id||id===latestDiff?.id)throw Error('MINIMUM_BACKUP_PROTECTED');
     const group=target.kind==='FULL'?[...records.filter(b=>b.base===id&&['VALID','DELETING'].includes(b.status)),target]:[target];
@@ -308,11 +315,19 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   });},
   async importBackupCatalog(records){return transact(['metadata','backups'],'readwrite',async s=>{
    const os=s('backups'),existing=await request(os.getAll());let count=0;
-   for(const row of records){const current=existing.find(x=>x.id===row.id);if(current){if(current.status!=='VALID'||current.hash!==row.hash)throw Error('BACKUP_CATALOG_CONFLICT');continue;}os.add(row,row.id);count++;}return count;
+   for(const row of records){const current=existing.find(x=>x.id===row.id);if(current){if(current.status!=='VALID'||current.hash!==row.hash||current.mountId!==row.mountId)throw Error('BACKUP_CATALOG_CONFLICT');continue;}os.add(row,row.id);count++;}return count;
   });},
   async claimMountPrompt(id){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if(current?.id!==id||current.prompted)return false;os.put({...current,prompted:true},'local-folder');return true;});},
   async clearMountPrompt(id){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if(current?.id===id&&current.prompted)os.put({...current,prompted:false},'local-folder');});},
-  async setMount(expected,record){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if((current?.id??null)!==expected)throw Object.assign(Error('MOUNT_CONFLICT'),{code:'MOUNT_CONFLICT'});os.put(record,'local-folder');});},
+  async setMount(expected,record,{binding,fault}={}){return transact(['metadata','backups'],'readwrite',async s=>{
+   const os=s('metadata'),current=await request(os.get('local-folder'));
+   if((current?.id??null)!==expected||binding!==undefined&&(current?.binding??null)!==binding)throw fail('MOUNT_CONFLICT');
+   if(record)os.put(record,'local-folder');else os.delete('local-folder');
+   if(fault)os.put(fault,'local-folder-fault');else os.delete('local-folder-fault');
+   if(current&&(current.id!==record?.id||current.binding!==record?.binding)){
+    const backups=s('backups');for(const b of await request(backups.getAll()))if(b.status==='WRITING'&&b.mountId===current.id)backups.put({...b,status:'FAILED',code:'MOUNT_CHANGED',pins:[],documentPins:[]},b.id);
+   }
+  });},
   has:(store,key)=>transact([store],'readonly',async s=>await request(s(store).getKey(key))!==undefined),
   get:async(store,key)=>['values','blobs'].includes(store)?decode(store,await get(store,key),key):get(store,key),readBlobRange:readBlob,blobManifest:manifest,
   async copyBlob(key,sink,{signal}={}){
