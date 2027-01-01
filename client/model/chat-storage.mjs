@@ -11,6 +11,8 @@ const roomPath=id=>'chat/'+part(id);
 
 export async function createChatStorage(scope,options={}){
   let recordSync=null,folder=null,closed=false,transition=Promise.resolve();
+  const forceLifecycle=new AbortController();
+  const forceSignal=signal=>signal?AbortSignal.any([signal,forceLifecycle.signal]):forceLifecycle.signal;
   const cloudEligible=options.cloudEnabled===true&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(scope);
   // Journaling stays enabled while automatic cloud activity is paused.
   const local=await createLocalStorageModel(scope,{...options,cloudEnabled:cloudEligible,
@@ -21,7 +23,12 @@ export async function createChatStorage(scope,options={}){
   let cloudEnabled=cloudEligible&&prefs.cloudEnabled!==false;
   async function startCloud(){
     if(!cloudEnabled||closed||recordSync)return;
-    try{recordSync=await createRecordSync(scope,local,options);}
+    try{
+      const saved=await local.deviceIdentityGet();
+      const deviceId=options.deviceId??saved?.deviceId??storageDeviceId(scope);
+      recordSync=await createRecordSync(scope,local,{...options,deviceId,
+        deviceToken:saved?.deviceId===deviceId?saved.deviceToken:options.deviceToken});
+    }
     catch{options.onEvent?.('storage.index.sync',{outcome:'failed',durationMs:0});}
   }
   const settingsChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('cc-storage-settings:'+scope):null;
@@ -368,12 +375,15 @@ export async function createChatStorage(scope,options={}){
     permanentErase:async(...args)=>{const result=await local.permanentErase(...args);folder?.schedule();return result;},
     previewForceSync:async({signal}={})=>{
       if(!cloudEligible||closed)throw Error('CAPABILITY_UNAVAILABLE');
+      signal=forceSignal(signal);
       const {cloud,deviceId}=await forceClient(signal);
       return previewForceSync(local,cloud,{deviceId,signal,policy:options.policy?.()??runtimePolicyDefaults});
     },
     confirmForceSync:(plan,{signal,onProgress}={})=>{
       if(!cloudEligible||closed)throw Error('CAPABILITY_UNAVAILABLE');
+      signal=forceSignal(signal);
       const task=transition.catch(()=>{}).then(async()=>{
+        signal.throwIfAborted();
         const old=recordSync;recordSync=null;await old?.close();
         try{
           const {cloud,deviceId}=await forceClient(signal);
@@ -384,7 +394,7 @@ export async function createChatStorage(scope,options={}){
             return await settleForceSync(local,cloud,plan,result,deviceId).catch(()=>({...result,localPending:true}));
           }catch(e){
             // Abort is idempotent; if the final response was lost it reports the committed result.
-            const result=await cloud.abortForce(deviceId,plan.serverPlan).catch(()=>null);
+            const result=closed?null:await cloud.abortForce(deviceId,plan.serverPlan).catch(()=>null);
             if(result?.state==='committed')return await settleForceSync(local,cloud,plan,result,deviceId).catch(()=>({...result,localPending:true}));
             options.onEvent?.('storage.force.commit',{outcome:'failed',durationMs:Date.now()-started});
             throw e;
@@ -399,7 +409,7 @@ export async function createChatStorage(scope,options={}){
     mountFolder:()=>folder?.attach(),
     restoreFolderPermission:()=>folder?.authorize(),
     unmountFolder:()=>folder?.detach(),
-    close:async()=>{closed=true;settingsChannel?.close();await transition.catch(()=>{});await recordSync?.close();await folder?.close();await local.close();},
+    close:async()=>{closed=true;forceLifecycle.abort();settingsChannel?.close();await transition.catch(()=>{});await recordSync?.close();await folder?.close();await local.close();},
     agent,
     room,
     hydrate,

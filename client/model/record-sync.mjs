@@ -224,7 +224,16 @@ export async function createRecordSync(owner,local,{
       await settleDedup(key,entry,entry.path,branchId,observed.head,ptr,observed.pointer?.generation);
       return;
     }
-    const divergent=!observed.pending&&(observed.code==='010'||observed.code==='110'||(observed.code==='000'&&observed.head));
+    const divergentLedger=!observed.pending&&(observed.code==='010'||observed.code==='110'||(observed.code==='000'&&observed.head));
+    // A force/account-pointer commit can update the canonical record pointer
+    // before its optional byte-cache ledger. If the server still has that
+    // exact revision, rebase the ledger without downloading old payloads.
+    const pointerMatches=Boolean(ptr?.cloudRevision&&observed.head?.revision===ptr.cloudRevision&&
+      (observed.head.branchId??'main')===branchId);
+    if(divergentLedger&&pointerMatches&&sync.setBranchBaseline){
+      await sync.setBranchBaseline(entry.path,{branchId,cloudRevision:ptr.cloudRevision,signal});
+    }
+    const divergent=divergentLedger&&!pointerMatches;
     if(divergent&&observed.head){
       let baseExists,localOp,remoteOp,explicitRestore=false;
       if(ptr?.cloudRevision){

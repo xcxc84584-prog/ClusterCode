@@ -1094,3 +1094,29 @@ test('force source settlement never ACKs a locally changed record',async()=>{
   const result=await settleForceSync(local,cloud,{entries:{[a]:{hash},[b]:{hash}}},{state:'committed',pointers:{[a]:{revision:'r1',generation:4,opId:'o1'},[b]:{revision:'r2',generation:5,opId:'o2'}}},'dev-a');
   assert.equal(result.localPending,true);assert.deepEqual(acks.map(a=>a.opId),['o1']);
 });
+
+
+test('the next edit after force source settlement updates main rather than forking a stale byte ledger',async()=>{
+  const f=makeCloudFixture(),mem=makeMemoryTrans(),origin='https://cluster.example';
+  const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:userA}:f.service.handlers[id](args,ctx)});
+  const fetcher=(url,init)=>gateway(new Request(origin+url,{...init,headers:{...init?.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  const cfg=()=>({...runtimePolicyDefaults,localFlushMs:60000});
+  const local=await createLocalStorageModel(userA.id,{openTrans:mem.openTrans,cloudEnabled:true,policy:cfg});
+  const sync=await createRecordSync(userA.id,local,{openTrans:mem.openTrans,fetcher,policy:cfg,deviceId:'dev-a'});
+  try{
+    const key='chat/force/messages/one',path='virtual path/'+key;
+    local.stage(key,{text:'before'});await local.flush();await sync.flush({manual:true});
+    const old=await f.metadata.find(userA.id,key,null,null,'main');
+    const {prepareValue}=await import('./client/data/version.mjs');
+    const value={text:'forced'},prepared=await prepareValue(value);
+    const bytes=new TextEncoder().encode(JSON.stringify({version:1,recordHash:prepared.hash,data:prepared.data,blobs:[]}));
+    const dev=await local.deviceIdentityGet();
+    const committed=await f.service.handlers['storage.block.commit']({path,id:crypto.randomUUID(),hash:await sha(bytes),bytes,expected:old.revision,branchId:'main',deviceId:'dev-a',contentHash:prepared.hash},{actor:userA,deviceToken:dev.deviceToken});
+    local.stage(key,value);await local.flush();
+    const entry=(await local.recordOutbox()).find(e=>e.path===path);
+    await local.settleSyncedRecord(key,entry,{deviceId:'dev-a',branchId:'main',cloudRevision:committed.revision,expectedHash:prepared.hash});
+    local.stage(key,{text:'after-force'});await local.flush();await sync.flush({manual:true});
+    assert.deepEqual((await f.metadata.listBranches(userA.id,key)).map(b=>b.branchId),['main']);
+    assert.equal((await local.recordOutbox()).length,0);
+  }finally{await sync.close();await local.close();}
+});
