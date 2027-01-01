@@ -65,6 +65,15 @@ with sync_playwright() as pw:
        const pools=[];for await(const [n] of directory.entries())pools.push(n);if(!pools.includes('blocks')||!pools.includes('backups'))throw Error('pools not independent');
        permission='denied';let rejected=false;try{await backup.verify(full.id);}catch(e){rejected=true;}if(!rejected)throw Error('permission bypass');
        permission='granted';if((await backup.verify(full.id)).integrity!=='PASS')throw Error('recovery failed');
+       // Rebuild a lost catalog from actual independently stored OPFS manifests.
+       const raw=await new Promise((ok,no)=>{const r=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(scope));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
+       await new Promise((ok,no)=>{const t=raw.transaction('backups','readwrite');t.objectStore('backups').delete(full.id);t.oncomplete=ok;t.onabort=()=>no(t.error);});
+       const rebuilt=await backup.rebuildCatalog();if(rebuilt.valid!==1||rebuilt.failed.length||!(await tx.getBackup(full.id)))throw Error('catalog rebuild from OPFS failed');
+       const {pieces}=await import('./client/data/block-tree.mjs'),{createLocalRecovery}=await import('./client/model/local-recovery.mjs');
+       const bValue=await tx.get('values',await tx.get('objects','documents/b')),bTree=await tx.blobManifest(bValue[1]),head=[...pieces(bTree.root)][0].head;
+       await new Promise((ok,no)=>{const t=raw.transaction('blockData','readwrite');t.objectStore('blockData').put(new Blob(['corrupt']),head.key);t.oncomplete=ok;t.onabort=()=>no(t.error);});raw.close();
+       const recovery=createLocalRecovery(tx,folder,backup,model.documents),repaired=await recovery.auto('cluster/local/documents/b',{node:head.key});
+       if(repaired.state!=='BLOCK_VERIFIED'||(await model.documents.readWindow('cluster/local/documents/b')).text!=='b'.repeat(128000))throw Error('physical exact recovery failed');
        const recovered='cluster/local/documents/recovered';await backup.extract(full.id,'cluster/local/documents/a',recovered);
        if((await model.documents.readWindow(recovered,undefined,{start:0})).text.length!==128000)throw Error('extract failed');
        return true;

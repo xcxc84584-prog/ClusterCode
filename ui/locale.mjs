@@ -122,6 +122,15 @@ const localFolderWords={
  es:['Almacenamiento y copia','Almacenamiento local','Montar carpeta local','Restaurar acceso a la carpeta','Sin montar','Montada','Acceso persistente no compatible','Se requiere permiso','Montaje no disponible','Restaurar acceso al almacenamiento','Algunas operaciones locales no están disponibles.','Ahora no','Restaurar acceso','Espacio local','Cuota del navegador (estimada)','Datos de cuenta (lógicos)'],
  hi:['स्टोरेज और बैकअप','स्थानीय डिवाइस स्टोरेज','स्थानीय फ़ोल्डर माउंट करें','फ़ोल्डर की अनुमति बहाल करें','माउंट नहीं है','माउंट है','स्थायी फ़ोल्डर पहुँच समर्थित नहीं है','अनुमति आवश्यक है','माउंट अनुपलब्ध है','स्थानीय स्टोरेज पहुँच बहाल करें','कुछ स्थानीय स्टोरेज कार्य उपलब्ध नहीं हैं।','अभी नहीं','पहुँच बहाल करें','स्थानीय स्टोरेज स्थान','ब्राउज़र कोटा (अनुमान)','खाता डेटा (तार्किक)']
 };
+const recoveryKeys=['adoptBackupFolder','rebuildBackupCatalog','backupCatalogReady','backupCatalogFailed','backupCatalogWorking'];
+const recoveryWords={
+ 'zh-TW':['連接既有備份資料夾','重建備份目錄','備份目錄重建完成','備份目錄重建失敗','正在驗證備份目錄…'],
+ en:['Connect existing backup folder','Rebuild backup catalog','Backup catalog rebuilt','Backup catalog rebuild failed','Verifying backup catalog…'],
+ fr:['Connecter un dossier de sauvegarde existant','Reconstruire le catalogue','Catalogue reconstruit','Échec de la reconstruction','Vérification du catalogue…'],
+ ja:['既存のバックアップフォルダーを接続','バックアップ一覧を再構築','バックアップ一覧を再構築しました','バックアップ一覧の再構築に失敗','バックアップ一覧を検証中…'],
+ es:['Conectar carpeta de copias existente','Reconstruir catálogo de copias','Catálogo reconstruido','Error al reconstruir catálogo','Verificando catálogo…'],
+ hi:['मौजूदा बैकअप फ़ोल्डर जोड़ें','बैकअप सूची फिर बनाएँ','बैकअप सूची पुनर्निर्मित','बैकअप सूची पुनर्निर्माण विफल','बैकअप सूची सत्यापित हो रही है…']
+};
 const documentKeys=['documentName','documentCreate','documentMember','documentRequest','documentRelease','documentSub','documentSwitch','documentChoose','documentEditing','documentReadonly','documentPersisting','documentPending','documentReject','documentRejectAsk','documentWait','documentTransferring','documentSyncWait','documentProtect'];
 const documentWords={
  'zh-TW':['文件名稱','建立文件','主／子文件','取得編輯身份','釋放編輯身份','建立子文件','切換為主文件','選擇文件','現任編輯者','唯讀','正在保存工作資料','待提交（本地工作已保存）','拒絕身份交接','是否拒絕身份交接？','等待身份回應','身份交接中','等待資料同步','請先提交工作資料；若無法提交，建立子文件保存修改。'],
@@ -152,7 +161,7 @@ const cacheWords={
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[recoveryWords,recoveryKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

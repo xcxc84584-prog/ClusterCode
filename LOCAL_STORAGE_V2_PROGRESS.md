@@ -95,3 +95,42 @@ Next implementation sequence: dynamic Piece Tree editing and stable logical memb
 - `storage local backup restore <ID>` now returns a verified, read-only comparison of the current managed-file set and backup target (added/missing, extra, changed, unchanged); it intentionally does not accept a destructive `-Confirm` yet.
 - `storage local backup extract <ID> <sourcePath> -To <newPath> [-Sub ID]` recovers one independently validated backup member into a **new** managed UTF-8 document. The selected fixed Piece Tree and every required physical Data block are checked; the source may be Full or Diff+Full, including where the original IDB Data was evicted. No active file is overwritten, no old identity or source history is impersonated, and imported Data is split into new immutable blocks. This is safer extraction, not the exact-set, history-preserving incremental restore/task system of A37–41.
 - A follow-up automatic backup threshold check occurs after a successful backup, to account for commits made during its capture. Candidate tree publication additionally checks inherited Block ledger key/hash/size and physical availability before advancing HEAD.
+
+## Integrated follow-up — dynamic tree, account-local migration, restore and maintenance
+
+This checkpoint supersedes the corresponding limitations listed above; it remains exclusively local storage. Existing IAM, Pages and Worker deployment infrastructure is unchanged; no SQL migration or cloud storage resource is required.
+
+- **Piece Tree:** red-black split/join rebalances by path copying, preserves immutable pieces and prior tree hashes, and authenticates keyed range-read paths and the sibling descriptors used for offsets. In a 2,048-piece fixture one interior edit recomputed 71 node hashes and retained 30 new nodes; one-byte range read checked 23 descriptors and read one physical block. 300 deterministic randomized edits were checked against exact bytes and independent full red-black validation. Old schema-2 manifests remain readable. This improves tree mutation and range validation, not the entire persistence transaction: fresh manifests are fully audited before edits, structured-clone serialization and some reference/meter checks still walk O(n) metadata.
+- **Existing chat:** the original per-account global version graph remains authoritative for existing chat/agent/attachment records; record-by-record migration converts legacy immutable values/Blobs into V2 blocks while retaining hashes, room/message IDs, MIME, File metadata and history. Migration is bounded, asynchronous after hydration and does not require clearing IndexedDB. New chat changes enter the unified committed logical-delta meter and backup threshold logic. Historical pre-upgrade usage is not fabricated. Existing chat branches remain separate from managed document member/identity semantics.
+- **Restore:** new backup manifests are independently SHA-256-verified, include effective file history and necessary fixed source versions, current legacy chat projections and retained legacy DAG. Full/Diff retains independent physical data with the original Full as base. Confirmed restore compares the exact file set, appends a version for changed existing managed members and retains earlier history; additional documents are tombstoned, not immediately physically removed. Legacy projection restore preserves old and imported revision DAGs. Each managed-file publication and task progress update is one transaction; stale plan/identity/long lock failures do not repeat successful items or overwrite intervening confirmed edits. Durable per-item progress and retry/cancel commands are available; browser execution resumes while the application is open, not when completely closed.
+- **Maintenance:** verified boundary snapshots permit precise retained-history pruning without deleting pinned source references. Permanent deletion requires all affected file identities; orphan collection rechecks live, retained-history, pending, fixed and backup pins and races in the publish transaction. External deletion reservations prevent a new block publication from racing deletion. Recovered/adopted old Folder physical cleanup requires separate explicit authorization. Expiry processing is single-flight on startup/focus with backoff and defers unavailable identities. Transient physical I/O failures retry only the failing block, rather than blindly retrying permanent permission/hash errors. Independent anchor-delimited changes may publish only a fully deep-verified legal mixed root; failed gaps remain Dirty and retry against that new base without double counting. If a mixed root is not safe, the original HEAD and pending work remain unchanged.
+- **Disaster recovery:** new mount markers and physical backup manifests bind to the local account scope. From Account Data → Access → Storage & backup, use the second (history/rebuild) icon to select the existing dedicated ClusterCode folder after IndexedDB loss. Valid Full/Diff manifests are scanned and the catalog rebuilt; invalid entries are reported and do not become valid backups or authorize cleanup. Use the restore preview and confirmation commands to recover the actual dataset. An older ownerless checkpoint directory cannot be adopted after total IDB loss without proof of scope. Data not captured in a valid surviving backup cannot be reconstructed automatically.
+- **Multi-level recovery:** L1 validates/repairs exact existing immutable data and ledger; L2 searches verified same-key LRF or exact-hash local data; L3 may retrieve exact version records, encoded values, manifests and Data from valid physical backups. Recovery verifies expected identity/digests, preserves corrupt originals in local evidence records, and fences replacements with a generation CAS. L4 requires an explicit confirmed historical restore through the normal document editing identity. L5 retains forensic evidence and reports manual review; there is no automatic AI corruption repair or guessed replacement bytes.
+
+### Added CLI examples (run in the existing Diagnosis terminal)
+
+```powershell
+storage local backup list
+storage local backup catalog rebuild
+storage local backup restore <id>
+storage local backup restore <id> -Confirm
+storage local backup tasks
+storage local backup retry <taskId>
+storage local backup cancel <taskId> -Confirm
+storage local recover -List
+storage local recover "cluster/local/documents/a.txt" -Auto
+storage local recover "cluster/local/documents/a.txt" -Node <blockKey>
+storage local recover "cluster/local/documents/a.txt" -Version <versionId> -Confirm
+storage local history clean "cluster/local/documents/a.txt" <retainedVersion>
+storage local history clean "cluster/local/documents/a.txt" <retainedVersion> -Confirm
+storage local trash list
+storage local trash mark "cluster/local/documents/a.txt" -Confirm
+storage local trash restore "cluster/local/documents/a.txt" -Confirm
+storage local delete "cluster/local/documents/a.txt" -All -Confirm
+storage local gc
+storage local gc -Confirm
+```
+
+The historical and permanent delete commands still require appropriate editing identities. GC does not erase independent physical backups. Native OS permission dialogs require supported devices and explicit user interaction. Tests use deterministic fake-IDB, Chromium IndexedDB/OPFS integration, and existing GitHub CI; device-native OS prompts and catastrophic disk/media loss are not simulated as successful real-device tests.
+
+The original 50PRD also describes further parser/content-format capabilities, Folder identity arbitration, hit-rate-based cache policy and arbitrary format-dependent mixed-root partial publication. Do not interpret this follow-up as proof that every unrelated A01–A50 edge case is implemented or all system-wide transaction costs are logarithmic.

@@ -56,7 +56,7 @@ export function mountLocalEditor(host,documents,{t,toast}){
   if(!path)return;
   try{const f=await documents.info(path);if(!live()||path!==next)return;populate(f);await setMember(f.main);}catch(e){showError(e);}
  }
- function populate(f){members.replaceChildren();for(const m of f.members)appendOption(members,m.id,(m.main?'MAIN':'SUB')+' · '+m.id.slice(0,8));members.value=member??f.main;}
+ function populate(f){members.replaceChildren();for(const m of f.members.filter(m=>m.deletedAt==null))appendOption(members,m.id,(m.main?'MAIN':'SUB')+' · '+m.id.slice(0,8));members.value=member??f.main;}
  async function refresh(){
   if(!live()||!path||!member||changing){if(changing)again=true;return;}
   if(refreshing){again=true;return;}
@@ -94,7 +94,7 @@ export function mountLocalEditor(host,documents,{t,toast}){
  members.onchange=async()=>{if(drain)await drain;if(stageError&&dirty){members.value=member;toast?.(t('documentProtect'));return;}await setMember(members.value);};
  ctl.request.onclick=async()=>{try{identity=await documents.request(path,member);if(identity.status==='EDITING'&&!dirty)await setMember(member,{start:page?.start??0});update();}catch(e){showError(e);}};
  ctl.release.onclick=async()=>{try{if(drain)await drain;if(dirty){toast?.(t('documentProtect'));return;}identity=await documents.release(path,member,identity.epoch);update();}catch(e){showError(e);}};
- ctl.save.onclick=async()=>{try{if(drain)await drain;if(!saveable())return;changing=true;update();const result=await documents.commit(path,member,identity.epoch,revision);head=result.head;page={...page,head,dirty:false,revision:null};dirty=false;revision=null;stageError=null;}catch(e){showError(e);}finally{changing=false;update();void refresh();}};
+ ctl.save.onclick=async()=>{try{if(drain)await drain;if(!saveable())return;changing=true;update();const result=await documents.commit(path,member,identity.epoch,revision);head=result.head;dirty=!!result.dirty;revision=dirty?result.revision:null;page={...page,head,dirty,revision};stageError=null;if(dirty)showError({code:result.status});}catch(e){showError(e);}finally{changing=false;update();void refresh();}};
  ctl.sub.onclick=async()=>{try{if(drain)await drain;if(stageError){toast?.(t('documentProtect'));return;}const result=await documents.createSub(path,member,head);const f=await documents.info(path);populate(f);await setMember(result.member,{start:page?.start??0});}catch(e){showError(e);}};
  prev.onclick=()=>{if(page&&!prev.disabled)void setMember(member,{start:Math.max(0,page.start-128_000),end:page.start});};
  nextPage.onclick=()=>{if(page&&!nextPage.disabled)void setMember(member,{start:page.end});};

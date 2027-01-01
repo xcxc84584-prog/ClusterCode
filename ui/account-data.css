@@ -73,3 +73,5 @@
 .storage-permission-dialog .choice{width:auto;padding:8px 14px}
 
 .account-cache-limit{margin:12px 0 8px}.account-cache-limit .row{gap:8px}.account-cache-limit input{flex:1;min-width:0;height:36px;padding:6px 10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:8px;font:inherit}.account-cache-limit button{flex:none}.account-cache-limit [data-cache-save]:disabled{opacity:.5}
+
+.account-catalog-result{margin-top:8px;overflow-wrap:anywhere}.account-catalog-result[hidden]{display:none}

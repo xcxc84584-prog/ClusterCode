@@ -1059,7 +1059,8 @@ def verify_account_data(browser):
         assert not folder.evaluate("el=>el.open")
         folder.locator("summary").click()
         expect(page.locator("#account-folder-status")).to_be_visible()
-        assert folder.locator("button").count()==1  # local folder only; no cloud sync controls
+        assert folder.locator("button").count()==2  # mount + recover existing local backup; no cloud controls
+        expect(folder.locator("#account-catalog-button")).to_be_visible()
         assert folder.evaluate("el=>el.scrollWidth<=el.clientWidth")
         folder.locator("summary").click()
         assert page.locator("#toolbarHost").evaluate("el=>el.inert")

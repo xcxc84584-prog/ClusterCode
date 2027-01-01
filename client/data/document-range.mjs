@@ -1,4 +1,4 @@
-import {prepareBlockTree,spliceBlockTree,treeKey,verifyBlockTree} from './block-tree.mjs';
+import {prepareBlockTree,spliceBlockTree,treeKey,verifyBlockTree,checkTreeKey} from './block-tree.mjs';
 import {sha256} from './stream.mjs';
 
 export const WINDOW_BYTES=128_000,MAX_WINDOW_BYTES=512_000;
@@ -18,10 +18,10 @@ export async function createDocumentTree(source,{signal}={}){
  for(let at=0;at<blob.size;at+=WINDOW_BYTES){signal?.throwIfAborted();try{check.decode(await blob.slice(at,at+WINDOW_BYTES).arrayBuffer(),{stream:true});}catch{throw fail('INVALID_UTF8');}}
  try{check.decode();}catch{throw fail('INVALID_UTF8');}return treeValue(await prepareBlockTree(blob,{signal}));
 }
-export async function documentRef(it,value){
+export async function documentRef(it,value,{rangeOnly=false}={}){
  const data=await it.get('values',value);
  if(!data||await sha256(JSON.stringify(data))!==value||!['blob','tree-blob'].includes(data[0]))throw fail('CORRUPT_VALUE');
- const manifest=await it.blobManifest(data[1]);await verifyBlockTree(manifest);
+ const manifest=await it.blobManifest(data[1]);if(rangeOnly&&data[1].startsWith('tree:'))await checkTreeKey(data[1],manifest);else await verifyBlockTree(manifest);
  if(data[0]==='tree-blob'&&(data[3]!==manifest.size||data[2]!==manifest.type))throw fail('CORRUPT_VALUE');
  return {value,key:data[1],manifest};
 }

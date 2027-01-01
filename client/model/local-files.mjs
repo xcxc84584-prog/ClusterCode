@@ -1,7 +1,8 @@
-import {localPath} from '../data/block-tree.mjs';
+import {localPath,verifyBlockPayloads} from '../data/block-tree.mjs';
 import {revision,decodeValue} from '../data/version.mjs';
 import {sha256} from '../data/stream.mjs';
-import {createDocumentTree,documentRef,textRange,windowPatch,patchDocumentTree,MAX_WINDOW_BYTES,WINDOW_BYTES} from '../data/document-range.mjs';
+import {createDocumentTree,documentRef,textRange,windowPatch,patchDocumentTree,MAX_WINDOW_BYTES,WINDOW_BYTES,treeValue} from '../data/document-range.mjs';
+import {verifyNewBlocks,partialCommitManifest} from '../data/document-retry.mjs';
 import {measureDelta,addCounter,reached,thresholds,backupDue} from '../data/delta-meter.mjs';
 
 const fail=code=>Object.assign(Error(code),{code});
@@ -15,6 +16,7 @@ const pathKey=path=>{
 };
 const newMember=(createdAt,head,source=null,memberId=id())=>({id:memberId,createdAt,head,source,lease:null,request:null,epoch:0});
 const byId=(f,member)=>{const m=f.members.find(m=>m.id===(member??f.main));if(!m)throw fail('MEMBER_NOT_FOUND');return m;};
+const activeMember=m=>{if(m.deletedAt!=null)throw fail('MEMBER_DELETED');return m;};
 const workKey=(path,member,session)=>[path,member,session];
 const hasActiveLong=(m,now)=>m.lease?.mode==='long'&&m.lease.until>now;
 const versionBody=v=>[v.member,v.previous,v.before,v.value,v.sequence,v.time,v.nonce];
@@ -56,9 +58,9 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
   const value=await decodeValue(data,k=>it.get('blobs',k),{verify:true});if(!(value instanceof Blob))throw fail('INVALID_DOCUMENT');return value;
  }
  async function validateRef(value,{deep=false}={}){const ref=await documentRef(it,value);await it.verifyBlob(ref.key,{deep});return ref;}
- async function state(path){const file=await it.get('managedFiles',path);if(!file)throw fail('FILE_NOT_FOUND');return file;}
+ async function state(path,{allowDeleted=false}={}){const file=await it.get('managedFiles',path);if(!file||file.deletedAt!=null&&!allowDeleted)throw fail('FILE_NOT_FOUND');return file;}
  async function head(m){return checkedVersion(it,m.head,m.id);}
- async function view(m){const v=await head(m);return {id:m.id,createdAt:m.createdAt,source:m.source,head:v.id,sequence:v.sequence,meter:m.meter??{committed:'0'},snapshots:m.snapshots??[]};}
+ async function view(m){const v=await head(m);return {id:m.id,createdAt:m.createdAt,source:m.source,head:v.id,sequence:v.sequence,meter:m.meter??{committed:'0'},snapshots:m.snapshots??[],boundary:m.boundary??null,deletedAt:m.deletedAt??null};}
  function grant(m,deviceId,now){m.epoch++;m.lease={session,device:deviceId,epoch:m.epoch,mode:'normal',until:null,at:now};m.request=null;}
  function writable(m,expected,allowPending=false){if(m.lease?.session!==session||m.lease.epoch!==expected||m.request&&(!allowPending||m.request.phase!=='PENDING'))throw fail('IDENTITY_NOT_HELD');}
  function identity(m,now){
@@ -68,19 +70,20 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
     role:r?(requester?'requester':own?'owner':null):null,deadline:r&&(own||requester)?r.deadline:null,requestId:r&&(own||requester)?r.id:null};
  }
  function requireFile(file){if(!file)throw fail('FILE_NOT_FOUND');return file;}
+ function requireActive(file){if(requireFile(file).deletedAt!=null)throw fail('FILE_DELETED');return file;}
  async function mutate(path,plan){
   ensureOpen();
   for(let attempt=0;attempt<12;attempt++){
    const {meta,refs}=await it.state({keys:[path]}),file=await it.get('managedFiles',path),now=clock(),deviceId=await getDevice();
-   const ctx={file,now,deviceId,versions:[],putWork:[],removeWork:[],values:[],blobs:[],trees:[],meterDelta:0,projection:refs.get(path),result:null,dirty:true};
+   const ctx={file,now,deviceId,versions:[],removeVersions:[],deleteFile:false,putWork:[],removeWork:[],values:[],blobs:[],trees:[],importTrees:[],restoreTask:null,restoreImport:false,meterDelta:0,projection:refs.get(path),result:null,dirty:true};
    await plan(ctx);ensureOpen();if(!ctx.dirty)return ctx.result;
    const next=structuredClone(meta),changes=[],versions=[];
    if(ctx.meterDelta){next.deltaMeter={...next.deltaMeter,committed:addCounter(next.deltaMeter?.committed,ctx.meterDelta)};}
-   if(ctx.projection!==refs.get(path)){
+   if((ctx.projection??null)!==(refs.get(path)??null)){
     const change={key:path,before:refs.get(path)??null,after:ctx.projection};const node=await revision(meta.head,[change],{branch:meta.main,time:now});
     next.head=node.hash;next.branches[next.main].head=node.hash;next.depth++;versions.push(node);changes.push([path,ctx.projection]);
    }
-   try{await it.apply(meta.generation,{meta:next,changes,versions,values:ctx.values,blobs:ctx.blobs,trees:ctx.trees,managed:{path,file:ctx.file,versions:ctx.versions,putWork:ctx.putWork,removeWork:ctx.removeWork}});}
+   try{await it.apply(meta.generation,{meta:next,changes,versions,values:ctx.values,blobs:ctx.blobs,trees:ctx.trees,importTrees:ctx.importTrees,restoreTask:ctx.restoreTask,managed:{path,file:ctx.file,versions:ctx.versions,removeVersions:ctx.removeVersions,deleteFile:ctx.deleteFile,restoreImport:ctx.restoreImport,putWork:ctx.putWork,removeWork:ctx.removeWork}});}
    catch(e){if(e.code==='REVISION_CONFLICT'&&attempt<11)continue;throw e;}
    if(changes.length)onHead(next,meta.head);changed(path);if(ctx.meterDelta)try{onCommitted();}catch{}return ctx.result;
   }
@@ -104,18 +107,18 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
    countCommit(ctx,m,v,measureDelta(undefined,prepared.tree.manifest),prepared);ctx.projection=v.value;ctx.result={member:m.id,head:v.id,epoch:m.lease.epoch,size:prepared.tree.manifest.size};
   });
  }
- async function list(){ensureOpen();return (await it.keys('managedFiles')).map(p=>'cluster/local/'+p).sort();}
- async function info(path){path=pathKey(path);const f=await state(path),members=[];for(const m of f.members)members.push({...await view(m),main:m.id===f.main,identity:identity(m,clock())});return {id:f.id,main:f.main,members};}
- async function read(path,member,version){path=pathKey(path);const f=await state(path),m=byId(f,member),v=version?await checkedVersion(it,version,m.id):await head(m);return {member:m.id,head:v.id,blob:await loadValue(v.value)};}
+ async function list(){ensureOpen();return (await it.entries('managedFiles')).filter(([,f])=>f.deletedAt==null).map(([p])=>'cluster/local/'+p).sort();}
+ async function info(path){path=pathKey(path);const f=await state(path,{allowDeleted:true}),members=[];for(const m of f.members)members.push({...await view(m),main:m.id===f.main,identity:identity(m,clock())});return {id:f.id,main:f.main,members,deletedAt:f.deletedAt??null};}
+ async function read(path,member,version){path=pathKey(path);const f=await state(path),m=activeMember(byId(f,member)),v=version?await retainedVersion(m,version):await head(m);return {member:m.id,head:v.id,blob:await loadValue(v.value)};}
  async function readWindow(path,member,{version,start=0,end,limit=WINDOW_BYTES,working=true,signal}={}){
-  path=pathKey(path);const f=await state(path),m=byId(f,member),v=version?await checkedVersion(it,version,m.id):await head(m);
+  path=pathKey(path);const f=await state(path),m=activeMember(byId(f,member)),v=version?await retainedVersion(m,version):await head(m);
   const work=!version&&working?await it.get('memberWork',workKey(path,m.id,session)):null;
-  const valid=work?.base===v.id?work:null,ref=await documentRef(it,valid?.value??v.value);
+  const valid=work?.base===v.id?work:null,ref=await documentRef(it,valid?.value??v.value,{rangeOnly:true});
   const page=await textRange(it,ref,{start,end,limit,signal});
   return {...page,member:m.id,head:v.id,value:ref.value,revision:valid?.revision??null,dirty:!!valid,delta:valid?.delta??null};
  }
  async function copyTo(path,member,version,sink,{working=false,signal}={}){
-  path=pathKey(path);const f=await state(path),m=byId(f,member),v=version?await checkedVersion(it,version,m.id):await head(m);
+  path=pathKey(path);const f=await state(path),m=activeMember(byId(f,member)),v=version?await retainedVersion(m,version):await head(m);
   const work=!version&&working?await it.get('memberWork',workKey(path,m.id,session)):null,ref=await documentRef(it,work?.base===v.id?work.value:v.value);
   const bytes=await it.copyBlob(ref.key,sink,{signal});return {bytes,value:ref.value};
  }
@@ -133,7 +136,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
   });
  }
  async function status(path,member){
-  path=pathKey(path);const m=byId(await state(path),member),now=clock();
+  path=pathKey(path);const m=byId(await state(path,{allowDeleted:true}),member),now=clock();
   if(!m.request||now<m.request.deadline+60_000)return identity(m,now);
   return mutate(path,async ctx=>{const current=byId(requireFile(ctx.file),member);if(current.request&&ctx.now>=current.request.deadline+60_000)current.request=null;else ctx.dirty=false;ctx.result=identity(current,ctx.now);});
  }
@@ -182,13 +185,13 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
  }
  async function draftInfo(path,member){
   path=pathKey(path);const f=await state(path),m=byId(f,member),w=await it.get('memberWork',workKey(path,m.id,session));
-  if(!w)return null;const ref=await documentRef(it,w.value);return {base:w.base,revision:w.revision,size:ref.manifest.size,value:w.value,delta:w.delta??null};
+  if(!w)return null;const ref=await documentRef(it,w.value);return {base:w.base,revision:w.revision,size:ref.manifest.size,value:w.value,delta:w.delta??null,failedBlocks:w.failedBlocks??[]};
  }
  async function draft(path,member){const w=await draftInfo(path,member);return w?{...w,blob:await loadValue(w.value)}:null;}
  async function stageEdit(path,member,epoch,expected,calculate,{signal,maxWindow}={}){
   path=pathKey(path);
   const written=await mutate(path,async ctx=>{
-   signal?.throwIfAborted();const m=byId(requireFile(ctx.file),member);writable(m,epoch,true);if(m.request&&ctx.now>=m.request.deadline)throw fail('IDENTITY_NOT_HELD');
+   signal?.throwIfAborted();const m=activeMember(byId(requireActive(ctx.file),member));writable(m,epoch,true);if(m.request&&ctx.now>=m.request.deadline)throw fail('IDENTITY_NOT_HELD');
    const key=workKey(path,m.id,session),old=await it.get('memberWork',key),v=await head(m);
    if(old&&old.base!==v.id)throw fail('STALE_WORK');
    const current=await documentRef(it,old?.value??v.value);
@@ -203,6 +206,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
    // If this exact candidate was auto-committed, the window contents stay
    // valid, but its base version and working revision must be advanced.
    if(!w&&v.value===written.value)return {...written,head:v.id,revision:null,dirty:false,delta:null};
+   if(w?.value===written.value&&w.base===v.id)return {...written,head:v.id,revision:w.revision,delta:w.delta,failedBlocks:w.failedBlocks??[]};
   }
   return written;
  }
@@ -232,7 +236,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
  }
  async function createSub(path,source,version){
   path=pathKey(path);return mutate(path,async ctx=>{
-   const m=byId(requireFile(ctx.file),source),v=version?await checkedVersion(it,version,m.id):await head(m);if(!await it.has('values',v.value))throw fail('CORRUPT_VALUE');
+   const m=activeMember(byId(requireActive(ctx.file),source)),v=version?await retainedVersion(m,version):await head(m);if(!await it.has('values',v.value))throw fail('CORRUPT_VALUE');
    const sub=await subFrom(ctx,m,v);grant(sub,ctx.deviceId,ctx.now);ctx.result={member:sub.id,head:sub.head,epoch:sub.lease.epoch};
   });
  }
@@ -248,16 +252,32 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
  }
  async function commitWork(path,member,epoch,workRevision,actor=session,automatic=false){
   path=pathKey(path);return mutate(path,async ctx=>{
-   const m=byId(requireFile(ctx.file),member),key=workKey(path,m.id,actor),work=await it.get('memberWork',key);
+   const m=activeMember(byId(requireActive(ctx.file),member)),key=workKey(path,m.id,actor),work=await it.get('memberWork',key);
    if(automatic){
     if(!work||m.lease?.session!==actor||m.lease?.device!==ctx.deviceId||m.lease?.epoch!==epoch||m.request||work.device&&work.device!==ctx.deviceId)throw fail('IDENTITY_NOT_HELD');
    }else writable(m,epoch);
    if(!work){ctx.dirty=false;ctx.result={head:m.head,unchanged:true};return;}
    if(work.revision!==workRevision||work.base!==m.head)throw fail('STALE_WORK');
-   const prev=await head(m),candidate=await validateRef(work.value),original=await documentRef(it,prev.value);
+   const prev=await head(m),candidate=await documentRef(it,work.value),original=await documentRef(it,prev.value);
+   const failedBlocks=await verifyNewBlocks(original.manifest,candidate.manifest,k=>it.readBlock(k));
+   if(failedBlocks.length){
+    // Preserve the entire desired candidate as Dirty. Only independent,
+    // reference-delimited gaps may form a legal intermediate root; other
+    // edits remain staged and retry against the new verified base.
+    let mixed;try{mixed=await partialCommitManifest(original.manifest,candidate.manifest,failedBlocks);if(mixed)await verifyBlockPayloads(mixed,k=>it.readBlock(k));}catch{mixed=null;}
+    if(!mixed){ctx.putWork.push([key,{...work,failedBlocks}]);ctx.result={head:prev.id,dirty:true,partial:false,revision:work.revision,failedBlocks,status:'PENDING_BLOCKS'};return;}
+    // A partial root must still be wholly available. No mixed version is
+    // published if an inherited block is also unavailable.
+    const prepared=await treeValue({manifest:mixed,blocks:[]}),delta=measureDelta(original.manifest,mixed),v=await newVersion(m.id,prepared.hash,prev,ctx.now);
+    const recovered=await protectConflicts(ctx,path,m,v,actor);add(ctx,prepared);
+    m.head=v.id;ctx.versions.push(v);countCommit(ctx,m,v,delta,prepared);if(ctx.file.main===m.id)ctx.projection=v.value;
+    const remaining=measureDelta(mixed,candidate.manifest);ctx.putWork.push([key,{...work,base:v.id,delta:remaining,bytes:remaining.total,failedBlocks}]);
+    ctx.result={head:v.id,recovered,delta,dirty:true,partial:true,revision:work.revision,failedBlocks,status:'PENDING_BLOCKS'};return;
+   }
+   await it.verifyBlob(candidate.key);
    const delta=measureDelta(original.manifest,candidate.manifest),v=await newVersion(m.id,work.value,prev,ctx.now);
    const recovered=await protectConflicts(ctx,path,m,v,actor);
-   m.head=v.id;ctx.versions.push(v);ctx.removeWork.push(key);countCommit(ctx,m,v,delta,candidate);if(ctx.file.main===m.id)ctx.projection=v.value;ctx.result={head:v.id,recovered,delta};
+   m.head=v.id;ctx.versions.push(v);ctx.removeWork.push(key);countCommit(ctx,m,v,delta,candidate);if(ctx.file.main===m.id)ctx.projection=v.value;ctx.result={head:v.id,recovered,delta,dirty:false};
   });
  }
  const commit=(path,member,epoch,revision)=>commitWork(path,member,epoch,revision);
@@ -273,7 +293,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
  }
  async function meter(){
   const {meta}=await it.state({metadataOnly:true}),rows=await pendingRows(),m=meta.deltaMeter??{};
-  return {pending:rows.reduce((n,w)=>n+w.delta.total,0),pendingCount:rows.length,committed:m.committed??'0',diffBaseline:m.diffBaseline??'0',fullBaseline:m.fullBaseline??'0',backupDue:backupDue(m),thresholds,scope:'managed-documents'};
+  return {pending:rows.reduce((n,w)=>n+w.delta.total,0),pendingCount:rows.length,committed:m.committed??'0',legacyCommitted:m.legacyCommitted??'0',diffBaseline:m.diffBaseline??'0',fullBaseline:m.fullBaseline??'0',backupDue:backupDue(m),thresholds,scope:'account-local'};
  }
  async function autoCommit(){
   if(autoDrain)return autoDrain;
@@ -282,7 +302,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
    if(total<=thresholds.pending)return {triggered:false,pending:total};
    const completed=[],failed=[];
    for(const w of rows.sort((a,b)=>a.time-b.time||a.revision.localeCompare(b.revision))){
-    try{const f=await state(w.path),m=byId(f,w.member);const r=await commitWork('cluster/local/'+w.path,w.member,m.lease?.epoch,w.revision,w.session,true);completed.push({path:'cluster/local/'+w.path,member:w.member,head:r.head});}
+    try{const f=await state(w.path),m=byId(f,w.member);const r=await commitWork('cluster/local/'+w.path,w.member,m.lease?.epoch,w.revision,w.session,true);if(r.dirty)failed.push({path:'cluster/local/'+w.path,member:w.member,code:r.status,failedBlocks:r.failedBlocks});if(!r.dirty||r.partial)completed.push({path:'cluster/local/'+w.path,member:w.member,head:r.head,partial:!!r.partial});}
     catch(e){failed.push({path:'cluster/local/'+w.path,member:w.member,code:e.code??e.name??'ERROR'});}
    }
    return {triggered:true,completed,failed};
@@ -290,7 +310,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
  }
  async function switchMain(path,member){
   path=pathKey(path);return mutate(path,async ctx=>{
-   const file=requireFile(ctx.file),target=byId(file,member);
+   const file=requireActive(ctx.file),target=activeMember(byId(file,member));
    // A07: exact logical file member set, not neighboring documents.
    for(const m of file.members){writable(m,m.lease?.epoch);await validateRef((await head(m)).value);}
    if(file.main===target.id){ctx.dirty=false;ctx.result={main:target.id};return;}
@@ -299,23 +319,97 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
  }
  async function restore(path,member,epoch,version){
   path=pathKey(path);return mutate(path,async ctx=>{
-   const m=byId(requireFile(ctx.file),member);writable(m,epoch);const target=await checkedVersion(it,version,m.id),prev=await head(m);
+   const m=activeMember(byId(requireActive(ctx.file),member));writable(m,epoch);const target=await retainedVersion(m,version),prev=await head(m);
    if(await it.get('memberWork',workKey(path,m.id,session)))throw fail('PENDING_WORK');
    const candidate=await validateRef(target.value);if(target.value===prev.value){ctx.dirty=false;ctx.result={head:prev.id,unchanged:true};return;}
    const v=await newVersion(m.id,target.value,prev,ctx.now);const recovered=await protectConflicts(ctx,path,m,v);m.head=v.id;ctx.versions.push(v);const original=await documentRef(it,prev.value);countCommit(ctx,m,v,measureDelta(original.manifest,candidate.manifest),candidate);if(ctx.file.main===m.id)ctx.projection=v.value;ctx.result={head:v.id,recovered};
   });
  }
+ // Exact-set recovery uses the same generation-CAS transaction and editor
+ // identities as ordinary commits. Imported histories never replace a live
+ // chain; recovery appends a new tip and archives displaced members.
+ async function restoreFile(path,target,{expectedId,prepared,progress,signal,remove=false,expectedHeads,waitingRequest,force=false}={}){
+  const key=pathKey(path),leaseIds=[];
+  const original=await it.get('managedFiles',key);
+  if(original&&original.id!==expectedId)throw fail('RESTORE_PATH_CONFLICT');
+  if(!original&&expectedId)throw fail('STALE_RESTORE_PLAN');
+  const exactHeads=f=>f?.members?.filter(m=>!m.deletedAt).map(m=>m.head);
+  if(expectedHeads&&JSON.stringify(exactHeads(original))!==JSON.stringify(expectedHeads))throw fail('STALE_RESTORE_PLAN');
+  try{
+   if(original&&!original.deletedAt){
+    for(const m of original.members.filter(m=>!m.deletedAt)){
+     signal?.throwIfAborted();if(!force&&waitingRequest?.member===m.id){const current=await status(path,m.id);if(current.requestId!==waitingRequest.id&&current.status!=='FREE'&&current.status!=='EDITING')throw Object.assign(fail('RESTORE_REJECTED'),{request:waitingRequest});}
+     let x=await request(path,m.id);
+     if(['PENDING','TRANSFERRING'].includes(x.status)&&x.role==='requester'&&clock()>=x.deadline)x=await advance(path,m.id,x.requestId);
+     if(x.status!=='EDITING'||x.role)throw Object.assign(fail(x.status==='LONG_LOCKED'?'LONG_LOCKED':'RESTORE_IDENTITY_WAIT'),{request:x.role==='requester'?{member:m.id,id:x.requestId}:undefined});
+     leaseIds.push([m.id,x.epoch]);
+    }
+   }
+   return await mutate(key,async ctx=>{
+    signal?.throwIfAborted();const file=ctx.file;
+    if((file?.id??null)!==(expectedId??null))throw fail('RESTORE_PATH_CONFLICT');
+    if(expectedHeads&&JSON.stringify(exactHeads(file))!==JSON.stringify(expectedHeads))throw fail('STALE_RESTORE_PLAN');
+    if(file&&!file.deletedAt){for(const m of file.members.filter(m=>!m.deletedAt)){const held=leaseIds.find(([id])=>id===m.id);if(!held)throw fail('RESTORE_IDENTITY_WAIT');writable(m,held[1]);}}
+    if((await it.entries('memberWork')).some(([,row])=>row.path===key))throw fail('PENDING_WORK');
+    ctx.restoreTask=progress;ctx.restoreImport=true;
+    if(remove){
+     if(!file||file.deletedAt){throw fail('STALE_RESTORE_PLAN');}
+     if(expectedHeads&&JSON.stringify(file.members.filter(m=>!m.deletedAt).map(m=>m.head))!==JSON.stringify(expectedHeads))throw fail('STALE_RESTORE_PLAN');
+     file.deletedAt=ctx.now;file.deleteMarker=id();for(const m of file.members){m.lease=null;m.request=null;}ctx.projection=null;ctx.result={deleted:true};return;
+    }
+    if(file&&file.id!==target.id)throw fail('RESTORE_PATH_CONFLICT');
+    // Stable logical/member ids cannot be reclaimed at another path.
+    const wanted=new Set(target.members.map(m=>m.id));for(const [other,f] of await it.entries('managedFiles'))if(other!==key&&(f.id===target.id||f.members.some(m=>wanted.has(m.id))))throw fail('RESTORE_ID_CONFLICT');
+    const result=file??{id:target.id,main:target.main,members:[]};delete result.deletedAt;delete result.deleteMarker;
+    const refs=prepared.refs;
+    for(const row of refs.values()){if(!await it.has('values',row.value))ctx.values.push([row.value,row.data]);if(row.importNeeded)ctx.importTrees.push({key:row.key,manifest:row.manifest,blocks:row.blocks});}
+    for(const desired of target.members){
+     let m=result.members.find(x=>x.id===desired.id),v=desired.version;
+     const ref=refs.get(v.value);if(!ref)throw fail('MISSING_BACKUP_DATA');
+     if(m){
+      if(JSON.stringify(m.source)!==JSON.stringify(desired.source))throw fail('CORRUPT_SOURCE_VERSION');
+      if(desired.deletedAt)m.deletedAt=desired.deletedAt;else delete m.deletedAt;const previous=await head(m);
+      if(previous.value!==v.value){const prevRef=await documentRef(it,previous.value);v=await newVersion(m.id,v.value,previous,ctx.now);ctx.versions.push(v);m.head=v.id;countCommit(ctx,m,v,measureDelta(prevRef.manifest,ref.manifest),ref);}
+     }else{
+      // Older checkpoint archives only have one tip. If its parent history
+      // is missing, start an honest new chain rather than forging ancestors.
+      const history=desired.history??[];
+      if(!history.length){v=await newVersion(desired.id,v.value,null,ctx.now);ctx.versions.push(v);}
+      else{for(const h of history)ctx.versions.push(h);}
+      m=newMember(desired.createdAt,v.id,history.length||desired.sourceVersion?.value===v.value?desired.source:null,desired.id);if(desired.deletedAt)m.deletedAt=desired.deletedAt;if(history.length){m.boundary=desired.boundary??undefined;m.snapshots=desired.snapshots??[];m.meter=desired.meter??undefined;}
+      result.members.push(m);countCommit(ctx,m,v,measureDelta(undefined,ref.manifest),ref);
+     }
+     if(desired.sourceVersion&&!ctx.versions.some(x=>x.id===desired.sourceVersion.id))ctx.versions.push(desired.sourceVersion);
+     m.lease=null;m.request=null;
+    }
+    for(const m of result.members)if(!wanted.has(m.id)&&!m.deletedAt){m.deletedAt=ctx.now;m.lease=null;m.request=null;}
+    result.main=target.main;ctx.file=result;ctx.projection=target.members.find(m=>m.id===target.main).version.value;
+    // Recovered Dirty records remain separately addressed by the restore
+    // session and are never silently promoted to current HEAD. Missing legacy
+    // Dirty bases are fenced rather than fabricated.
+    for(const w of prepared.dirty??[]){const m=result.members.find(x=>x.id===w.member);if(!m)throw fail('DIRTY_BASE_UNAVAILABLE');if(!await it.has('memberVersions',w.base)&&!ctx.versions.some(v=>v.id===w.base)){if(w.baseVersion?.id!==w.base||w.baseVersion.member!==m.id)throw fail('DIRTY_BASE_UNAVAILABLE');ctx.versions.push(w.baseVersion);}const token='recovered:'+progress.id+':'+w.revision;ctx.putWork.push([workKey(key,m.id,token),{...w,path:key,session:token,device:ctx.deviceId}]);}
+    ctx.result={main:result.main,members:target.members.length};
+   });
+  }finally{
+   // A completed file releases all restore identities in the same commit.
+   // Failed attempts release already-acquired ordinary leases and leave
+   // requested identities pending for the normal deadline/retry path.
+   for(const [member,epoch] of leaseIds)try{await release(path,member,epoch);}catch{}
+  }
+ }
  async function verify(){
   const owners=new Map(),known=new Set();
   for(const [path,file] of await it.entries('managedFiles')){
    if(!file.members.length||file.members.filter(m=>m.id===file.main).length!==1)throw fail('INVALID_MAIN_PROJECTION');
-   const main=byId(file),version=await head(main);if(await it.get('objects',path)!==version.value)throw fail('INVALID_MAIN_PROJECTION');
+   const main=byId(file),version=await head(main);if(file.deletedAt!=null?await it.get('objects',path)!==undefined:await it.get('objects',path)!==version.value)throw fail('INVALID_MAIN_PROJECTION');
    for(const m of file.members){if(owners.has(m.id))throw fail('DUPLICATE_MEMBER');owners.set(m.id,path);let cursor=m.head,child=null;
     while(cursor){if(known.has(cursor))throw fail('CORRUPT_MEMBER_VERSION');known.add(cursor);const v=await checkedVersion(it,cursor,m.id);
-     if(child&&(child.sequence!==v.sequence+1||child.before!==v.value))throw fail('CORRUPT_MEMBER_VERSION');child=v;cursor=v.previous;
+     if(child&&(child.sequence!==v.sequence+1||child.before!==v.value))throw fail('CORRUPT_MEMBER_VERSION');child=v;cursor=v.id===m.boundary?.version?null:v.previous;
     }
-    if(!child||child.sequence!==0||child.before!==null)throw fail('CORRUPT_MEMBER_VERSION');
-    if(m.source){if(!file.members.some(other=>other.id===m.source.member&&other.id!==m.id))throw fail('CORRUPT_SOURCE_VERSION');const src=await checkedVersion(it,m.source.version,m.source.member);if(src.value!==child.value)throw fail('CORRUPT_SOURCE_VERSION');}
+    if(!child)throw fail('CORRUPT_MEMBER_VERSION');
+    if(m.boundary){const ref=await documentRef(it,child.value),b=m.boundary;if(child.id!==b.version||child.value!==b.value||ref.key!==b.tree||(ref.manifest.root?.hash??null)!==b.rootHash)throw fail('CORRUPT_BOUNDARY_SNAPSHOT');}
+    else if(child.sequence!==0||child.before!==null)throw fail('CORRUPT_MEMBER_VERSION');
+    if(m.source){if(!file.members.some(other=>other.id===m.source.member&&other.id!==m.id))throw fail('CORRUPT_SOURCE_VERSION');const src=await checkedVersion(it,m.source.version,m.source.member);if(!m.boundary&&src.value!==child.value)throw fail('CORRUPT_SOURCE_VERSION');}
    }
   }
   for(const [,row] of await it.entries('memberWork')){if(owners.get(row.member)!==row.path)throw fail('ORPHAN_WORK');await checkedVersion(it,row.base,row.member);}
@@ -330,7 +424,87 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
   }
   return {allowed:!missing.length&&!locks.length,missing,locks,scope:'managed-documents'};
  }
- async function versions(path,member){path=pathKey(path);const m=byId(await state(path),member),rows=[];let cursor=m.head;
-  while(cursor){const v=await checkedVersion(it,cursor,m.id);rows.push(v);cursor=v.previous;if(rows.length>10000)throw fail('VERSION_LIMIT');}return rows;}
- return {session,device:getDevice,create,list,info,read,readWindow,copyTo,request,status,reject,cancel,advance,release,lock,unlock,draft,draftInfo,stage,stageWindow,commit,meter,autoCommit,createSub,switchMain,versions,restore,folderAccess,verify,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},receive:emit,async close(){closed=true;listeners.clear();await autoDrain?.catch(()=>{});}};
+ async function chain(m){
+  const rows=[],seen=new Set();let cursor=m.head;
+  while(cursor){if(seen.has(cursor)||rows.length>=10000)throw fail('CORRUPT_MEMBER_VERSION');seen.add(cursor);const v=await checkedVersion(it,cursor,m.id);if(rows.length&&(rows.at(-1).before!==v.value||rows.at(-1).sequence!==v.sequence+1))throw fail('CORRUPT_MEMBER_VERSION');rows.push(v);if(v.id===m.boundary?.version)break;cursor=v.previous;}
+  const first=rows.at(-1);if(!first||m.boundary&&first.id!==m.boundary.version||!m.boundary&&(first.previous!==null||first.sequence!==0))throw fail('CORRUPT_MEMBER_VERSION');return rows;
+ }
+ async function retainedVersion(m,version){if(version===m.head)return head(m);const found=(await chain(m)).find(v=>v.id===version);if(!found)throw fail('VERSION_NOT_RETAINED');return found;}
+ async function versions(path,member){path=pathKey(path);return chain(activeMember(byId(await state(path),member)));}
+ async function pruneHistory(path,member,boundary,{confirm=false}={}){
+  path=pathKey(path);return mutate(path,async ctx=>{
+   const f=requireActive(ctx.file),m=activeMember(byId(f,member));writable(m,m.lease?.epoch);
+   const rows=await chain(m),position=rows.findIndex(v=>v.id===boundary);if(position===-1)throw fail('VERSION_NOT_RETAINED');
+   const oldest=rows[position],expired=rows.slice(position+1);
+   const ref=await validateRef(oldest.value,{deep:true});
+   const work=await it.entries('memberWork'),fixed=new Set(f.members.flatMap(other=>other.source?.member===m.id?[other.source.version]:[]));
+   for(const [,w] of work)if(w.member===m.id)fixed.add(w.base);
+   const removals=expired.filter(v=>!fixed.has(v.id));
+   ctx.result={boundary:oldest.id,pruned:expired.length,pinned:expired.length-removals.length,confirmed:confirm};
+   if(!confirm||!expired.length){ctx.dirty=false;return;}
+   const snapshot={version:oldest.id,value:oldest.value,tree:ref.key,rootHash:ref.manifest.root?.hash??null,time:ctx.now,kind:'boundary'};
+   m.boundary=snapshot;m.snapshots=[...(m.snapshots??[]).filter(s=>rows.slice(0,position+1).some(v=>v.id===s.version)&&s.version!==oldest.id),snapshot];ctx.removeVersions.push(...removals.map(v=>v.id));
+  });
+ }
+ function allIdentities(f){for(const m of f.members)writable(m,m.lease?.epoch);}
+ async function markDeleted(path,{confirm=false}={}){
+  if(!confirm)throw fail('CONFIRM_REQUIRED');path=pathKey(path);return mutate(path,async ctx=>{
+   const f=requireFile(ctx.file);allIdentities(f);if(f.deletedAt!=null){ctx.dirty=false;ctx.result={deletedAt:f.deletedAt};return;}
+   f.deletedAt=ctx.now;f.deleteMarker=id();ctx.projection=null;ctx.result={deletedAt:f.deletedAt,marker:f.deleteMarker};
+  });
+ }
+ async function trash(){return (await it.entries('managedFiles')).filter(([,f])=>f.deletedAt!=null).map(([path,f])=>({path:'cluster/local/'+path,deletedAt:f.deletedAt,marker:f.deleteMarker,members:f.members.length}));}
+ async function restoreDeleted(path,{confirm=false}={}){
+  if(!confirm)throw fail('CONFIRM_REQUIRED');path=pathKey(path);return mutate(path,async ctx=>{
+   const f=requireFile(ctx.file);allIdentities(f);if(f.deletedAt==null)throw fail('NOT_DELETED');
+   for(const m of f.members)await validateRef((await head(m)).value,{deep:true});
+   delete f.deletedAt;delete f.deleteMarker;ctx.projection=(await head(byId(f))).value;ctx.result={restored:'cluster/local/'+path,main:f.main};
+  });
+ }
+ async function purge(path,{member,confirm=false,marker}={}){
+  if(!confirm)throw fail('CONFIRM_REQUIRED');path=pathKey(path);return mutate(path,async ctx=>{
+   const f=requireFile(ctx.file);allIdentities(f);if(marker!==undefined&&marker!==f.deleteMarker)throw fail('STALE_DELETE_MARKER');
+   if(member&&(member===f.main||!f.members.some(m=>m.id===member)))throw fail('INVALID_SUB_MEMBER');
+   if(member&&f.members.some(m=>m.source?.member===member))throw fail('FIXED_SOURCE_REFERENCE');
+   const ids=new Set(member?[member]:f.members.map(m=>m.id)),rows=await it.entries('memberWork');
+   if(rows.some(([,w])=>ids.has(w.member)))throw fail('PENDING_WORK');
+   for(const [key,v] of await it.entries('memberVersions'))if(ids.has(v.member))ctx.removeVersions.push(key);
+   if(member)f.members=f.members.filter(m=>m.id!==member);else{ctx.deleteFile=true;ctx.projection=null;}
+   ctx.result={path:'cluster/local/'+path,members:ids.size,versions:ctx.removeVersions.length,permanent:true};
+  });
+ }
+ async function purgeFolder(path,{confirm=false}={}){
+  if(!confirm)throw fail('CONFIRM_REQUIRED');const canonical=localPath(path),prefix=canonical.slice('cluster/local/'.length);
+  if(!prefix.startsWith('documents/')||!canonical.endsWith('/'))throw fail('INVALID_FOLDER');
+  ensureOpen();const {meta,refs}=await it.state({prefix}),files=(await it.entries('managedFiles')).filter(([p])=>p.startsWith(prefix)),managedBatch=[],changes=[];
+  if(!files.length)throw fail('FILE_NOT_FOUND');
+  const affected=new Set(files.map(([p])=>p));if([...refs.keys()].some(p=>!affected.has(p)))throw fail('UNMANAGED_FOLDER_CONTENT');
+  const work=await it.entries('memberWork'),versions=await it.entries('memberVersions');
+  for(const [key,file] of files){
+   allIdentities(file);const ids=new Set(file.members.map(m=>m.id));if(work.some(([,w])=>ids.has(w.member)))throw fail('PENDING_WORK');
+   managedBatch.push({path:key,file,deleteFile:true,removeVersions:versions.filter(([,v])=>ids.has(v.member)).map(([id])=>id)});
+   if(refs.has(key))changes.push({key,before:refs.get(key),after:null});
+  }
+  const next=structuredClone(meta),nodes=[];
+  if(changes.length){const node=await revision(meta.head,changes,{branch:meta.main,time:clock()});next.head=node.hash;next.branches[next.main].head=node.hash;next.depth++;nodes.push(node);}
+  await it.apply(meta.generation,{meta:next,managedBatch,changes:changes.map(c=>[c.key,c.after]),versions:nodes});
+  if(changes.length)onHead(next,meta.head);for(const [key] of files)changed(key);
+  return {path:canonical,files:files.length,versions:managedBatch.reduce((n,m)=>n+m.removeVersions.length,0),permanent:true};
+ }
+ async function cleanTrash({confirm=false,hours=24}={}){
+  if(!Number.isFinite(hours)||hours<0)throw fail('INVALID_DURATION');const eligible=(await trash()).filter(f=>clock()-f.deletedAt>hours*3_600_000);
+  if(!confirm)return {eligible};const done=[],blocked=[];
+  for(const f of eligible){const acquired=[];
+   try{
+    for(const m of (await info(f.path)).members){
+     if(m.identity.status==='EDITING')continue;
+     if(m.identity.status!=='FREE')throw fail('IDENTITY_NOT_HELD');
+     const result=await request(f.path,m.id);if(result.status!=='EDITING')throw fail('IDENTITY_NOT_HELD');acquired.push({id:m.id,epoch:result.epoch});
+    }
+    done.push(await purge(f.path,{confirm:true,marker:f.marker}));
+   }catch(e){blocked.push({path:f.path,code:e.code??e.message});for(const m of acquired)await release(f.path,m.id,m.epoch).catch(()=>{});}
+  }
+  return {done,blocked};
+ }
+ return {session,device:getDevice,create,list,info,read,readWindow,copyTo,request,status,reject,cancel,advance,release,lock,unlock,draft,draftInfo,stage,stageWindow,commit,meter,autoCommit,createSub,switchMain,versions,restore,restoreFile,pruneHistory,markDeleted,trash,restoreDeleted,purge,purgeFolder,cleanTrash,folderAccess,verify,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},receive:emit,async close(){closed=true;listeners.clear();await autoDrain?.catch(()=>{});}};
 }

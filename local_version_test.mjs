@@ -89,3 +89,49 @@ test('persistent mount verifies folder identity and claims one permission prompt
  permission='granted';marker='{"id":"wrong"}';assert.equal((await second.check()).status,'unavailable');assert.equal(second.status().code,'MOUNT_IDENTITY_MISMATCH');
  await assert.rejects(second.mount(),/MOUNT_ALREADY_EXISTS/);
 });
+
+test('persistent red-black splices match byte-array edits, including range deletion and old versions',async()=>{
+ const {prepareBlockTree,spliceBlockTree,verifyBlockTree,readBlockTree}=await import('./client/data/block-tree.mjs');
+ let state=123456789;
+ const rnd=n=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state%n;};
+ const original='0123456789',data=new Map();let text=original;
+ let tree=await prepareBlockTree(new Blob([text],{type:'text/plain'}));for(const [k,v] of tree.blocks)data.set(k,v);
+ const old=tree.manifest;
+ for(let i=0;i<300;i++){
+  const start=rnd(text.length+1),end=start+rnd(Math.min(text.length-start,6)+1),insert='x'.repeat(rnd(9));
+  tree=await spliceBlockTree(tree.manifest,start,end,new Blob([insert],{type:'text/plain'}));for(const [k,v] of tree.blocks)data.set(k,v);
+  text=text.slice(0,start)+insert+text.slice(end);
+  // Check a fresh persisted clone, so no verified immutable cache can hide an
+  // invalid color, black-height, length, digest, or aliasing regression.
+  await verifyBlockTree(structuredClone(tree.manifest),{force:true});
+  assert.equal(await readBlockTree(tree.manifest,k=>data.get(k)).then(b=>b.text()),text);
+ }
+ assert.equal(await readBlockTree(old,k=>data.get(k)).then(b=>b.text()),original);
+ const emptied=await spliceBlockTree(tree.manifest,0,text.length,new Blob([]));assert.equal(emptied.manifest.root,null);assert.equal(emptied.manifest.size,0);
+});
+
+test('dynamic Piece Tree updates share unaffected subtrees and hash only logarithmic paths',async t=>{
+ const {prepareBlockTree,spliceBlockTree,verifyBlockTree,readBlockTree,pieces,treeKey}=await import('./client/data/block-tree.mjs');
+ let tree=await prepareBlockTree(new Blob([]));const data=new Map();
+ // Build thousands of tiny separately allocated pieces without allocating a
+ // giant payload; the rank/byte-index and balancing cost is independent of size.
+ for(let i=0;i<2048;i++){
+  tree=await spliceBlockTree(tree.manifest,tree.manifest.size,tree.manifest.size,new Blob(['a']));for(const [k,v] of tree.blocks)data.set(k,v);
+ }
+ const before=tree.manifest,oldNodes=new Set(pieces(before.root)),metrics={};
+ const edited=await spliceBlockTree(before,1024,1025,new Blob(['z']),{metrics});for(const [k,v] of edited.blocks)data.set(k,v);
+ const fresh=[...pieces(edited.manifest.root)].filter(n=>!oldNodes.has(n)).length;
+ t.diagnostic(`2048 pieces: ${metrics.nodeWrites} node hashes, ${fresh} new retained nodes`);
+ assert.ok(metrics.nodeWrites<240,`hashed ${metrics.nodeWrites} nodes for 2048 pieces`);
+ assert.ok(fresh<80,`rewrote ${fresh} persisted node objects for 2048 pieces`);
+ await verifyBlockTree(structuredClone(edited.manifest),{force:true});
+ assert.equal(await readBlockTree(edited.manifest,k=>data.get(k),{start:1023,end:1026}).then(b=>b.text()),'aza');
+ assert.equal(await readBlockTree(before,k=>data.get(k),{start:1023,end:1026}).then(b=>b.text()),'aaa');
+ const expectedKey=await treeKey(edited.manifest),cloned=structuredClone(edited.manifest),readMetrics={};let dataReads=0;
+ assert.equal(await readBlockTree(cloned,k=>{dataReads++;return data.get(k);},{start:1024,end:1025,expectedKey,metrics:readMetrics}).then(b=>b.text()),'z');
+ assert.equal(dataReads,1);assert.ok(readMetrics.nodeReads<64);t.diagnostic(`keyed range: ${readMetrics.nodeReads} descriptors, ${dataReads} data read`);
+ // A forged sibling length would redirect the rank search; authenticate the
+ // sibling descriptors before using their size even if their Data is unread.
+ cloned.root.left.bytes++;
+ await assert.rejects(readBlockTree(cloned,k=>data.get(k),{start:1024,end:1025,expectedKey}),/INVALID_TREE/);
+});

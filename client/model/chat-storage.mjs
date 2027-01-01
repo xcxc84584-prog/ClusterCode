@@ -38,7 +38,7 @@ export async function createChatStorage(scope,options){
   for(const items of messages.values())items.sort((a,b)=>a.persistOrder-b.persistOrder);
   return {agents,messages,drafts};
  }
- async function hydrate(){const objects=new Map(await local.readAll());return decode(objects,objects);}
+ async function hydrate(){const objects=new Map(await local.readAll());const result=decode(objects,objects);scheduleMigration();return result;}
  async function hydrateIndex({signal}={}){
   const objects=new Map(await local.readAll({prefix:'agents/',requireBase:true,signal}));
   const index=await local.readIndex({prefix:'chat/',requireBase:true,signal}),roomIndex=new Map();
@@ -47,7 +47,7 @@ export async function createChatStorage(scope,options){
  }
  async function hydrateRoom(id,{signal}={}){
   const objects=new Map(await local.readAll({prefix:roomPath(id)+'/',requireBase:true,signal}));
-  return decode(objects,new Set(id===null?[]:['agents/'+part(id)]));
+  const result=decode(objects,new Set(id===null?[]:['agents/'+part(id)]));scheduleMigration();return result;
  }
  // Plan against the model's current base, but do not stage until the UI has
  // rechecked its identity generation. No historical payloads are decoded.
@@ -56,5 +56,11 @@ export async function createChatStorage(scope,options){
   for(const id of new Set(ids)){signal?.throwIfAborted();const refs=await local.readIndex({prefix:roomPath(id)+'/',requireBase:true,signal});for(const key of refs.keys())keys.push(key);}
   return keys;
  }
- return {...local,agent,room,hydrate,hydrateIndex,hydrateRoom,planRoomDeletion};
+ // Conversion is background and cancelable; the legacy read contract remains
+ // available throughout. No app startup waits for all old attachments.
+ const migrationController=new AbortController();let migration,migrationTimer;
+ function scheduleMigration(){if(migration||migrationTimer||migrationController.signal.aborted)return;migrationTimer=setTimeout(()=>{migrationTimer=null;void migrate()?.catch(()=>{});},500);}
+ function migrate(){if(!migration)migration=local.migrateRecords({signal:migrationController.signal})?.catch(e=>{migration=null;try{if(!migrationController.signal.aborted)options?.onEvent?.('storage.migration',{outcome:'failed',code:e.code??e.name});}catch{}throw e;});return migration;}
+ const close=async()=>{clearTimeout(migrationTimer);migrationController.abort();await migration?.catch(()=>{});return local.close();};
+ return {...local,close,migrate,agent,room,hydrate,hydrateIndex,hydrateRoom,planRoomDeletion};
 }
