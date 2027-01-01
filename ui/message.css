@@ -181,14 +181,14 @@
 /* New-o2 document-view layout: fixed toolbars, continuous reading surface, TOC overlay. */
 .dialog.markdown-dialog{--dialog-rest:translateX(0);--dialog-edge:translateX(100%);inset:0;width:100%;height:100%;max-width:none;max-height:none;border:0;border-radius:0;box-shadow:none;transform:none;padding:0;gap:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;background:var(--bg);color:var(--text);--md-control:44px}
 .markdown-dialog [hidden]{display:none!important}
-.markdown-dialog .md-view-header,.markdown-dialog #mdDocumentControls{display:flex;align-items:center;gap:5px;background:var(--dialog);padding:6px 7px;border-color:var(--line);min-width:0;flex-wrap:nowrap}
+.markdown-dialog .md-view-header,.markdown-dialog #mdDocumentControls{display:flex;align-items:center;gap:5px;background:color-mix(in srgb,var(--bg) 40%,var(--panel));padding:6px 7px;border-color:var(--line);min-width:0;flex-wrap:nowrap}
 .md-view-header{border-bottom:1px solid;padding-top:max(6px,env(safe-area-inset-top))!important}
 .md-view-left,.md-view-right{display:flex;align-items:center;gap:5px;flex:none}
 .md-view-left{min-width:var(--md-control)}
 .md-view-meta{flex:1;min-width:0;text-align:center;display:grid;gap:2px}
 .md-view-meta strong,.md-view-meta small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
 .md-view-meta strong{font-size:15px}.md-view-meta small{color:var(--muted);font-size:12px}
-.markdown-dialog :is(.md-view-header,#mdDocumentControls)>button,.markdown-dialog .md-view-header button{display:grid;place-items:center;flex:0 0 var(--md-control);width:var(--md-control);height:var(--md-control);min-height:var(--md-control);padding:0;border:1px solid var(--control-outline,color-mix(in srgb,var(--text) 38%,transparent));border-radius:10px;background:var(--menu);color:var(--text)}
+.markdown-dialog :is(.md-view-header,#mdDocumentControls)>button,.markdown-dialog .md-view-header button{display:grid;place-items:center;flex:0 0 var(--md-control);width:var(--md-control);height:var(--md-control);min-height:var(--md-control);padding:0;border:1px solid var(--control-outline,color-mix(in srgb,var(--text) 38%,transparent));border-radius:10px;background:var(--panel);color:var(--text)}
 .image-dialog button.close-control,.markdown-dialog .md-view-header button.close-control{border-width:2px}
 .markdown-dialog button:disabled{opacity:.42}
 .markdown-dialog button:is([aria-expanded=true],[aria-pressed=true]){background:var(--pressed);border-color:var(--accent)}

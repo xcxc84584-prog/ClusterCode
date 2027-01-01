@@ -40,6 +40,8 @@ Object.entries({
   visitor: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-2a8 8 0 0 1 16 0v2',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M10 10v6m4-6v6',
   reset: 'M3 3v7h7 M3 10a9 9 0 1 1 1 7',
+  sync: 'M20 7v5h-5M20 12a8 8 0 0 0-14-5M4 17v-5h5M4 12a8 8 0 0 0 14 5',
+  cloud: 'M7 18h11a4 4 0 0 0 0-8h-1a6 6 0 0 0-11-1A4.5 4.5 0 0 0 7 18z',
   general: 'M3 4h13v11H8l-5 4z M16 8h5v11h-4l-3 3v-3H9v-4',
   work: 'M3 7h18v14H3z M8 7V3h8v4M3 12h18M10 11v3h4v-3',
   image: 'M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1',

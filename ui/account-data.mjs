@@ -34,17 +34,17 @@ export function tokenCsv(rows){
   return '\ufeff'+[['time','model','input_tokens','output_tokens','cached_tokens'],...rows.map(r=>[r.time,r.model,r.input,r.output,r.cached])].map(r=>r.map(csvField).join(',')).join('\r\n');
 }
 
-// A UI-only injection point for a future account-scoped read model. Production
-// currently supplies no snapshot; missing data is never reported as a zero balance.
+// Account-scoped usage comes from the existing storage adapter and optional
+// supplied token records. Missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
 // tokenRecords?:[{time: ISO string,model,input,output,cached}]}.
-export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,loadData,setLru}){
+export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,loadData,setLru,readSyncStatus=()=>null}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
-  let visible=false,active='permission',start='',end='',billOpen=false,principal=null,snapshot=null;
+  let visible=false,active='permission',start='',end='',billOpen=false,cleanupOpen=false,principal=null,snapshot=null;
   let previousFocus=null,rows=null,remote=null,request=null,attempted=null,lruJob=null,lruFailed=false;
   function resetRemote(){request?.controller.abort();request=null;lruJob?.controller.abort();lruJob=null;lruFailed=false;remote=null;attempted=null;}
   function loadUsage(id){
-    if(!loadData||!id||active!=='usage'||!visible||attempted===id||request?.id===id)return;
+    if(!loadData||!id||!['user','member'].includes(identity()?.type)||!['usage','permission'].includes(active)||!visible||attempted===id||request?.id===id||lruJob)return;
     const controller=new AbortController(),job={id,controller};request=job;attempted=id;
     Promise.resolve().then(()=>loadData({identityId:id,signal:controller.signal})).then(value=>{if(request===job&&visible&&identity()?.id===id&&value?.identityId===id)remote=value;}).catch(()=>{}).finally(()=>{if(request===job){request=null;if(visible)refresh();}});
   }
@@ -61,8 +61,9 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     host.innerHTML='<header class="account-data-header">'+UI.iconButton('back',t('toolBack'),{cls:'iconbtn account-data-back',extra:'data-account-action="back"'})+
       '<h1 class="ellipsis" title="'+esc(label)+'">'+esc(label)+'</h1><nav class="switch account-tabs" aria-label="'+esc(label)+'">'+tabs.map(([id,glyph,key])=>'<button type="button" data-account-tab="'+id+'" title="'+esc(t(key))+'" aria-label="'+esc(t(key))+'" aria-pressed="'+(active===id)+'" class="'+(active===id?'active':'')+'">'+icon(glyph)+'<span class="ellipsis">'+esc(t(key))+'</span></button>').join('')+'</nav></header>'+
       '<div class="account-data-scroll"><div class="account-data-content">'+
-      '<section id="account-permission" class="account-card" aria-label="'+esc(t('accountName'))+'"><h2>'+esc(t('accountName'))+'</h2><div id="account-identity"></div></section>'+
-      '<div id="account-usage" class="account-usage" hidden><section class="account-card"><h2>'+esc(t('accountCloud'))+'</h2><div id="account-storage"></div></section><section class="account-card"><h2>'+esc(t('accountTokens'))+'</h2><div id="account-tokens"></div></section></div>'+
+      '<div id="account-permission" class="account-permission"><section class="account-card" aria-label="'+esc(t('accountName'))+'"><h2>'+esc(t('accountName'))+'</h2><div id="account-identity"></div></section>'+
+      '<section id="account-cleanup-card" class="account-card" hidden><details id="account-cleanup"><summary><h2>'+esc(t('accountCleanup'))+'</h2>'+icon('down')+'</summary><div class="account-cleanup-body"><div class="row account-lru" id="account-lru-row" hidden>'+icon('cloud')+'<label class="grow" for="account-lru">'+esc(t('accountCleanupCloud'))+'</label><input id="account-lru" type="checkbox" role="switch" aria-label="'+esc(t('accountLru'))+'"></div><div class="small account-cleanup-notice" id="account-lru-notice" role="status"></div></div></details></section></div>'+
+      '<div id="account-usage" class="account-usage" hidden><section class="account-card"><div class="account-storage-heading"><h2 class="ellipsis" title="'+esc(t('accountCloud'))+'">'+esc(t('accountCloud'))+'</h2><div id="account-sync" class="account-sync" hidden role="status"></div></div><div id="account-storage"></div><p id="account-sync-notice" class="small account-sync-notice" hidden></p></section><section class="account-card"><h2>'+esc(t('accountTokens'))+'</h2><div id="account-tokens"></div></section></div>'+
       '<section id="account-billing" class="account-card" hidden><details id="account-bill"><summary><h2>'+esc(t('accountTokenBill'))+'</h2>'+icon('down')+'</summary><div class="account-bill-body">'+
       '<div class="account-metrics">'+metrics.map((key,i)=>'<div class="account-metric"><span class="small">'+esc(t(key))+'</span><strong id="account-metric-'+i+'">—</strong></div>').join('')+'</div>'+
       '<div class="account-date-row"><label>'+esc(t('accountStart'))+'<input id="account-start" type="date" value="'+esc(start)+'"></label><label>'+esc(t('accountEnd'))+'<input id="account-end" type="date" value="'+esc(end)+'"></label></div>'+
@@ -70,7 +71,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       '<div id="account-record-status" class="small" role="status"></div>'+
       '<div class="row account-download"><strong class="grow">'+esc(t('accountHistory'))+'</strong>'+UI.iconButton('download',t('downloadMessage'),{id:'account-download',extra:'data-account-action="download" disabled'})+'</div></div></details></section></div></div>';
     host.setAttribute('aria-label',label);
-    el('account-bill').open=billOpen;
+    el('account-bill').open=billOpen;el('account-cleanup').open=cleanupOpen;
     selectTab(active,false);
   }
   function selectTab(id,reset=true){
@@ -88,7 +89,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     const current=identity(),id=current?.id??null;
     if(authState().phase!=='checking'&&principal!==id){
       resetRemote();principal=id;start=end='';el('account-start').value=el('account-end').value='';
-      billOpen=false;el('account-bill').open=false;
+      billOpen=false;cleanupOpen=false;el('account-bill').open=false;el('account-cleanup').open=false;
     }
     try{snapshot=current&&current.type!=='blacklist'?readData(id):null;}catch{snapshot=null;}
     if(snapshot?.identityId!==id)snapshot=null;
@@ -105,15 +106,48 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const used=t('accountStorageUsed').replace('{used}',bytes(cloud.usedBytes)).replace('{total}',bytes(cloud.totalBytes));
       storage.innerHTML='<progress class="account-storage-track" max="100" value="'+Math.min(100,ratio*100)+'" aria-label="'+esc(t('accountCloud'))+'" aria-valuetext="'+esc(used)+'"></progress><div class="row account-storage-label small"><span>'+esc(percent(ratio))+'</span><span>'+esc(used)+'</span></div>';
     }else if(request?.id===id){storage.textContent=t('loading');storage.setAttribute('aria-busy','true');}else{storage.textContent=current&&(current.type==='visitor'||current.type==='blacklist'||cloud?.totalBytes===0)?t('accountNotOpen'):t('accountNoData');storage.removeAttribute('aria-busy');}
-    if(setLru&&remote?.identityId===id&&typeof cloud?.lruEnabled==='boolean'){
-      const overLimit=count(cloud?.usedBytes)&&count(cloud?.totalBytes)&&cloud.totalBytes>0&&cloud.usedBytes>=cloud.totalBytes;
-      const notice=lruJob?t('loading'):lruFailed?t('accountLruFailed'):(overLimit&&!cloud.lruEnabled?t('syncPausedQuota'):t('accountLruNotice'));
-      storage.insertAdjacentHTML('beforeend','<div class="row account-lru"><label class="grow" for="account-lru">'+esc(t('accountLru'))+'</label><input id="account-lru" type="checkbox" '+(cloud.lruEnabled?'checked ':'')+(lruJob?'disabled ':'')+'></div><div class="small" role="status">'+esc(notice)+'</div>');
-    }
+    const eligible=Boolean(setLru&&['user','member'].includes(current?.type));
+    el('account-cleanup-card').hidden=!eligible;
+    const lruAvailable=eligible&&remote?.identityId===id&&typeof cloud?.lruEnabled==='boolean';
+    el('account-lru-row').hidden=!lruAvailable;
+    const lru=el('account-lru');lru.disabled=!lruAvailable||Boolean(lruJob)||request?.id===id;
+    if(lruAvailable)lru.checked=cloud.lruEnabled;
+    const overLimit=count(cloud?.usedBytes)&&count(cloud?.totalBytes)&&cloud.totalBytes>0&&cloud.usedBytes>=cloud.totalBytes;
+    el('account-lru-notice').textContent=lruJob||request?.id===id?t('loading'):lruFailed?t('accountLruFailed'):lruAvailable?(overLimit&&!cloud.lruEnabled?t('syncPausedQuota'):t('accountLruNotice')):t('accountNoData');
+    paintSync();
+
     const tokens=el('account-tokens');
     tokens.className=count(snapshot?.remainingTokens)?'account-number':'small';
     tokens.textContent=count(snapshot?.remainingTokens)?number(snapshot.remainingTokens):t('accountNoData');
     updateBills();
+  }
+  function paintSync(){
+    if(!visible)return;
+    const host=el('account-sync'),notice=el('account-sync-notice');
+    const current=identity(),status=['user','member'].includes(current?.type)?readSyncStatus():null;
+    const measured=status&&count(status.done)&&count(status.total)&&status.total>0&&status.state!=='queued'&&status.state!=='paused';
+    const ratio=measured?Math.min(1,status.done/status.total):null;
+    const show=Boolean(status&&(status.state!=='idle'||measured));
+    const label=status?.state==='paused'
+      ?status.code==='QUOTA_EXCEEDED'?t('syncPausedQuota'):status.code==='REVISION_CONFLICT'?t('syncConflictNotice'):t('accountSyncPaused')+(status.code?' · '+status.code:'')
+      :status?.state==='idle'?t('accountSyncComplete'):status?.state==='queued'?t('accountSyncQueued'):t('accountSync');
+    host.hidden=!show;
+    notice.hidden=status?.state!=='paused';
+    notice.textContent=notice.hidden?'':label;
+    if(!show){host.replaceChildren();return;}
+    const value=ratio===null?'—':new Intl.NumberFormat(locale(),{style:'percent',maximumFractionDigits:0}).format(ratio);
+    const detail=measured?label+' · '+number(status.done)+'/'+number(status.total):label;
+    host.setAttribute('title',detail);
+    host.innerHTML=icon('sync')+(status.state==='paused'?'':('<progress class="account-sync-track" max="100"'+(ratio===null?'':' value="'+ratio*100+'"')+' aria-label="'+esc(t('accountSync'))+'" aria-valuetext="'+esc(detail)+'"></progress>'))+'<span class="account-sync-value">'+esc(status.state==='paused'?'!':value)+'</span>';
+    host.setAttribute('aria-label',detail);
+  }
+  function syncChanged({usageChanged=false}={}){
+    if(!visible)return;
+    paintSync();
+    if(usageChanged){
+      attempted=null;
+      if(!request)loadUsage(identity()?.id);
+    }
   }
   function updateBills(){
     const invalid=!!(start&&end&&start>end);
@@ -133,7 +167,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     document.body.classList.toggle('account-data-open',visible);
     toolbar.inert=shell.inert=visible;host.hidden=!visible;
     if(visible){
-      previousFocus=document.activeElement;active='permission';start=end='';principal=null;billOpen=false;
+      previousFocus=document.activeElement;active='permission';start=end='';principal=null;billOpen=false;cleanupOpen=false;
       markup();refresh();host.querySelector('.account-data-back').focus({preventScroll:true});
     }else{
       resetRemote();snapshot=null;rows=null;principal=null;host.replaceChildren();
@@ -160,7 +194,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   });
   host.addEventListener('change',e=>{
     if(e.target.id==='account-lru'){
-      const id=identity()?.id;if(!setLru||!id||remote?.identityId!==id||lruJob)return;
+      const id=identity()?.id;if(!setLru||!id||remote?.identityId!==id||lruJob||request?.id===id)return;
       const enabled=e.target.checked,controller=new AbortController(),job={controller};lruJob=job;lruFailed=false;refresh();
       Promise.resolve().then(()=>setLru(id,enabled,controller.signal)).then(value=>{
         if(value?.enabled!==enabled)throw Error('Invalid LRU response');
@@ -172,5 +206,5 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   });
   window.addEventListener('popstate',syncRoute);
   window.addEventListener('hashchange',syncRoute);
-  return {open,back,syncRoute,refresh,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;markup();refresh();}}};
+  return {open,back,syncRoute,refresh,syncChanged,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;cleanupOpen=el('account-cleanup').open;markup();refresh();}}};
 }
