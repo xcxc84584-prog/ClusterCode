@@ -381,7 +381,7 @@ test('persistent block sync, conflict branch preservation, durable outbox and PA
   assert.equal((await sync.observe(path)).code,'000');
   await sync.write(path,bytes);
   assert.equal((await sync.observe(path)).code,'100');
-  lose=true;await assert.rejects(sync.push(path),/lost response/);
+  lose=true;await assert.rejects(sync.push(path),{code:'OUTCOME_UNKNOWN'});
   assert.equal(records.get(path).pending.hash,await sha(bytes));
   await sync.write(path,new Uint8Array([8]));sync.close();
 
@@ -577,4 +577,65 @@ test('configured Railway entry constructs the real shared runtime before opening
     R2_ACCESS_KEY_ID:'fixture',R2_SECRET_ACCESS_KEY:'fixture'
   }});
   assert.equal(result.status,0,result.stderr);
+});
+
+test('P0: edge delete commits one durable job and does not fan out R2 calls inside HTTP confirmation',async()=>{
+ const owner=user.id,keys=Array.from({length:24},(_,i)=>'accounts/'+owner+'/blocks/'+i);
+ let writes=0,deletes=0,job=null;
+ const metadata={
+   async usage(){return {generation:1,lruEnabled:true};},
+   async createDeletePlan(_,p){return {id:p.id,generation:1,preview:p.preview};},
+   async commitDelete(_,plan,id){writes++;job={id,kind:'bulk_delete',state:'queued',checkpoint:{deleteKeys:keys}};return {state:'completed',erasedBlocks:24,deleteKeys:keys,jobId:id,pendingDevices:[]};},
+   async jobList(){return [job];}
+ };
+ const service=createStorageService({edge:true,metadata,objects:{async delete(){deletes++;}}});
+ const ctx={actor:user},paths=['virtual path/chat/room/'];
+ const preview=await service.handlers['storage.file.delete']({paths},ctx);
+ const result=await service.handlers['storage.file.delete']({paths,plan:preview.plan,confirm:true},ctx);
+ assert.equal(writes,1);assert.equal(deletes,0);assert.equal(result.status,'pending_objects');assert.equal(result.pendingObjects,24);
+ assert.equal(result.jobId,job.id);assert.deepEqual((await service.handlers['storage.job.list']({},ctx)).items,[job]);
+});
+
+test('P0: durable bulk-delete BACKPRESSURE pauses with original checkpoint, not a loop or false completion',async()=>{
+ const keys=['accounts/'+user.id+'/blocks/a'];let claimed=0,saved;
+ const runner=createStorageJobRunner({call:async(id,args)=>{
+   if(id==='storage.job.claim'){claimed++;return {id:crypto.randomUUID(),principalId:user.id,kind:'bulk_delete',revision:1,checkpoint:{deleteKeys:keys}};}
+   if(id==='storage.job.delete.objects')throw Object.assign(Error('busy'),{code:'BACKPRESSURE'});
+   if(id==='storage.job.save'){saved=args;return {...args,revision:2};}
+ }});
+ const result=await runner({maxJobs:4});
+ assert.equal(claimed,1);assert.equal(saved.state,'paused');assert.deepEqual(saved.checkpoint.deleteKeys,keys);
+ assert.ok(saved.checkpoint.retryAt>Date.now());assert.equal(result.results[0].state,'paused');
+});
+
+test('P0: cloud client honors scoped Retry-After without replaying writes; job status remains independently readable',async()=>{
+ let calls=0;
+ const id=crypto.randomUUID(),fetcher=async url=>{
+   calls++;if(url.includes('/jobs'))return Response.json({items:[]});
+   return Response.json({code:'BACKPRESSURE'},{status:429,headers:{'Retry-After':'10','X-CC-Trace-ID':'6d434767-3a98-46b7-810b-e9aa30d02199'}});
+ };
+ const a=createCloudStorageClient({identityId:id,fetcher}),b=createCloudStorageClient({identityId:id,fetcher});
+ await assert.rejects(a.head(path),e=>e.code==='BACKPRESSURE'&&e.retryAfterMs===10000&&e.trace==='6d434767-3a98-46b7-810b-e9aa30d02199');
+ await assert.rejects(b.head(path),{code:'BACKPRESSURE'});assert.equal(calls,1);
+ assert.deepEqual(await b.jobList(),{items:[]});assert.equal(calls,2);
+});
+
+test('P0: record outbox retry cap keeps durable unsent edits and does not hammer the provider',async()=>{
+ const owner=crypto.randomUUID(),value={id:'note',name:'Unsynced'};
+ let entry={id:'record:agents/note',kind:'record',path:'virtual path/agents/note',hash:(await prepareValue(value)).hash,token:'one',state:'queued'},calls=0,ack=0;
+ const local={
+   async readRecord(){return {hash:entry.hash,value};},
+   async recordOutbox(){return [entry];},
+   async deferRecord(old,patch){assert.equal(old.token,entry.token);entry={...entry,...patch};return true;},
+   async acknowledgeRecord(){ack++;},
+ };
+ const sync=await createRecordSync(owner,local,{deviceId:null,openTrans:async()=>({close(){},async syncGet(){return null;}}),
+   policy:()=>({storageOutboxMaxRetries:1,storageOutboxBaseMs:10}),
+   fetcher:async()=>{calls++;return Response.json({code:'BACKPRESSURE'},{status:429,headers:{'Retry-After':'1'}});}});
+ try{
+   const result=await sync.flush();assert.equal(result.pending,1);assert.equal(result.failed,1);
+   assert.equal(entry.state,'terminal');assert.equal(entry.attempts,1);assert.equal(entry.lastError,'BACKPRESSURE');
+   await sync.flush();assert.equal(calls,1);assert.equal(ack,0);
+   assert.equal(entry.token,'one');
+ }finally{await sync.close();}
 });

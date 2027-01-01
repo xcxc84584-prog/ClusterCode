@@ -52,13 +52,13 @@ export function renderFileDirectory(files){
 export const isLocalCommand=line=>
   /^\s*(?:diagnosis\s+)?(?:version|storage)(?:\s|$)|^\s*(?:help|get-help|\?)\s+(?:diagnosis\s+)?(?:version|storage)(?:\s|$)/i.test(line);
 
-function waitForScope(scope,signal){
-  if(!signal)return scope({});
+function waitForScope(scope,signal,readOnly=false){
+  if(!signal)return scope({readOnly});
   signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
     const abort=()=>{signal.removeEventListener('abort',abort);reject(signal.reason);};
     signal.addEventListener('abort',abort,{once:true});
-    Promise.resolve().then(()=>{signal.throwIfAborted();return scope({signal});})
+    Promise.resolve().then(()=>{signal.throwIfAborted();return scope({signal,readOnly});})
       .then(resolve,reject)
       .finally(()=>signal.removeEventListener('abort',abort));
   });
@@ -90,7 +90,8 @@ export function createVersionCLI(scope,options={}){
     const op=operation?.toLowerCase();
     const kind=group?.toLowerCase();
     if(!operation)return usage;
-    const owner=await waitForScope(scope,signal);
+    const readOnly=kind==='storage'&&['outbox','status','verify','page'].includes(op)||kind==='version'&&['list','show','files','verify'].includes(op);
+    const owner=await waitForScope(scope,signal,readOnly);
     signal?.throwIfAborted();
     if(preview?.owner!==owner)preview=null;
     if(deletePlan?.owner!==owner)deletePlan=null;
@@ -133,7 +134,7 @@ export function createVersionCLI(scope,options={}){
           const blockResult=await sync.resumeOutbox({signal});
           const model=await createLocalStorageModel(owner,{...options,cloudEnabled:true});
           let coordinator;
-          try{coordinator=await createRecordSync(owner,model,options);return {blocks:blockResult,records:await coordinator.flush()};}
+          try{coordinator=await createRecordSync(owner,model,options);return {blocks:blockResult,records:await coordinator.flush({manual:true})};}
           finally{await coordinator?.close();await model.close();}
         }
         return await sync.observe(mode,{signal});
@@ -241,8 +242,10 @@ export function createVersionCLI(scope,options={}){
             const planId=flags.plan??(deletePlan?.owner===owner?deletePlan.plan:null);
             if(deletePlan?.plan===planId&&JSON.stringify([...new Set(deletePlan.paths)].sort())!==JSON.stringify([...new Set(positional)].sort()))throw Error('STALE_DELETE_PLAN');
             if(!planId||!deletePlan||deletePlan.owner!==owner||deletePlan.plan!==planId||deletePlan.expires<Date.now()||deletePlan.generation!==(await local.inspect({signal})).generation)throw Error('CONFIRM_REQUIRED: preview delete plan first');
-            deletePlan=null;
+            // Retain the same plan on a failed/unknown response; never create a
+            // replacement automatically or erase local data without cloud commit ACK.
             const cloudRes=await cloud.confirmDelete(positional,{plan:planId,deviceId:options.deviceId??null,signal});
+            deletePlan=null;
             const localRes=await local.permanentErase(positional,{signal});
             const sync=await createBlockSync(owner,options);
             try{await sync.eraseLedger(positional,{signal});}finally{sync.close();}

@@ -91,3 +91,47 @@ test('hot Fabric admission change limits new requests, never cancels existing ca
  pending[1](2);assert.equal(await b,2);
  const c=system.invokeInternal('database.demo',{});pending[2](3);assert.equal(await c,3);
 });
+
+test('P0: same-owner nested bridges reuse only a live private permit; unrelated requests stay bounded',async()=>{
+ const tree=createModuleTree(manifest()),fabric=createFabric({tree,resolver:createAddressResolver(tree),limits:{database:1}});
+ let release,entered;
+ const hold=new Promise(r=>release=r),ready=new Promise(r=>entered=r);
+ const first=fabric.dispatch('database.outer',async(_a,ctx)=>{
+   const result=fabric.dispatch('database.inner',()=>42,{},ctx);
+   entered();await hold;return result;
+ },{},{traceId:'same'});
+ await ready;
+ assert.throws(()=>fabric.dispatch('database.inner',()=>1,{},{traceId:'same'}),code('BACKPRESSURE'));
+ release();assert.equal(await first,42);
+ assert.equal(fabric.stats().ports.find(p=>p.owner==='database').active,0);
+});
+
+test('P0: reserved IAM/DB admission remains available and abandoned edge permits expire safely',async()=>{
+ let time=1000;const tree=createModuleTree(manifest()),events=[];
+ const fabric=createFabric({tree,resolver:createAddressResolver(tree),limits:{database:4},edge:true,now:()=>time,audit:e=>events.push(e)});
+ const releases=[];
+ const old=Array.from({length:3},()=>fabric.dispatch('database.control.get',()=>new Promise(r=>releases.push(r)),{},{admissionLane:'normal',deadlineAt:2000}));
+ assert.throws(()=>fabric.dispatch('database.control.get',()=>0,{},{admissionLane:'normal'}),code('BACKPRESSURE'));
+ assert.equal(fabric.dispatch('database.iam.session',()=>1,{},{admissionLane:'identity'}),1);
+ time=122001;
+ let releaseCurrent;
+ const current=fabric.dispatch('database.iam.session',()=>new Promise(r=>releaseCurrent=r),{},{admissionLane:'identity'});
+ assert.equal(fabric.stats().ports.find(p=>p.owner==='database').active,1);
+ for(const r of releases)r(9);
+ for(const p of old)await assert.rejects(p,code('OUTCOME_UNKNOWN'));
+ assert.equal(fabric.stats().ports.find(p=>p.owner==='database').active,1);
+ assert.equal(fabric.stats().ports.find(p=>p.owner==='database').expired,3);
+ releaseCurrent(7);assert.equal(await current,7);assert.equal(fabric.stats().ports.find(p=>p.owner==='database').active,0);
+ assert.ok(events.some(e=>e.event==='fabric.permit.expired'));
+});
+
+test('P0: parallel sibling calls cannot borrow the same nested permit',async()=>{
+ const tree=createModuleTree(manifest()),fabric=createFabric({tree,resolver:createAddressResolver(tree),limits:{database:1}});
+ await fabric.dispatch('database.outer',async(_a,ctx)=>{
+   let release;const one=fabric.dispatch('database.inner',()=>new Promise(r=>release=r),{},ctx);
+   assert.throws(()=>fabric.dispatch('database.second',()=>2,{},ctx),{code:'BACKPRESSURE'});
+   release(1);assert.equal(await one,1);
+   assert.equal(fabric.dispatch('database.second',()=>2,{},ctx),2);
+ },{});
+ assert.equal(fabric.stats().ports.find(p=>p.owner==='database').active,0);
+});

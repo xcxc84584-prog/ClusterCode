@@ -5,26 +5,54 @@ async function sha256Hex(bytes){
   return Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
 }
 
+// Shared across clients in this document, bounded and keyed by verified account.
+const cooldowns=new Map();
+function retryMs(response){
+  const value=response.headers?.get?.('retry-after');
+  const seconds=Number(value);
+  return value&&Number.isFinite(seconds)?Math.min(60000,Math.max(1000,seconds*1000)):5000;
+}
 export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={}){
   const identityHeaders=identityId?{'X-CC-Identity':identityId}:{};
+  async function request(route,options,decode,{readOnly=false}={}){
+    const lane=/^(jobs(?:\?|$)|usage$|file\/delete$)/.test(route)?'control':'bulk';
+    const key=(identityId??'anonymous')+':'+lane,time=Date.now();
+    const blocked=cooldowns.get(key)??0;
+    if(blocked>time)throw Object.assign(Error('BACKPRESSURE'),{code:'BACKPRESSURE',retryAfterMs:blocked-time});
+    if(blocked)cooldowns.delete(key);
+    const controller=new AbortController(),signal=options.signal;
+    const abort=()=>controller.abort(signal?.reason);signal?.throwIfAborted?.();
+    signal?.addEventListener('abort',abort,{once:true});
+    const timer=setTimeout(()=>controller.abort(),30000);
+    try{
+      const response=await fetcher('/api/storage/'+route,{...options,signal:controller.signal});
+      if(!response.ok){
+        let value;try{value=await response.json();}catch{}
+        const code=value?.code??(response.status===429?'BACKPRESSURE':'STORAGE_UNAVAILABLE');
+        const trace=response.headers?.get?.('x-cc-trace-id');
+        const error=Object.assign(Error(code),{code,...(/^[a-f0-9-]{36}$/i.test(trace??'')?{trace}:{})});
+        if(code==='BACKPRESSURE'){
+          const ms=retryMs(response);error.retryAfterMs=ms;
+          if(!cooldowns.has(key)&&cooldowns.size>=128)cooldowns.delete(cooldowns.keys().next().value);
+          cooldowns.set(key,Date.now()+ms);
+        }
+        throw error;
+      }
+      return await decode(response);
+    }catch(error){
+      if(controller.signal.aborted)throw Object.assign(Error(readOnly?'TIMEOUT':'OUTCOME_UNKNOWN'),{code:readOnly?'TIMEOUT':'OUTCOME_UNKNOWN'});
+      if(!readOnly&&!error.code)throw Object.assign(Error('OUTCOME_UNKNOWN'),{code:'OUTCOME_UNKNOWN'});
+      throw error;
+    }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+  }
+
 
   async function json(route,body,signal){
-    const response=await fetcher('/api/storage/'+route,{
-      method:body===undefined?'GET':'POST',
-      credentials:'same-origin',
-      cache:'no-store',
-      signal,
-      headers:{
-        ...identityHeaders,
-        ...(body===undefined?{}:{'Content-Type':'application/json'})
-      },
+    return request(route,{
+      method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',signal,
+      headers:{...identityHeaders,...(body===undefined?{}:{'Content-Type':'application/json'})},
       ...(body===undefined?{}:{body:JSON.stringify(body)})
-    });
-    const value=await response.json();
-    if(!response.ok){
-      throw Object.assign(Error(value.code??'STORAGE_UNAVAILABLE'),{code:value.code??'STORAGE_UNAVAILABLE'});
-    }
-    return value;
+    },response=>response.json(),{readOnly:body===undefined||['index','head','manifest/read','lru/plan','file/download'].includes(route)});
   }
 
   return {
@@ -92,44 +120,21 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
         'X-CC-Hash':hash,
         ...(recordOrder===null?{}:{'X-CC-Order':String(recordOrder)})
       };
-      const response=await fetcher('/api/storage/block',{
-        method:'POST',
-        credentials:'same-origin',
-        cache:'no-store',
-        headers,
-        body:bytes,
-        signal
-      });
-      const value=await response.json();
-      if(!response.ok){
-        throw Object.assign(Error(value.code??'STORAGE_UNAVAILABLE'),{code:value.code??'STORAGE_UNAVAILABLE'});
-      }
-      return value;
+      return request('block',{
+        method:'POST',credentials:'same-origin',cache:'no-store',headers,body:bytes,signal
+      },response=>response.json());
     },
 
     async read(path,{revision,signal,onProgress}={}){
       storagePath(path);
       const query=new URLSearchParams({path,...(revision?{revision}:{})});
-      const response=await fetcher('/api/storage/block?'+query,{
-        credentials:'same-origin',
-        cache:'no-store',
-        headers:identityHeaders,
-        signal
-      });
-      if(!response.ok){
-        throw Object.assign(Error('STORAGE_UNAVAILABLE'),{code:(await response.json()).code??'STORAGE_UNAVAILABLE'});
-      }
-      const data=new Uint8Array(await response.arrayBuffer());
-      if(typeof onProgress==='function')onProgress(data.byteLength,data.byteLength);
-      const hash=await sha256Hex(data);
-      if(
-        data.byteLength>storageProtocol.blockBytes||
-        hash!==response.headers.get('X-CC-Hash')||
-        revision&&revision!==response.headers.get('X-CC-Revision')
-      ){
-        throw Error('CORRUPT_BLOCK');
-      }
-      return data;
+      return request('block?'+query,{credentials:'same-origin',cache:'no-store',headers:identityHeaders,signal},async response=>{
+        const data=new Uint8Array(await response.arrayBuffer());
+        if(typeof onProgress==='function')onProgress(data.byteLength,data.byteLength);
+        const hash=await sha256Hex(data);
+        if(data.byteLength>storageProtocol.blockBytes||hash!==response.headers.get('X-CC-Hash')||revision&&revision!==response.headers.get('X-CC-Revision'))throw Error('CORRUPT_BLOCK');
+        return data;
+      },{readOnly:true});
     }
   };
 }

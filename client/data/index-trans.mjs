@@ -314,6 +314,15 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
         },
         outboxPut:entry=>transact(['metadata'],'readwrite',s=>s('metadata').put(entry,'outbox:'+entry.id)),
         outboxDelete:id=>transact(['metadata'],'readwrite',s=>s('metadata').delete('outbox:'+id)),
+        // Attempt metadata is attached to the exact journal token. An old
+        // retry cannot replace a newer edit or resurrect an erased record.
+        async recordDefer(entry,patch){
+          return transact(['metadata'],'readwrite',async s=>{
+            const store=s('metadata'),key='outbox:'+entry.id,old=await request(store.get(key));
+            if(old?.token!==entry.token)return false;
+            store.put({...old,...patch},key);return true;
+          });
+        },
         async recordAcknowledge(entry){
           return transact(['metadata'],'readwrite',async s=>{
             const store=s('metadata'),key='outbox:'+entry.id,old=await request(store.get(key));

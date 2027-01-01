@@ -4,12 +4,12 @@ const names={visitor:'__Host-cc_visitor',user:'__Host-cc_user',oauth:'__Host-cc_
 const cookies=req=>Object.fromEntries((req.headers.get('cookie')||'').split(';').map(s=>s.trim().split('=')).filter(([k,v])=>Object.values(names).includes(k)&&/^[A-Za-z0-9_-]{43}$/.test(v??'')));
 const set=(name,value,age)=>name+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age='+Math.max(0,Math.floor(age));
 const storageError=(code)=>Object.assign(Error(code),{code});
-async function boundedBody(req,max){
+async function boundedBody(req,max,signal){
  const length=req.headers.get('content-length');if(length!==null&&(!/^\d+$/.test(length)||Number(length)>max))throw storageError('BODY_LIMIT');
  const reader=req.body?.getReader();if(!reader)throw storageError('INVALID_REQUEST');
- const chunks=[];let size=0;
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw storageError('BODY_LIMIT');}chunks.push(value);}}
- finally{reader.releaseLock();}
+ const chunks=[];let size=0;const abort=()=>{void reader.cancel().catch(()=>{});};signal?.addEventListener('abort',abort,{once:true});
+ try{while(true){if(signal?.aborted)throw storageError('CANCELLED');const {done,value}=await reader.read();if(signal?.aborted)throw storageError('CANCELLED');if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw storageError('BODY_LIMIT');}chunks.push(value);}}
+ finally{signal?.removeEventListener('abort',abort);reader.releaseLock();}
  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}return bytes;
 }
 export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
@@ -22,7 +22,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
     if(result.clearUser)res.headers.append('Set-Cookie',set(names.user,'',0));return res;}
   async function redirect(location,cookie){const res=new Response(null,{status:303,headers:{Location:location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});for(const c of cookie)res.headers.append('Set-Cookie',c);return res;}
   return async (req,context={})=>{
-    const traceId=context.traceId??crypto.randomUUID(),url=new URL(req.url),ctx={...context,traceId,signal:req.signal},jar=cookies(req);
+    const traceId=context.traceId??crypto.randomUUID(),url=new URL(req.url),ctx={...context,traceId,signal:context.signal??req.signal},jar=cookies(req);
     if(url.origin!==base.origin)return response(403,{code:'INVALID_ORIGIN'},{'X-CC-Trace-ID':traceId});
     if(req.method==='POST'&&(req.headers.get('origin')!==origin||req.headers.get('sec-fetch-site')==='cross-site'))return response(403,{code:'INVALID_ORIGIN'},{'X-CC-Trace-ID':traceId});
     let stage='PREPARE';
@@ -39,7 +39,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
         const op=url.pathname.slice('/api/storage/'.length);
         const readJson=async(max=65536)=>{
           let data;
-          try{data=JSON.parse(new TextDecoder().decode(await boundedBody(req,max)));}
+          try{data=JSON.parse(new TextDecoder().decode(await boundedBody(req,max,ctx.signal)));}
           catch(e){throw storageError(e.code??'INVALID_REQUEST');}
           if(!data||typeof data!=='object'||Array.isArray(data))throw storageError('INVALID_REQUEST');
           return data;
@@ -65,7 +65,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
             let path;
             try{path=decodeURIComponent(req.headers.get('X-CC-Path')??'');}
             catch{throw storageError('INVALID_PATH');}
-            const bytes=await boundedBody(req,storageProtocol.blockBytes);
+            const bytes=await boundedBody(req,storageProtocol.blockBytes,ctx.signal);
             return response(200,await invoke('storage.block.commit',{
               path,
               id:req.headers.get('X-CC-Operation'),
@@ -113,12 +113,12 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
             OPERATION_PENDING:409,OPERATION_EXPIRED:409,INDEX_SNAPSHOT_EXPIRED:409,
             STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,UNKNOWN_DELETE_PLAN:404,
             AMBIGUOUS_PATH:409,MISSING_BLOCK:409,REFERENCED_BLOCK:409,PATH_ERASED:410,
-            NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503,
+            NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503,OUTCOME_UNKNOWN:409,TIMEOUT:408,CANCELLED:408,
             DIRECT_UPLOAD_UNCONFIGURED:503,DIRECT_VERIFICATION_UNAVAILABLE:503,DUPLICATE_BLOCK:409,CORRUPT_BLOCK:500
           };
           const code=Object.hasOwn(codes,e.code)?e.code:'STORAGE_UNAVAILABLE';
-          try{audit({event:'storage.request.failed',outcome:'failed',traceId:ctx.traceId,code});}catch{}
-          return response(codes[code]??503,{code},{'X-CC-Trace-ID':ctx.traceId});
+          try{audit({event:'storage.request.failed',outcome:'failed',traceId:ctx.traceId,code,cause:e.admissionCause});}catch{}
+          return response(codes[code]??503,{code},{'X-CC-Trace-ID':ctx.traceId,...(code==='BACKPRESSURE'?{'Retry-After':'5'}:{})});
         }
       }
       if(url.pathname==='/api/auth/telemetry'&&req.method==='POST'){
@@ -147,8 +147,8 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
       // Only fixed error codes and trace identifiers; never include cookies,
       // provider messages or request payloads.
       const msg=typeof e?.message==='string'?e.message:'';
-      const cause=/I\/O on behalf of a different request|different request/i.test(msg)?'EDGE_REQUEST_CONTEXT':/promise.*never complete|promise.*will never resolve/i.test(msg)?'EDGE_ORPHAN_PROMISE':typeof e?.code==='string'&&/^[A-Z0-9_]{1,40}$/.test(e.code)?e.code:'UNCLASSIFIED';
+      const cause=e.admissionCause??(/I\/O on behalf of a different request|different request/i.test(msg)?'EDGE_REQUEST_CONTEXT':/promise.*never complete|promise.*will never resolve/i.test(msg)?'EDGE_ORPHAN_PROMISE':typeof e?.code==='string'&&/^[A-Z0-9_]{1,40}$/.test(e.code)?e.code:'UNCLASSIFIED');
       try{audit({event:'iam.request.failed',outcome:'failed',traceId:ctx.traceId,code,status,stage,cause});}catch{}
-      return response(status,{code},{'X-CC-Trace-ID':ctx.traceId});}
+      return response(status,{code},{'X-CC-Trace-ID':ctx.traceId,...(code==='BACKPRESSURE'?{'Retry-After':'5'}:{})});}
   };
 }

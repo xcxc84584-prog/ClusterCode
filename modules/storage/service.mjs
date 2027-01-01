@@ -7,6 +7,7 @@ import {
 } from '../../contracts/public/storage-apis.mjs';
 import {runtimePolicyDefaults as defaults} from '../../contracts/public/iam-policy.mjs';
 import {fail} from '../../contracts/primitives.mjs';
+import {edgeAdmissionLeaseMs,edgeMaintenanceBatch,createAdmission} from '../../contracts/admission.mjs';
 
 const uuidPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const encoder=new TextEncoder();
@@ -73,7 +74,7 @@ export function createStorageService({
   selectProvider=async(_cap)=>null
 }={}){
   const configured=Boolean(metadata&&objects);
-  const perPrincipalActive=new Map();
+  const perPrincipalActive=createAdmission({leaseMs:edge?edgeAdmissionLeaseMs:0});
   const lruPending=new Map();
   let lruTimer=null;
 
@@ -104,31 +105,28 @@ export function createStorageService({
   async function db(work,ctx){
     const store=await resolveMetadata(ctx);
     if(!store)fail('CAPABILITY_UNAVAILABLE','Cloud storage metadata not configured');
-    return observe('storage.metadata',()=>work(store),ctx);
+    return observe('storage.metadata',()=>work(store),ctx,[...(metadataProviders??[])].find(([,candidate])=>candidate===store)?.[0]);
   }
 
   async function objectStore(work,ctx){
     const store=await resolveObjects(ctx);
     if(!store)fail('CAPABILITY_UNAVAILABLE','Cloud storage objects not configured');
-    return observe('storage.objects',()=>work(store),ctx);
+    return observe('storage.objects',()=>work(store),ctx,[...(objectProviders??[])].find(([,candidate])=>candidate===store)?.[0]);
   }
 
   // Per-principal fairness admission (R03/R14): one busy account cannot consume
   // every concurrent slot on an instance and starve other accounts.
   async function withFairness(owner,work,ctx){
     const cap=getPolicy().storagePerPrincipalMaxActive??defaults.storagePerPrincipalMaxActive;
-    const active=perPrincipalActive.get(owner)??0;
-    if(active>=cap){
-      fail('BACKPRESSURE','Per-account storage concurrency limit reached');
-    }
-    perPrincipalActive.set(owner,active+1);
+    const permit=perPrincipalActive.acquire(owner,cap,{deadlineAt:ctx?.deadlineAt});
+    if(!permit)throw Object.assign(Error('Per-account storage concurrency limit reached'),{code:'BACKPRESSURE',admissionCause:'STORAGE_PRINCIPAL_LIMIT'});
     try{
       ctx?.signal?.throwIfAborted?.();
-      return await work();
+      const result=await work();
+      if(!permit.live())fail('OUTCOME_UNKNOWN','Storage admission expired; reconcile operation state');
+      return result;
     }finally{
-      const next=(perPrincipalActive.get(owner)??1)-1;
-      if(next<=0)perPrincipalActive.delete(owner);
-      else perPrincipalActive.set(owner,next);
+      permit.release();
     }
   }
 
@@ -181,12 +179,16 @@ export function createStorageService({
   async function deleteUnreferencedKeys(keys,ctx){
     if(!Array.isArray(keys)||!keys.length)return {deleted:0,failed:0};
     const width=Math.max(1,getPolicy().storageConcurrency??defaults.storageConcurrency);
-    let deleted=0,failed=0;
-    for(let i=0;i<keys.length;i+=width){
-      const slice=keys.slice(i,i+width);
+    let store;try{store=await resolveObjects(ctx);}catch{return {deleted:0,failed:keys.length};}
+    if(!store)return {deleted:0,failed:keys.length};
+    const selected=edge?keys.slice(0,edgeMaintenanceBatch):keys;
+    let deleted=0,failed=keys.length-selected.length;
+    for(let i=0;i<selected.length;i+=width){
+      const slice=selected.slice(i,i+width);
       await Promise.all(slice.map(async key=>{
         try{
-          await objectStore(o=>o.delete(key),ctx);
+          ctx.signal?.throwIfAborted();
+          await observe('storage.objects',()=>store.delete(key),ctx,[...(objectProviders??[])].find(([,candidate])=>candidate===store)?.[0]);
           deleted++;
         }catch{
           failed++;
@@ -278,7 +280,8 @@ export function createStorageService({
     'storage.cleanup.staging':async(_args,ctx)=>{
       if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
       if(!configured)return {configured:false,processed:0,failed:0,directCleaned:0,prunedAborted:0};
-      const limit=getPolicy().storagePageSize??storageProtocol.defaultPage;
+      const configuredLimit=getPolicy().storagePageSize??storageProtocol.defaultPage;
+      const limit=edge?Math.min(configuredLimit,Math.max(1,edgeMaintenanceBatch/2)):configuredLimit;
       const rows=await db(s=>s.expired(limit,ctx),ctx);
       let processed=0,failed=0;
       const width=getPolicy().storageConcurrency??defaults.storageConcurrency;
@@ -320,7 +323,7 @@ export function createStorageService({
     'storage.reconcile.orphans':async({prefix='accounts/',cursor=null,limit=100},ctx)=>{
       if(ctx.actor)fail('PERMISSION_DENIED','Internal storage operation');
       if(!configured)return {configured:false,scanned:0,orphansRemoved:0,nextCursor:null};
-      const bounded=Math.max(1,Math.min(200,Number.isInteger(limit)?limit:100));
+      const bounded=Math.max(1,Math.min(edge?edgeMaintenanceBatch:200,Number.isInteger(limit)?limit:100));
       const listing=await objectStore(o=>o.list?o.list(prefix,{cursor,limit:bounded}):{keys:[],nextCursor:null},ctx);
       const candidates=listing.keys??[];
       if(!candidates.length)return {configured:true,scanned:0,orphansRemoved:0,nextCursor:listing.nextCursor??null};
@@ -700,14 +703,20 @@ export function createStorageService({
         if(!result||!['completed','pending_devices','already_committed'].includes(result.state)){
           fail(result?.state??'STORAGE_UNAVAILABLE','Delete confirmation rejected');
         }
-        const sweep=await deleteUnreferencedKeys(result.deleteKeys??[],ctx);
+        const keys=result.deleteKeys??[];
+        // The metadata transaction already committed a durable bulk-delete job.
+        // Do not fan out potentially hundreds of R2 requests in the HTTP
+        // invocation or race the fenced job runner. It owns physical cleanup.
+        const deferred=edge&&keys.length>0;
+        const sweep=deferred?{deleted:0,failed:0}:await deleteUnreferencedKeys(keys,ctx);
         return {
           jobId:result.jobId??jobId,
-          status:result.state==='already_committed'?'pending_verification':sweep.failed?'pending_objects':result.state,
+          status:result.state==='already_committed'?'pending_verification':deferred||sweep.failed?'pending_objects':result.state,
           erasedManifests:result.erasedManifests??0,
           erasedBlocks:result.erasedBlocks??0,
           deletedObjects:sweep.deleted,
           failedObjects:sweep.failed,
+          pendingObjects:deferred?keys.length:sweep.failed,
           pendingDevices:result.pendingDevices??[],
           externalBackupsNotice
         };
