@@ -117,6 +117,11 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async localDevice(){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata');let id=await request(os.get('local-device'));if(!id){id=crypto.randomUUID();os.add(id,'local-device');}return id;});},
   async managedPins(){return transact(['memberVersions','memberWork','backups'],'readonly',async s=>{const versions=await request(s('memberVersions').getAll()),work=await request(s('memberWork').getAll()),backups=await request(s('backups').getAll());return [...new Set([...versions,...work].map(v=>v.value).concat(backups.filter(b=>b.status==='WRITING').flatMap(b=>b.pins)))];});},
   readBlock:key=>loadBlock(key,{touch:false}),
+  async managedOverview(){return transact(['managedFiles','memberVersions'],'readonly',async s=>{
+   const os=s('managedFiles'),[keys,files]=await Promise.all([request(os.getAllKeys()),request(os.getAll())]),rows=[];
+   for(let i=0;i<keys.length;i++){const f=files[i],members=[];for(const m of f.members){const v=await request(s('memberVersions').get(m.head));if(!v||v.member!==m.id)throw Error('CORRUPT_MEMBER_VERSION');members.push({id:m.id,value:v.value,head:v.id});}rows.push({path:'cluster/local/'+keys[i],id:f.id,main:f.main,members});}
+   return rows;
+  });},
   async captureBackup({id,kind,includeDirty=false,automatic=false,time=Date.now()}){
    return transact(['metadata','managedFiles','memberVersions','memberWork','backups'],'readwrite',async s=>{
     const os=s('backups'),records=await request(os.getAll());
@@ -257,7 +262,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
      for(const [id,data] of blocks){s('blockData').add(data,id);s('blockMeta').add({key:id,size:data.size,hash:heads.get(id).hash,kind:name==='blobs'?'data':'metadata',at:Date.now(),hits:0,location:null},id);}
      s(name).add(manifest,key);
     }
-    for(const {manifest} of trees)for(const id of new Set([...pieces(manifest.root)].map(p=>p.head.key)))if(await request(s('blockData').getKey(id))===undefined&&!(await request(s('blockMeta').get(id)))?.location)throw Error('MISSING_DATA');
+    for(const {manifest} of trees){const heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));for(const [id,h] of heads){const stored=await request(s('blockMeta').get(id));if(!stored||stored.hash!==h.hash||stored.size!==h.length)throw Error('HASH_MISMATCH');if(await request(s('blockData').getKey(id))===undefined&&!stored.location)throw Error('MISSING_DATA');}}
     for(const [key,value] of changes)value===null?s('objects').delete(key):s('objects').put(value,key);
     for(const node of versions)s('versions').put(node,node.hash);
     for(const key of removeVersions)s('versions').delete(key);

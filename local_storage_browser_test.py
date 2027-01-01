@@ -52,7 +52,7 @@ with sync_playwright() as pw:
       let permission='granted';
       const handle={kind:'directory',name:'test',queryPermission:async()=>permission,getDirectoryHandle:(...args)=>root.getDirectoryHandle(...args)};
       const folder=createLocalFolder({getMount:async()=>({id,directory:name,handle}),clearMountPrompt:async()=>{},claimMountPrompt:async()=>true});
-      const model=await createLocalStorageModel(scope),tx=await openIndexTrans(scope),backup=createLocalBackup(tx,folder);
+      const model=await createLocalStorageModel(scope),tx=await openIndexTrans(scope),backup=createLocalBackup(tx,folder,{restoreDocument:(...args)=>model.documents.create(...args)});
       tx.setBlockSource({read:folder.readBlock,write:folder.writeBlock});
       try{
        await folder.check();
@@ -65,6 +65,8 @@ with sync_playwright() as pw:
        const pools=[];for await(const [n] of directory.entries())pools.push(n);if(!pools.includes('blocks')||!pools.includes('backups'))throw Error('pools not independent');
        permission='denied';let rejected=false;try{await backup.verify(full.id);}catch(e){rejected=true;}if(!rejected)throw Error('permission bypass');
        permission='granted';if((await backup.verify(full.id)).integrity!=='PASS')throw Error('recovery failed');
+       const recovered='cluster/local/documents/recovered';await backup.extract(full.id,'cluster/local/documents/a',recovered);
+       if((await model.documents.readWindow(recovered,undefined,{start:0})).text.length!==128000)throw Error('extract failed');
        return true;
       }finally{await backup.close();tx.close();await model.close();await root.removeEntry(name,{recursive:true});}
     }""")

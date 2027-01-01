@@ -21,6 +21,8 @@ export const apiContracts=[
  spec('storage.local.cache.capacity','cache.capacity','Configure a local split-block byte limit',{capacity:'integer|null'},'cache status'),
  spec('storage.local.backup.create','backup.create','Write and independently verify a fixed local Full or Diff',{kind:'FULL|DIFF',options:'includeDirty?'},'backup record'),
  spec('storage.local.backup.verify','backup.verify','Verify independent local physical backup and Full dependency',{id:'string'},'integrity'),
+ spec('storage.local.backup.preview','backup.previewRestore','Compare verified backup and current logical managed file set without mutation',{id:'string'},'restore preview'),
+ spec('storage.local.backup.extract','backup.extract','Recover one verified member to a NEW local path without overwrite',{id:'string',path:'string',target:'string',member:'string?'},'new document'),
  spec('storage.local.backup.status','backup.status','Read local backup retention and metering state',{},'backup status'),
  spec('version.list','list','Read bounded local version history',{limit:'integer',before:'timestamp?'},'version[]'),
  spec('version.files','files','Read version file change index',{mode:'TIME|HASH',value:'string'},'change index'),

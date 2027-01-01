@@ -1,6 +1,6 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
-const usage='storage local document create <path>; info|read|write|commit|pending <path> [-Sub ID]; read <path> -Start B -Bytes N; write <path> -Start B -Bytes N -Input text -Base ID; meter|threshold; snapshot list <path>; cache status|capacity [bytes]|clean <days> [-Confirm]|lrf status; backup full|diff [-IncludeDirty]|list|info ID|verify ID|status|delete ID -Confirm|retention [500MB 30day 3group]|clean [-Confirm]; file list|info|create|switch <path>; identity [path]|acquire|release|lock|unlock <path>|device|requests|locks|reject|cancel|advance <RequestID>|folder <path>; storage local version list|show|restore <path> [VersionID]; version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage [local] status|usage|verify|list [cluster/local/path]|mount status';
+const usage='storage local document create <path>; info|read|write|commit|pending <path> [-Sub ID]; read <path> -Start B -Bytes N; write <path> -Start B -Bytes N -Input text -Base ID; meter|threshold; snapshot list <path>; cache status|capacity [bytes]|clean <days> [-Confirm]|lrf status; backup full|diff [-IncludeDirty]|list|info ID|verify ID|status|delete ID -Confirm|retention [500MB 30day 3group]|clean [-Confirm]|restore ID (preview)|extract ID <path> -To <newPath> [-Sub ID]; file list|info|create|switch <path>; identity [path]|acquire|release|lock|unlock <path>|device|requests|locks|reject|cancel|advance <RequestID>|folder <path>; storage local version list|show|restore <path> [VersionID]; version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage [local] status|usage|verify|list [cluster/local/path]|mount status';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -94,6 +94,8 @@ export function createVersionCLI(scope,options={}){
      if(action==='status'&&!args.length)return await local.backup.status();
      if(action==='info'&&args.length===1)return await local.backup.info(args[0]);
      if(action==='verify'&&args.length===1)return await local.backup.verify(args[0]);
+     if(action==='restore'&&args.length===1)return await local.backup.previewRestore(args[0]);
+     if(action==='extract'&&args.length>=4){const [id,path,...rest]=args,f=flags(rest,['-to','-sub']);if(!f['-to'])throw Error('MISSING_TARGET');return await local.backup.extract(id,path,f['-to'],{member:f['-sub'],signal});}
      if(action==='delete'&&args.length===2&&args[1]==='-Confirm')return await local.backup.remove(args[0]);
      if(action==='clean'&&(!args.length||args.length===1&&args[0]==='-Confirm'))return await local.backup.cleanup({preview:!args.length});
      if(action==='retention'){

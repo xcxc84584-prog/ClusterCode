@@ -13,7 +13,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  const it=await openTrans(scope);
  const folder=createLocalFolder(it,{onChange:state=>{onMountChange(state);if(state.status==='mounted'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});}}});
  it.setBlockSource?.({read:folder.readBlock,write:folder.writeBlock});
- const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details)});
+ const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options)});
  const cache={status:()=>it.cacheStatus(),capacity:value=>it.setCapacity(value),evict:bytes=>it.evict(bytes),cleanIdle:(days,options)=>it.cleanIdle(days,options),async enforce(){const state=await it.cacheStatus();if(state.capacity!==null&&state.localBytes>state.capacity)try{await it.evict(state.localBytes-state.capacity);}catch{}return it.cacheStatus();}};
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
  let base=initial.meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;

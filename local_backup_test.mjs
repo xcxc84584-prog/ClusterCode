@@ -13,7 +13,7 @@ test('Full captures one timestamp, Diff always references Full, Dirty is extra, 
   if(create)physical.set(id,new Map());const files=physical.get(id);if(!files)throw Error('MISSING_BACKUP');
   return {mountId:'fake-folder',async read(key){if(!files.has(key))throw Error('MISSING_FILE');return files.get(key);},async write(key,data){if(blocked)throw Error('DISK_FULL');files.set(key,data);if(onWrite){const hook=onWrite;onWrite=null;await hook();}}};
  }};
- const backups=createLocalBackup(tx,folder);
+ const backups=createLocalBackup(tx,folder,{restoreDocument:(...args)=>model.documents.create(...args)});
  async function edit(text){const window=await model.documents.readWindow(path,created.member),work=await model.documents.stageWindow(path,created.member,created.epoch,window,text);await model.documents.commit(path,created.member,created.epoch,work.revision);}
  try{
   // Edit while Full is being written: physical backup must retain the prior
@@ -30,6 +30,9 @@ test('Full captures one timestamp, Diff always references Full, Dirty is extra, 
   physical.delete(diff1.id);assert.equal((await backups.verify(diff2.id)).integrity,'PASS','no Diff chain dependency');
   const independent=createLocalBackup({...tx,readBlock:()=>{throw Error('live storage unavailable');}},folder);
   assert.equal((await independent.verify(diff2.id)).integrity,'PASS');await independent.close();
+  const preview=await backups.previewRestore(full.id);assert.deepEqual(preview.changed,[path]);assert.equal(preview.previewOnly,true);
+  const recovered='cluster/local/documents/recovered.txt';await backups.extract(diff2.id,path,recovered);assert.equal(await (await model.documents.read(recovered)).blob.text(),'third');
+  await assert.rejects(backups.extract(diff2.id,path,recovered),{code:'FILE_EXISTS'});
   const before=(await model.documents.meter()).diffBaseline;await edit('fourth');
   blocked=true;await assert.rejects(backups.create('FULL'),/DISK_FULL/);assert.equal((await model.documents.meter()).diffBaseline,before);blocked=false;
   assert.ok((await backups.list()).some(r=>r.status==='FAILED'));
