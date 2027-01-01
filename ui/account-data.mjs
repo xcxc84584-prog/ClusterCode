@@ -128,6 +128,10 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     tokens.textContent=count(snapshot?.remainingTokens)?number(snapshot.remainingTokens):t('accountNoData');
     updateBills();
   }
+  function backupMessage(code,force=false){
+    const key=({FOLDER_PERMISSION_DENIED:'accountFolderDenied',FOLDER_PICKER_BLOCKED:'accountFolderBlocked',FOLDER_UNSUPPORTED:'accountFolderUnsupported',FOLDER_HANDLE_UNSUPPORTED:'accountFolderHandleUnsupported',FORCE_NO_LOCAL_DATA:'accountForceNoLocal',FORCE_FILE_LIMIT:'accountForceLimit',FORCE_UNLOADED_BRANCHES:'accountForceUnloadedBranches',FORCE_SYNC_CONTRACT_UNAVAILABLE:'accountForceUnavailable'})[code];
+    return key?t(key):typeof code==='string'&&/^[A-Z][A-Z0-9_]{1,64}$/.test(code)?t(force?'accountForceUnavailable':'accountFolderError')+' · '+code:t(force?'accountForceUnavailable':'accountFolderError');
+  }
   function paintBackup(){
     if(!visible)return;
     const model=storageModel(),eligible=['user','member'].includes(identity()?.type);
@@ -142,7 +146,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     button.disabled=backupBusy||!model||!folder.supported&&!folder.name;
     el('account-folder-name').textContent=folder.name??t('accountFolderNone');
     el('account-folder-name').title=folder.name??'';
-    el('account-folder-status').textContent=backupError??(!folder.supported&&!folder.name?t('accountFolderUnsupported'):folder.state==='mounted'?t('accountFolderMounted'):folder.state==='permission'?t('accountFolderPermission'):folder.state==='error'?t('accountFolderError'):'');
+    el('account-folder-status').textContent=backupError??(folder.code?backupMessage(folder.code):!folder.supported&&!folder.name?t('accountFolderUnsupported'):folder.state==='mounted'?t('accountFolderMounted'):folder.state==='permission'?t('accountFolderPermission'):folder.state==='error'?t('accountFolderError'):'');
   }
   function dialog(title,description,action,confirm,details=''){
     if(backupDialog)return;
@@ -168,8 +172,8 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     try{pending=work(model);}catch(e){pending=Promise.reject(e);}
     Promise.resolve(pending).then(()=>{if(notify&&storageModel()===model)onStorageChanged(model);}).catch(e=>{
       if(storageModel()===model&&e.name!=='AbortError'){
-        if(force)forceNotice=e.code??t('accountForceUnavailable');
-        else backupError=e.code??t('accountFolderError');
+        if(force)forceNotice=backupMessage(e.code,true);
+        else backupError=backupMessage(e.code??e.name);
       }
     }).finally(()=>{backupBusy=false;done();paintBackup();});
   }
@@ -183,7 +187,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const stats=t('accountForceStats').replace('{same}',plan.same).replace('{changed}',plan.changed)
         .replace('{upload}',plan.upload).replace('{unloaded}',plan.unloaded);
       forceNotice=stats;
-      if(!plan.canCommit){forceNotice=t('accountForceUnavailable')+' · '+stats;return;}
+      if(!plan.canCommit){forceNotice=backupMessage(plan.code,true)+' · '+stats;return;}
       dialog('accountForceSync','accountForceWarning','accountForceSync',async current=>{
         const result=await current.confirmForceSync(plan,{onProgress:({done,total})=>{
           if(storageModel()===current){forceNotice=t('accountForceSync')+' · '+done+'/'+total;paintBackup();}

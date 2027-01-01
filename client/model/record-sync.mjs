@@ -45,6 +45,36 @@ export function storageDeviceId(owner=null){
   }catch{return null;}
 }
 
+// Persist a client-generated credential before registering. A lost response
+// can then replay the same device/token without locking the device out.
+// The existing authenticated device cookie may recover a prior PR52 binding.
+export async function registerStorageDevice(owner,local,cloud,deviceId,{signal,initialToken=null}={}){
+  if(!deviceId)throw fail('DEVICE_UNAUTHORIZED');
+  const run=async()=>{
+    signal?.throwIfAborted();
+    const saved=await local.deviceIdentityGet?.();
+    const current=saved?.deviceId===deviceId?saved:null;
+    if(current?.revoked)throw fail('DEVICE_REVOKED');
+    const existing=current?.deviceToken??initialToken??cloud.getDeviceToken?.(deviceId);
+    let token=existing??btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+    if(!existing)await local.deviceIdentityPut?.({deviceId,deviceToken:token,registeredSeq:current?.registeredSeq??0,revoked:false,pendingRegistration:true});
+    let result;
+    try{result=await cloud.registerDevice(deviceId,{deviceToken:token,signal});}
+    catch(e){
+      if(e.code!=='DEVICE_UNAUTHORIZED'||existing&&!current?.pendingRegistration)throw e;
+      // Only the server-validated cookie can recover a previously registered ID.
+      result=await cloud.registerDevice(deviceId,{cookieOnly:true,signal});
+    }
+    if(result?.state!=='active')throw fail(result?.state??'INVALID_DEVICE_ACK');
+    token=result?.deviceToken??token;
+    if(typeof token!=='string'||!token)throw fail('DEVICE_UNAUTHORIZED');
+    cloud.setDeviceToken?.(deviceId,token);
+    await local.deviceIdentityPut?.({deviceId,deviceToken:token,registeredSeq:result?.registeredSeq??0,revoked:false});
+    return token;
+  };
+  return globalThis.navigator?.locks?navigator.locks.request('cc-device-registration:'+owner+':'+deviceId,{signal},run):run();
+}
+
 export async function createRecordSync(owner,local,{
   policy=()=>runtimePolicyDefaults,
   onEvent=()=>{},
@@ -58,7 +88,7 @@ export async function createRecordSync(owner,local,{
   const sync=await createBlockSync(owner,{policy,onEvent,fetcher,openTrans,deviceId,deviceToken});
   const controller=new AbortController(),signal=controller.signal;
   let active=null,timer=null,closed=false,delay=0,quotaPaused=false,reconciling=null,failures=0,blockedUntil=0;
-  let deviceRegistered=false,deviceRevoked=false,currentDeviceToken=deviceToken;
+  let deviceRegistered=false,deviceRevoked=false,deviceError='DEVICE_UNAUTHORIZED',currentDeviceToken=deviceToken,registration=null;
   const roomCursors=new Map();
   const activeVPs=new Set();
 
@@ -75,45 +105,26 @@ export async function createRecordSync(owner,local,{
   }
 
   async function ensureDevice(){
+    if(deviceRevoked)return false;
     if(!deviceId||deviceRegistered)return true;
-    try{
-      let savedTok=currentDeviceToken;
-      if(local.deviceIdentityGet){
-        const saved=await local.deviceIdentityGet();
-        if(saved?.revoked){deviceRevoked=true;return false;}
-        if(saved?.deviceId===deviceId&&saved?.deviceToken)savedTok=saved.deviceToken;
-      }
-      if(savedTok)bindToken(savedTok);
-      if(typeof cloud.registerDevice==='function'){
-        const res=await cloud.registerDevice(deviceId,{deviceToken:savedTok,signal});
-        if(res?.state==='DEVICE_REVOKED'){
-          deviceRevoked=true;
-          await local.deviceIdentityPut?.({deviceId,deviceToken:savedTok??null,revoked:true});
-          onEvent('storage.device.revoked',{outcome:'rejected',durationMs:0});
-          onSyncStatus({state:'paused',code:'DEVICE_REVOKED'});
+    if(registration)return registration;
+    registration=(async()=>{
+      try{
+        const token=await registerStorageDevice(owner,local,cloud,deviceId,{signal,initialToken:currentDeviceToken});
+        bindToken(token);deviceRegistered=true;return true;
+      }catch(e){
+        if(e.code==='DEVICE_REVOKED'||e.code==='DEVICE_UNAUTHORIZED'){
+          deviceRevoked=true;deviceError=e.code;
+          if(e.code==='DEVICE_REVOKED')await local.deviceIdentityPut?.({deviceId,deviceToken:currentDeviceToken??null,revoked:true});
+          onSyncStatus({state:'paused',code:e.code});
           return false;
         }
-        const tok=res?.deviceToken??savedTok??null;
-        if(tok)bindToken(tok);
-        await local.deviceIdentityPut?.({deviceId,deviceToken:tok,registeredSeq:res?.registeredSeq??0,revoked:false});
+        // Do not proceed to ACK, pointer access, or writes after an uncertain
+        // registration. The durable registration will be retried on recovery.
+        throw e;
       }
-      deviceRegistered=true;
-      return true;
-    }catch(e){
-      if(e.code==='DEVICE_REVOKED'||e.code==='DEVICE_UNAUTHORIZED'){
-        deviceRevoked=true;
-        if(e.code==='DEVICE_REVOKED'){
-          await local.deviceIdentityPut?.({deviceId,deviceToken:currentDeviceToken??null,revoked:true});
-        }
-        onSyncStatus({state:'paused',code:e.code});
-        return false;
-      }
-      if(e.code==='NOT_FOUND'||e.code==='CAPABILITY_UNAVAILABLE'){
-        deviceRegistered=true;
-        return true;
-      }
-      return true;
-    }
+    })().finally(()=>{registration=null;});
+    return registration;
   }
 
   async function storeChunks(path,blob,hash){
@@ -195,7 +206,7 @@ export async function createRecordSync(owner,local,{
   async function publish(entry){
     const key=entry.path.slice(13),row=await local.readRecord(key);
     if(row.hash!==entry.hash)return; // superseded by a newer atomic journal entry
-    if(!await ensureDevice())throw fail(deviceRevoked?'DEVICE_REVOKED':'DEVICE_UNAUTHORIZED');
+    if(!await ensureDevice())throw fail(deviceError);
     const ptr=local.filePointer?await local.filePointer(key):null;
     const branchId=ptr?.branchId??'main';
     const isTombstone=row.value===null;
@@ -395,7 +406,7 @@ export async function createRecordSync(owner,local,{
       return true;
     }catch(e){
       if(e.code==='DEVICE_REVOKED'||e.code==='DEVICE_UNAUTHORIZED'){
-        deviceRevoked=true;
+        deviceRevoked=true;deviceError=e.code;
         state.failed++;state.lastCode=e.code;state.stop=true;
         return false;
       }
@@ -436,7 +447,7 @@ export async function createRecordSync(owner,local,{
       onSyncStatus({state:'running',done:0,total:null});
       try{
         await reconcile();
-        if(deviceRevoked)return {paused:'DEVICE_REVOKED',pending:0,failed:0};
+        if(deviceRevoked)return {paused:deviceError,pending:0,failed:0};
         if(quotaPaused){
           const usage=await cloud.usage({signal});
           if(!usage.lruEnabled&&usage.usedBytes+usage.reservedBytes>=usage.totalBytes){delay=30000;failures++;onSyncStatus({state:'paused',code:'QUOTA_EXCEEDED'});return {paused:'QUOTA_EXCEEDED'};}
@@ -564,7 +575,7 @@ export async function createRecordSync(owner,local,{
   async function pullRecord(key,{beforeImport}={}){
     const roomKey=key.split('/')[1];
     if(roomKey&&await local.roomLogicallyDeleted?.(decodeURIComponent(roomKey)))return null;
-    if(deviceId&&globalThis.navigator?.onLine!==false)await ensureDevice();
+    if(deviceId&&globalThis.navigator?.onLine!==false&&!await ensureDevice())throw fail(deviceError);
     const existing=await local.readRecord(key);
     const path='virtual path/'+key;
     const ptr=local.filePointer?await local.filePointer(key):null;
@@ -621,6 +632,7 @@ export async function createRecordSync(owner,local,{
 
   async function directory({onProgress}={}){
     await reconcile();
+    if(deviceRevoked)throw fail(deviceError);
     let after=null,generation=null,pages=0;
     do{
       const page=await cloud.page('virtual path/agents/',{after,generation,signal});
@@ -637,6 +649,7 @@ export async function createRecordSync(owner,local,{
   async function window(room,{limit,before=null,onRecord}={}){
     if(room===null||await local.roomLogicallyDeleted?.(room))return {hasMore:false};
     if(globalThis.navigator?.onLine===false)return {hasMore:false};
+    if(deviceId&&!await ensureDevice())throw fail(deviceError);
     const root='chat/'+encodeURIComponent(room===null?'~draft':room);
     const state=before?roomCursors.get(root):null;
     if(before&&(!state||!state.after))return {hasMore:false};
@@ -669,7 +682,7 @@ export async function createRecordSync(owner,local,{
     deviceId,
     async close(){
       closed=true;clearTimeout(timer);controller.abort();globalThis.removeEventListener?.('online',online);
-      await active?.catch(()=>{});await reconciling?.catch(()=>{});sync.close();
+      await active?.catch(()=>{});await reconciling?.catch(()=>{});await registration?.catch(()=>{});sync.close();
     }
   };
 }

@@ -8,6 +8,28 @@ async function sha256Hex(bytes){
 // Shared across clients in this document, bounded and keyed by verified account.
 const cooldowns=new Map();
 const deviceTokens=new Map();
+// Across all storage clients for the account in this document: at most two
+// bulk requests and one control request. Leave room for the server's reserved
+// lane; never start a queued operation after cancellation.
+const lanes=new Map();
+function enterLane(key,limit,signal){
+  signal?.throwIfAborted?.();
+  let lane=lanes.get(key);
+  if(!lane){lane={active:0,queue:[]};lanes.set(key,lane);}
+  const release=()=>{
+    lane.active--;
+    const next=lane.queue.shift();
+    if(next){lane.active++;next();}
+    else if(!lane.active)lanes.delete(key);
+  };
+  if(lane.active<limit){lane.active++;return Promise.resolve(release);}
+  if(lane.queue.length>=64)throw Object.assign(Error('BACKPRESSURE'),{code:'BACKPRESSURE',retryAfterMs:1000});
+  return new Promise((resolve,reject)=>{
+    const ready=()=>{signal?.removeEventListener('abort',cancel);resolve(release);};
+    const cancel=()=>{const index=lane.queue.indexOf(ready);if(index>=0)lane.queue.splice(index,1);reject(signal.reason??new DOMException('Cancelled','AbortError'));};
+    lane.queue.push(ready);signal?.addEventListener('abort',cancel,{once:true});
+  });
+}
 function retryMs(response){
   const value=response.headers?.get?.('retry-after');
   const seconds=Number(value);
@@ -32,8 +54,11 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,de
     return tok?{'X-CC-Device-Token':tok}:{};
   };
   async function request(route,options,decode,{readOnly=false}={}){
-    const lane=/^(jobs(?:\?|$)|usage$|file\/delete$|device\/|pointer\/)/.test(route)?'control':'bulk';
-    const key=(identityId??'anonymous')+':'+lane,time=Date.now();
+    const lane=/^(jobs(?:\?|$)|usage$|file\/delete(?:\/ack)?$|device\/|pointer\/)/.test(route)?'control':'bulk';
+    const key=(identityId??'anonymous')+':'+lane;
+    const leave=await enterLane(key,lane==='control'?1:2,options.signal);
+    try{
+    const time=Date.now();
     const blocked=cooldowns.get(key)??0;
     if(blocked>time)throw Object.assign(Error('BACKPRESSURE'),{code:'BACKPRESSURE',retryAfterMs:blocked-time});
     if(blocked)cooldowns.delete(key);
@@ -57,10 +82,11 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,de
       }
       return await decode(response);
     }catch(error){
-      if(controller.signal.aborted)throw Object.assign(Error(readOnly?'TIMEOUT':'OUTCOME_UNKNOWN'),{code:readOnly?'TIMEOUT':'OUTCOME_UNKNOWN'});
-      if(!readOnly&&!error.code)throw Object.assign(Error('OUTCOME_UNKNOWN'),{code:'OUTCOME_UNKNOWN'});
+      if(controller.signal.aborted){if(readOnly&&signal?.aborted)throw signal.reason??new DOMException('Cancelled','AbortError');throw Object.assign(Error(readOnly?'TIMEOUT':'OUTCOME_UNKNOWN'),{code:readOnly?'TIMEOUT':'OUTCOME_UNKNOWN'});}
+      if(!error.code)throw Object.assign(Error(readOnly?'STORAGE_UNAVAILABLE':'OUTCOME_UNKNOWN'),{code:readOnly?'STORAGE_UNAVAILABLE':'OUTCOME_UNKNOWN'});
       throw error;
     }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+    }finally{leave();}
   }
 
 
@@ -69,11 +95,12 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,de
       method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',signal,
       headers:{...identityHeaders,...deviceHeaders(deviceId,deviceToken),...(body===undefined?{}:{'Content-Type':'application/json'})},
       ...(body===undefined?{}:{body:JSON.stringify(body)})
-    },response=>response.json(),{readOnly:body===undefined||['index','head','manifest/read','lru/plan','file/download','file/branches','file/latest','pointer/get','device/list','pointer/op'].includes(route)});
+    },response=>response.json(),{readOnly:body===undefined||route==='file/delete/ack'&&body?.paths?.length===0||route==='pointer/ack'&&body?.ops?.length===0||['index','head','manifest/read','lru/plan','file/download','file/branches','file/latest','pointer/get','device/list','pointer/op'].includes(route)});
   }
 
   return {
     setDeviceToken:(devId,token)=>rememberDeviceToken(identityId,devId??defaultDeviceId,token),
+    getDeviceToken:devId=>recallDeviceToken(identityId,devId??defaultDeviceId),
 
     usage:({signal}={})=>json('usage',undefined,signal),
 
@@ -109,9 +136,9 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,de
 
     finalizeDirect:(uploadId,{signal}={})=>json('direct/finalize',{uploadId},signal),
 
-    async registerDevice(deviceId,{deviceToken=null,signal}={}){
-      const tok=deviceToken??recallDeviceToken(identityId,deviceId);
-      const res=await json('device/register',{deviceId,...(tok?{deviceToken:tok}:{})},signal,{deviceId,deviceToken:tok});
+    async registerDevice(deviceId,{deviceToken=null,cookieOnly=false,signal}={}){
+      const tok=cookieOnly?null:deviceToken??recallDeviceToken(identityId,deviceId);
+      const res=await json('device/register',{deviceId,...(tok?{deviceToken:tok}:{})},signal,{deviceId,deviceToken:cookieOnly?false:tok});
       if(res?.deviceToken)rememberDeviceToken(identityId,deviceId,res.deviceToken);
       return res;
     },

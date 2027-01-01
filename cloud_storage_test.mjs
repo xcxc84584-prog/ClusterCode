@@ -735,3 +735,22 @@ test('reload resumes an already reserved delete operation without creating anoth
   assert.equal(f.objects.size,1);
   sync.close();
 });
+
+test('PR52 regression: independent cloud clients share bounded lanes, control ACK is not blocked by bulk work, and queued abort never issues HTTP',async()=>{
+ const owner=crypto.randomUUID();let active=0,peak=0,calls=0;const release=[];
+ const fetcher=async(url,init)=>{
+   calls++;
+   if(url.endsWith('/file/delete/ack'))return Response.json({pendingPaths:[]});
+   active++;peak=Math.max(peak,active);
+   await new Promise(r=>release.push(r));active--;
+   return Response.json({head:null});
+ };
+ const a=createCloudStorageClient({identityId:owner,fetcher}),b=createCloudStorageClient({identityId:owner,fetcher});
+ const first=a.head(path),second=b.head(path),ctrl=new AbortController(),third=a.head(path,{signal:ctrl.signal});
+ await new Promise(r=>setImmediate(r));
+ assert.equal(peak,2);assert.equal(calls,2);
+ assert.deepEqual(await b.ackDelete('test-device'),{pendingPaths:[]});
+ ctrl.abort();await assert.rejects(third,e=>e.name==='AbortError');
+ release.forEach(r=>r());await Promise.all([first,second]);
+ assert.equal(calls,3);assert.equal(active,0);
+});

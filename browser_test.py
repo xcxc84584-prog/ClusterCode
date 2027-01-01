@@ -1111,6 +1111,17 @@ def verify_account_data(browser):
             assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).width")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).width")
             assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).borderRadius")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).borderRadius")
             assert page.locator("#account-cloud-sync").bounding_box()["y"]<page.locator("#account-force").bounding_box()["y"]<page.locator("#account-folder-button").bounding_box()["y"]
+            # Exercise a legacy numeric DOMException code without touching user files.
+            if i==1:
+                page.evaluate("""() => { window.showDirectoryPicker = async () => { throw new DOMException('denied','NotAllowedError') } }""")
+                folder_button=page.locator("#account-folder-button")
+                page.locator('[data-account-tab="usage"]').click()
+                page.locator('[data-account-tab="permission"]').click()
+                expect(folder_button).to_be_enabled()
+                folder_button.click()
+                expect(page.locator("#account-folder-status")).to_contain_text("Cannot obtain folder write permission.")
+                expect(folder_button).to_be_enabled()
+
         page.locator('[data-account-tab="usage"]').click()
         expect(page.locator("#account-usage")).to_be_visible()
         expect(page.locator("#account-lru")).to_be_hidden()

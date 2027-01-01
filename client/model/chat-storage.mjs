@@ -1,5 +1,5 @@
 import {createCloudStorageClient} from './cloud-storage.mjs';
-import {createRecordSync,storageDeviceId} from './record-sync.mjs';
+import {createRecordSync,storageDeviceId,registerStorageDevice} from './record-sync.mjs';
 import {createFolderSync} from './folder-sync.mjs';
 import {previewForceSync,confirmForceSync,settleForceSync} from './force-sync-plan.mjs';
 import {createLocalStorageModel} from './local-storage.mjs';
@@ -63,10 +63,7 @@ export async function createChatStorage(scope,options={}){
     if(!deviceId)throw Error('DEVICE_UNAUTHORIZED');
     if(saved?.revoked)throw Error('DEVICE_REVOKED');
     const cloud=createCloudStorageClient({identityId:scope,fetcher:options.fetcher,deviceId,deviceToken:saved?.deviceId===deviceId?saved.deviceToken:null});
-    const registration=await cloud.registerDevice(deviceId,{deviceToken:saved?.deviceId===deviceId?saved.deviceToken:null,signal});
-    const deviceToken=registration.deviceToken??saved?.deviceToken;
-    if(!deviceToken)throw Error('DEVICE_UNAUTHORIZED');
-    await local.deviceIdentityPut({deviceId,deviceToken,registeredSeq:registration.registeredSeq??0,revoked:false});
+    await registerStorageDevice(scope,local,cloud,deviceId,{signal,initialToken:saved?.deviceId===deviceId?saved.deviceToken:null});
     return {cloud,deviceId};
   }
   const stage=local.stage;

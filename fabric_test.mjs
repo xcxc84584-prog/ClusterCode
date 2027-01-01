@@ -135,3 +135,15 @@ test('P0: parallel sibling calls cannot borrow the same nested permit',async()=>
  },{});
  assert.equal(fabric.stats().ports.find(p=>p.owner==='database').active,0);
 });
+
+test('PR52 regression: storage reconciliation can use the reserved control slot while bulk reads are saturated',async()=>{
+ const tree=createModuleTree(manifest()),fabric=createFabric({tree,resolver:createAddressResolver(tree),limits:{storage:4},edge:true});
+ const releases=[];
+ const bulk=Array.from({length:3},()=>fabric.dispatch('storage.index.page',()=>new Promise(r=>releases.push(r)),{}));
+ assert.throws(()=>fabric.dispatch('storage.index.page',()=>1),code('BACKPRESSURE'));
+ for(const op of ['storage.device.register','storage.delete.ack','storage.pointer.ack']){
+   assert.equal(fabric.dispatch(op,()=>42),42);
+ }
+ for(const release of releases)release(1);await Promise.all(bulk);
+ assert.equal(fabric.stats().ports.find(p=>p.owner==='storage').active,0);
+});

@@ -67,7 +67,7 @@ export function mountApp({
   });
   let localStorageModel,hydrating=false,storageReady=!persist,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false,cloudSyncStatus=null,cloudDirectoryStatus=null;
   const retiredStorage=new Map();
-  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),olderLoads=new Map(),directoryAbort=null,backgroundRooms=new Map(),libraryIndexCache=new Map(),libraryIndexPending=new Set(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
+  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),olderLoads=new Map(),directoryAbort=null,directoryRetryTimer=null,directoryRetryCount=0,backgroundRooms=new Map(),libraryIndexCache=new Map(),libraryIndexPending=new Set(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
   const storageLabels={
     'zh-TW':['本機儲存失敗，尚未保存：','其他分頁已更新資料，請先保存再重新整理。','重試'],
     en:['Local storage not saved: ','Data changed in another tab. Save before refreshing.','Retry'],
@@ -336,6 +336,19 @@ export function mountApp({
       esc(busy?t('loading'):t('loadOlderMessages'))+'</button>'+
       '<span class="window-scope-note">'+esc(t('loadedScopeNotice'))+'</span>';
   }
+  function cancelDirectory(){
+    directoryAbort?.abort();directoryAbort=null;
+    clearTimeout(directoryRetryTimer);directoryRetryTimer=null;directoryRetryCount=0;
+  }
+  function scheduleDirectoryRetry(model,identity,epoch,error){
+    if(directoryRetryTimer||directoryRetryCount>=3||!['BACKPRESSURE','OUTCOME_UNKNOWN','TIMEOUT','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE'].includes(error?.code))return;
+    if(epoch!==storageEpoch||model!==localStorageModel||!model.cloudEnabled?.())return;
+    const delay=Math.min(60000,Math.max(error.retryAfterMs??0,3000*2**directoryRetryCount++));
+    directoryRetryTimer=setTimeout(()=>{
+      directoryRetryTimer=null;
+      if(epoch===storageEpoch&&model===localStorageModel)syncCloudDirectory(model,identity,epoch,{retry:true});
+    },delay);
+  }
   function syncRoomBackground(id){
     const model=localStorageModel,epoch=storageEpoch;
     if(!model||(!model.cloudEnabled?.()&&model.folderStatus?.().state!=='mounted')||!authEnabled||!['user','member'].includes(auth.getIdentity()?.type)||id===null||backgroundRooms.has(id)||retiredRoomIds.has(id))return;
@@ -363,9 +376,12 @@ export function mountApp({
     }).finally(()=>{if(backgroundRooms.get(id)===pending)backgroundRooms.delete(id);});
     backgroundRooms.set(id,pending);
   }
-  function syncCloudDirectory(model,identity,epoch){
+  function syncCloudDirectory(model,identity,epoch,{retry=false}={}){
     if(!authEnabled||!['user','member'].includes(identity?.type)||!(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(identity.id))||(!model.cloudEnabled?.()&&model.folderStatus?.().state!=='mounted')||(globalThis.navigator?.onLine===false&&model.folderStatus?.().state!=='mounted'))return;
-    directoryAbort?.abort();
+    // Repeated navigation/permission events must not spawn overlapping
+    // directory scans or abort a request that already owns a server permit.
+    if(directoryAbort)return;
+    if(!retry){clearTimeout(directoryRetryTimer);directoryRetryTimer=null;directoryRetryCount=0;}
     const controller=directoryAbort=new AbortController();
     const cloud=createCloudStorageClient({identityId:identity.id});
     cloudDirectoryStatus={state:'running',done:0,total:null};accountData.syncChanged();
@@ -379,7 +395,7 @@ export function mountApp({
         try{for(const id of removed){retiredRoomIds.add(id);clearRoom(id,{committed:true});}agents.remove(removed);}finally{hydrating=old;}
         if(removed.has(agentId))restoreCurrent();
       }
-      cloudDirectoryStatus=null;accountData.syncChanged();
+      directoryRetryCount=0;cloudDirectoryStatus=null;accountData.syncChanged();
       if(!result?.rooms?.length){if(removed.size)render();if(agentId!==null)syncRoomBackground(agentId);return;}
       if(result.agents){
         const merged=new Map([...agents.values()].map(a=>[a.id,a]));
@@ -394,7 +410,8 @@ export function mountApp({
       }
       render();
       syncRoomBackground(agentId);
-    }).catch(error=>{if(epoch===storageEpoch&&!controller.signal.aborted){cloudDirectoryStatus={state:'paused',code:error.code??'STORAGE_UNAVAILABLE'};accountData.syncChanged();}});
+    }).catch(error=>{if(epoch===storageEpoch&&!controller.signal.aborted){cloudDirectoryStatus={state:'paused',code:error.code??'STORAGE_UNAVAILABLE'};accountData.syncChanged();scheduleDirectoryRetry(model,identity,epoch,error);}})
+      .finally(()=>{if(directoryAbort===controller)directoryAbort=null;});
   }
   function noteRoom(id){if(!localStorageModel)return;loadedRooms.delete(id);loadedRooms.add(id);void trimRooms();}
   async function trimRooms(){
@@ -1169,7 +1186,7 @@ export function mountApp({
     // for the same principal must not wipe local draft/attachments.
     if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
       ++storageEpoch;++navigationEpoch;accountData.closeStorageDialog();
-      directoryAbort?.abort();directoryAbort=null;backgroundRooms=new Map();
+      cancelDirectory();backgroundRooms=new Map();
       draftWorkMode=false;retiredRoomIds.clear();persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();olderLoads=new Map();
       libraryIndexCache=new Map();libraryIndexPending=new Set();
       storageReady=!persist;storageError=null;externalChange=false;cloudSyncStatus=null;cloudDirectoryStatus=null;
@@ -1186,7 +1203,7 @@ export function mountApp({
   const accountData=createAccountDataUI({t,locale:()=>lang,storageModel:()=>localStorageModel,
     onStorageChanged:model=>{
       if(model!==localStorageModel)return;
-      if(!model.cloudEnabled()){directoryAbort?.abort();cloudDirectoryStatus=null;cloudSyncStatus=null;accountData.syncChanged();}
+      if(!model.cloudEnabled()){cancelDirectory();cloudDirectoryStatus=null;cloudSyncStatus=null;accountData.syncChanged();}
       syncCloudDirectory(model,auth.getIdentity(),storageEpoch);
     },identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readSyncStatus:()=>cloudSyncStatus&&cloudSyncStatus.state!=='idle'?cloudSyncStatus:cloudDirectoryStatus??cloudSyncStatus,loadData:authEnabled?({identityId,signal})=>createCloudStorageClient({identityId}).usage({signal}):undefined,setLru:authEnabled?(identityId,enabled,signal)=>createCloudStorageClient({identityId}).setLru(enabled,{signal}):undefined});
   function menu() {
@@ -1343,7 +1360,7 @@ export function mountApp({
     window.addEventListener('pointerdown',touch,{passive:true});
     window.addEventListener('keydown',touch,{passive:true});
     window.addEventListener('focus',()=>refreshIdentity());
-    window.addEventListener('online',()=>refreshIdentity({force:true}));
+    window.addEventListener('online',()=>{refreshIdentity({force:true});if(localStorageModel?.cloudEnabled?.())syncCloudDirectory(localStorageModel,auth.getIdentity(),storageEpoch);});
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshIdentity();});
   }
   async function retryRetired(){
@@ -1361,7 +1378,7 @@ export function mountApp({
       if(epoch!==storageEpoch)return;
       model=await createChatStorage(scope,{onCloudPreference:enabled=>{
         if(epoch!==storageEpoch||localStorageModel!==model)return;
-        if(!enabled){directoryAbort?.abort();cloudDirectoryStatus=null;cloudSyncStatus=null;}
+        if(!enabled){cancelDirectory();cloudDirectoryStatus=null;cloudSyncStatus=null;}
         accountData.refresh();
         if(enabled)syncCloudDirectory(model,auth.getIdentity(),epoch);
       },onFolderState:status=>{
