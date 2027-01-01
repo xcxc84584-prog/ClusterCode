@@ -18,6 +18,25 @@ with sync_playwright() as pw:
     # A modal startup loader makes the workspace inert until its closing animation.
     expect(page.locator("#globalLoader")).not_to_be_visible()
     expect(page.locator("#draft")).to_be_enabled()
+    # V1 databases upgrade in place, retaining legacy payloads and hashes.
+    assert page.evaluate("""async()=>{
+      const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      const scope='migration-'+crypto.randomUUID(),name='cluster-code.local.v1.'+encodeURIComponent(scope);
+      const opening=indexedDB.open(name,1);opening.onupgradeneeded=()=>{const db=opening.result;for(const key of ['objects','values','blobs','versions','metadata']){const store=db.createObjectStore(key);if(key==='versions')store.createIndex('time','time');}};
+      const db=await new Promise((ok,no)=>{opening.onsuccess=()=>ok(opening.result);opening.onerror=()=>no(opening.error);});
+      await new Promise((ok,no)=>{const tx=db.transaction(['values','blobs'],'readwrite');tx.objectStore('values').put(['scalar','legacy'],'oldValue');tx.objectStore('blobs').put(new Blob(['legacy bytes']),'oldBlob');tx.oncomplete=ok;tx.onabort=()=>no(tx.error);});db.close();
+      const it=await openIndexTrans(scope);if((await it.get('values','oldValue'))[1]!=='legacy'||await (await it.get('blobs','oldBlob')).text()!=='legacy bytes')throw Error('migration lost V1 records');
+      const {meta}=await it.state();const big=new Blob(['a'.repeat(1_100_000)],{type:'text/plain'});
+      await it.apply(meta.generation,{meta,blobs:[['newBlob',big]],values:[['newValue',['scalar','new']]]});
+      if((await it.counts()).blockData!==4||await (await it.readBlobRange('newBlob',{start:511998,end:512002})).text()!=='aaaa')throw Error('block store or range read');
+      if((await it.getMany('values',['oldValue','newValue'])).map(v=>v[1]).join(',')!=='legacy,new')throw Error('mixed value read');
+      const current=(await it.state()).meta;await it.apply(current.generation,{meta:current,removeBlobs:['newBlob'],removeValues:['newValue']});if((await it.counts()).blockData!==0||await it.get('blobs','newBlob')!==undefined)throw Error('block garbage collection');
+      // Real structured-clone support for directory handles; OS permission
+      // dialog behavior is separately covered by the injectable folder tests.
+      const handle=await navigator.storage.getDirectory();await it.setMount(null,{id:'sample',directory:'sample',handle,prompted:false});if((await it.getMount()).handle.kind!=='directory')throw Error('persistent handle');
+      if(!await it.claimMountPrompt('sample')||await it.claimMountPrompt('sample'))throw Error('duplicate prompt');await it.clearMountPrompt('sample');if(!await it.claimMountPrompt('sample'))throw Error('permission epoch reset');
+      it.close();return true;
+    }""")
     result=page.evaluate("""async()=>{
       const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
       const {pipeData}=await import('./client/data/stream.mjs');

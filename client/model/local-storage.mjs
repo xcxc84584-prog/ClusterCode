@@ -1,3 +1,5 @@
+import {localPath} from '../data/block-tree.mjs';
+import {createLocalFolder} from './local-folder.mjs';
 import {openIndexTrans} from '../data/index-trans.mjs';
 import {prepareValue,decodeValue,blobRefs,difference,revision,reconstruct,treeHash,verifyRevision,fileChanges,validateValue} from '../data/version.mjs';
 import {sha256} from '../data/stream.mjs';
@@ -5,8 +7,9 @@ import {localStorageDefaults as defaults} from '../../contracts/public/local-sto
 const error=code=>Object.assign(Error(code),{code});
 const safeBranch=()=> 'branch-'+crypto.randomUUID();
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
-export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{}}={}){
+export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},onMountChange=()=>{}}={}){
  const it=await openTrans(scope);
+ const folder=createLocalFolder(it,{onChange:onMountChange});
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
  let base=initial.meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;
  const writerId=crypto.randomUUID(),statusQueries=new Map();
@@ -27,6 +30,11 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  }
  async function readAll({prefix,keys,signal,requireBase=false}={}){const started=Date.now(),{refs,meta}=await it.state({prefix,keys,signal}),result=[];if(requireBase&&meta.head!==base)throw error('ROOM_VERSION_CHANGED');const entries=[...refs];for(let i=0;i<entries.length;i+=64){signal?.throwIfAborted();const page=entries.slice(i,i+64),rows=await it.getMany('values',page.map(([,hash])=>hash));for(let j=0;j<page.length;j++){if(!rows[j])throw error('CORRUPT_VALUE');result.push([page[j][0],await decodeValue(rows[j],k=>it.get('blobs',k),{signal})]);}}if(!pending.size&&!drain&&prefix===undefined&&keys===undefined)base=meta.head;event('storage.read',started);return result;}
  async function readIndex({prefix,signal,requireBase=false}={}){const {meta,refs}=await it.state({prefix,signal});if(requireBase&&meta.head!==base)throw error('ROOM_VERSION_CHANGED');return refs;}
+ async function listPaths(path='cluster/local/',{signal}={}){
+  const canonical=localPath(path),relative=canonical.slice('cluster/local/'.length),prefix=relative||undefined;
+  const refs=await readIndex({prefix,signal});
+  return [...refs.keys()].filter(key=>!relative||relative.endsWith('/')||key===relative||key.startsWith(relative+'/')).map(key=>'cluster/local/'+key).sort();
+ }
  async function inspect({signal}={}){
   signal?.throwIfAborted();const {meta}=await it.state({metadataOnly:true,signal}),counts=await it.counts(),writers=new Map();
   if(channel){const query=crypto.randomUUID();statusQueries.set(query,writers);try{channel.postMessage({kind:'status-query',query});await new Promise((resolve,reject)=>{const timer=setTimeout(done,150);function done(){signal?.removeEventListener('abort',cancel);resolve();}function cancel(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);reject(signal.reason);}signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();});}finally{statusQueries.delete(query);}}
@@ -142,5 +150,5 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  }
  async function verify({signal}={}){signal?.throwIfAborted();const started=Date.now();await flush();const {meta,refs,snapshot}=await it.state({includeSnapshot:true,signal});const seen=new Set(refs.values());for(const key of await it.keys('versions')){signal?.throwIfAborted();const n=await load(key);if(!n||n.hash!==key||!await verifyRevision(n))throw error('CORRUPT_VERSION');for(const c of n.changes){if(c.before)seen.add(c.before);if(c.after)seen.add(c.after);}}for(const hash of seen)await readValue(hash,true,signal);if((await reconstruct(refs,meta.head,null,load,{signal})).size)throw error('CORRUPT_CHAIN');for(const b of Object.values(meta.branches)){const reconstructed=await reconstruct(refs,meta.head,b.head,load,{signal});if(!reconstructed)throw error('CORRUPT_CHAIN');}if(meta.full){const rebuilt=await reconstruct(refs,meta.head,meta.full.hash,load,{signal});if(await treeHash(rebuilt)!==meta.full.treeHash||await treeHash(new Map(snapshot.refs))!==meta.full.treeHash)throw error('CORRUPT_SNAPSHOT');}event('version.verify',started);return {integrity:'PASS',head:meta.head,treeHash:await treeHash(refs)};}
  async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
- return {stage,stageDeletes,flush,readAll,readIndex,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{await flush();closed=true;channel?.close();it.close();}};
+ return {folder,stage,stageDeletes,flush,readAll,readIndex,listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{folder.close();await flush();closed=true;channel?.close();it.close();}};
 }

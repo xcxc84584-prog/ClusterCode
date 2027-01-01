@@ -1,6 +1,6 @@
 import {createLocalStorageModel} from './local-storage.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
-const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage status|usage|verify';
+const usage='version list [limit] [-Before HASH] | version show HASH | version files TIME|HASH <value> | version restore TIME|HASH <path|*> <value> [-Confirm] | version verify | version branch list|select|archive|recover <id> [-Confirm] | storage [local] status|usage|verify|list [cluster/local/path]|mount status';
 export function renderFileDirectory(files){
  const root=new Map();
  for(const f of files){const parts=f.path.split('/');let node=root;for(const [i,part] of parts.entries()){if(!node.has(part))node.set(part,{children:new Map(),kind:null});const entry=node.get(part);if(i===parts.length-1)entry.kind=f.kind;node=entry.children;}}
@@ -23,6 +23,7 @@ export function createVersionCLI(scope,options={}){
  return async(line,{signal}={})=>{
   signal?.throwIfAborted();const words=tokenize(line);if(/^help$|^get-help$|^\?$/i.test(words[0]))return usage;
   if(words[0]?.toLowerCase()==='diagnosis')words.shift();
+  if(words[0]?.toLowerCase()==='storage'&&words[1]?.toLowerCase()==='local')words.splice(1,1);
   const [group,operation,mode,...args]=words,op=operation?.toLowerCase(),kind=group?.toLowerCase();
   if(!operation)return usage;
   const owner=await waitForScope(scope,signal);signal?.throwIfAborted();if(preview?.owner!==owner)preview=null;
@@ -30,6 +31,8 @@ export function createVersionCLI(scope,options={}){
   try{
    signal?.throwIfAborted();
    if(kind==='storage'){
+    if(op==='list'&&!args.length)return {paths:await local.listPaths(mode,{signal})};
+    if(op==='mount'&&mode==='status'&&!args.length)return await local.folder.check();
     if(words.length!==2)throw Error('Invalid storage arguments');
     if(op==='status')return await local.inspect({signal});if(op==='usage')return await local.usage({signal});if(op==='verify')return await local.verify({signal});
    }

@@ -61,3 +61,31 @@ test('local CLI cancellation interrupts a stalled identity lookup without starti
  const cli=createVersionCLI(()=>new Promise(()=>{}));const pending=cli('storage status',{signal:controller.signal});await Promise.resolve();controller.abort();
  await assert.rejects(pending,e=>e.name==='AbortError');
 });
+
+test('v2 decimal block limits, UTF-8 boundaries, red-black tree and partial read',async()=>{
+ const {prepareBlockTree,verifyBlockTree,readBlockTree,pieces,localPath}=await import('./client/data/block-tree.mjs');
+ const text='a'.repeat(511_999)+'😀'+'b'.repeat(1_050_000),blob=new Blob([text],{type:'text/plain'});
+ const {manifest,blocks}=await prepareBlockTree(blob),data=new Map(blocks);
+ assert.equal(await verifyBlockTree(manifest),true);assert.equal([...pieces(manifest.root)][0].length,511_999);
+ assert.ok(blocks.every(([,b])=>b.size<=512_000));assert.equal(await readBlockTree(manifest,k=>data.get(k)).then(b=>b.text()),text);
+ let reads=0;const sample=await readBlockTree(manifest,k=>{reads++;return data.get(k);},{start:511_999,end:512_003});assert.equal(await sample.text(),'😀');assert.equal(reads,1);
+ const damaged=structuredClone(manifest);damaged.root.head.resume='changed';await assert.rejects(verifyBlockTree(damaged),/HASH_MISMATCH/);
+ await assert.rejects(readBlockTree(manifest,()=>new Blob(['bad'])),/HASH_MISMATCH/);
+ await assert.rejects(readBlockTree(manifest,()=>null),/MISSING_DATA/);
+ assert.equal(localPath('cluster/local/chat/abc/'), 'cluster/local/chat/abc/');
+ for(const path of ['cluster/cloud/x','cluster/local/%2e%2e/x','cluster/local/a%2Fb','cluster/local//a'])assert.throws(()=>localPath(path),/INVALID_PATH/);
+ const empty=await prepareBlockTree(new Blob([]));assert.equal((await readBlockTree(empty.manifest,()=>{throw Error('read empty');})).size,0);
+ for(let n=1;n<17;n++){const p=await prepareBlockTree(new Blob([new Uint8Array((n-1)*1_000_000+1)]));assert.equal(await verifyBlockTree(p.manifest),true);assert.equal([...pieces(p.manifest.root)].length,n);}
+});
+
+test('persistent mount verifies folder identity and claims one permission prompt per loss',async()=>{
+ const {createLocalFolder}=await import('./client/model/local-folder.mjs');
+ let record,permission='granted',requests=0,marker='';const fs={kind:'directory',name:'local-test',queryPermission:async()=>permission,requestPermission:async()=>{requests++;return permission;},getDirectoryHandle:async name=>{assert.ok(name.startsWith('ClusterCode-'));return fs;},getFileHandle:async()=>({getFile:async()=>new Blob([marker]),createWritable:async()=>({write:async x=>{marker=x;},close:async()=>{},abort:async()=>{}})})};
+ const it={getMount:async()=>record,setMount:async(expected,r)=>{assert.equal(expected,null);assert.equal(record,undefined);record=r;},claimMountPrompt:async id=>{assert.equal(record.id,id);if(record.prompted)return false;record.prompted=true;return true;},clearMountPrompt:async id=>{assert.equal(record.id,id);record.prompted=false;}};
+ const first=createLocalFolder(it,{picker:async()=>fs});assert.equal((await first.check()).status,'unmounted');assert.equal((await first.mount()).status,'mounted');first.close();
+ permission='prompt';const second=createLocalFolder(it,{picker:async()=>fs});assert.equal((await second.check({claimPrompt:true})).prompt,true);assert.equal((await second.check({claimPrompt:true})).prompt,undefined);assert.equal(requests,0);
+ assert.equal((await second.recover()).status,'permission-required');assert.equal(requests,1);assert.equal((await second.check({claimPrompt:true})).prompt,undefined);
+ permission='granted';assert.equal((await second.recover()).status,'mounted');permission='denied';assert.equal((await second.check({claimPrompt:true})).prompt,true);
+ permission='granted';marker='{"id":"wrong"}';assert.equal((await second.check()).status,'unavailable');assert.equal(second.status().code,'MOUNT_IDENTITY_MISMATCH');
+ await assert.rejects(second.mount(),/MOUNT_ALREADY_EXISTS/);
+});

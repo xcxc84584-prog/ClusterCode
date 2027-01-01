@@ -10,6 +10,8 @@ export const apiContracts=[
  spec('storage.local.inspect','inspect','Read committed storage metadata and responding-tab pending state',{},'status'),
  spec('storage.local.read','readAll','Read owned stored records by prefix or exact keys',{prefix:'string?',keys:'string[]?'},'records'),
  spec('storage.local.usage','usage','Read logical account payload size and estimated browser origin quota',{},'usage'),
+ spec('storage.local.list','listPaths','List owned local virtual paths without decoding payloads',{path:'string?'},'string[]'),
+ spec('storage.local.mount.status','folder.check','Check the persistent local Folder permission and identity',{},'mount status'),
  spec('version.list','list','Read bounded local version history',{limit:'integer',before:'timestamp?'},'version[]'),
  spec('version.files','files','Read version file change index',{mode:'TIME|HASH',value:'string'},'change index'),
  spec('version.restore','restore','Restore an owned object with explicit confirmation',{mode:'TIME|HASH',value:'string',path:'string',confirm:'boolean',expectedHash:'string?',expectedGeneration:'integer?'},'preview or revision'),

@@ -113,10 +113,19 @@ const accountWords={
  "es":["Datos de cuenta","Acceso","Uso","Facturas","Cuenta","Visitante","Usuario registrado","Miembro","Bloqueado","Identidad sin verificar","Almacenamiento en la nube","No disponible","Sin datos disponibles","Tokens restantes","Factura de uso de tokens","Tokens de entrada","Tokens de salida","Tokens en caché","Tasa de aciertos de caché","Fecha inicial","Fecha final","Todo el período","Historial de facturación","La fecha inicial no puede ser posterior a la final","{n} registros","Fechas según la zona horaria del dispositivo","Usado {used} / {total}"],
  "hi":["खाता डेटा","अनुमति","उपयोग","बिल","खाता","अतिथि","पंजीकृत उपयोगकर्ता","सदस्य","अवरुद्ध","पहचान सत्यापित नहीं","क्लाउड स्टोरेज","उपलब्ध नहीं","डेटा उपलब्ध नहीं","शेष टोकन","टोकन उपयोग बिल","इनपुट टोकन","आउटपुट टोकन","कैश टोकन","कैश हिट दर","आरंभ तिथि","समाप्ति तिथि","पूरा समय","बिलिंग इतिहास","आरंभ तिथि समाप्ति तिथि के बाद नहीं हो सकती","{n} रिकॉर्ड","तिथियाँ डिवाइस के समय क्षेत्र में हैं","उपयोग {used} / {total}"]
 };
+const localFolderKeys=['storageBackup','localDeviceStorage','mountFolder','recoverFolder','mountUnmounted','mountMounted','mountUnsupported','mountPending','mountUnavailable','mountRecoverTitle','mountRecoverText','mountLater','mountRecover','localStorageUsage','localOriginQuota','localPayloadUsage'];
+const localFolderWords={
+ 'zh-TW':['存儲與備份','本地裝置存儲','掛載本地資料夾','恢復掛載權限','尚未掛載','已掛載','此瀏覽器不支援持久掛載','需要恢復權限','掛載不可用','恢復本地存儲權限','部分本地存儲操作目前無法使用。','暫不恢復','恢復權限','本地存儲空間','瀏覽器來源配額（估算）','帳號資料量（邏輯）'],
+ en:['Storage & backup','Local device storage','Mount local folder','Restore folder access','Not mounted','Mounted','Persistent folder access is unsupported','Permission required','Mount unavailable','Restore local storage access','Some local storage operations are currently unavailable.','Not now','Restore access','Local storage space','Browser origin quota (estimate)','Account payload (logical)'],
+ fr:['Stockage et sauvegarde','Stockage local','Monter un dossier local','Rétablir l’accès au dossier','Non monté','Monté','Accès persistant non pris en charge','Autorisation requise','Montage indisponible','Rétablir le stockage local','Certaines opérations de stockage sont indisponibles.','Plus tard','Rétablir l’accès','Espace local','Quota du navigateur (estimation)','Données du compte (logiques)'],
+ ja:['ストレージとバックアップ','ローカル端末ストレージ','ローカルフォルダーを接続','フォルダーへのアクセスを復元','未接続','接続済み','永続的なフォルダーアクセスは非対応','アクセス許可が必要','接続できません','ローカルアクセスを復元','一部のストレージ操作を利用できません。','後で','アクセスを復元','ローカルストレージ容量','ブラウザーの使用枠（推定）','アカウントデータ（論理）'],
+ es:['Almacenamiento y copia','Almacenamiento local','Montar carpeta local','Restaurar acceso a la carpeta','Sin montar','Montada','Acceso persistente no compatible','Se requiere permiso','Montaje no disponible','Restaurar acceso al almacenamiento','Algunas operaciones locales no están disponibles.','Ahora no','Restaurar acceso','Espacio local','Cuota del navegador (estimada)','Datos de cuenta (lógicos)'],
+ hi:['स्टोरेज और बैकअप','स्थानीय डिवाइस स्टोरेज','स्थानीय फ़ोल्डर माउंट करें','फ़ोल्डर की अनुमति बहाल करें','माउंट नहीं है','माउंट है','स्थायी फ़ोल्डर पहुँच समर्थित नहीं है','अनुमति आवश्यक है','माउंट अनुपलब्ध है','स्थानीय स्टोरेज पहुँच बहाल करें','कुछ स्थानीय स्टोरेज कार्य उपलब्ध नहीं हैं।','अभी नहीं','पहुँच बहाल करें','स्थानीय स्टोरेज स्थान','ब्राउज़र कोटा (अनुमान)','खाता डेटा (तार्किक)']
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

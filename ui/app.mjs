@@ -931,7 +931,7 @@ export function mountApp({
     // for the same principal must not wipe local draft/attachments.
     if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
       ++storageEpoch;++navigationEpoch;persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
-      const previous=localStorageModel;localStorageModel=null;
+      const previous=localStorageModel;localStorageModel=null;accountData.closeRecovery();
       if(previous){
         const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
         void closing.then(()=>{if(retiredStorage.get(old.id)?.model===previous)retiredStorage.delete(old.id);},()=>{retiredError=true;storageNotice();console.warn('Local storage pending for previous principal');});
@@ -941,7 +941,7 @@ export function mountApp({
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
   },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
-  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readLocal:()=>localStorageModel});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');
@@ -1116,7 +1116,7 @@ export function mountApp({
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
-      },onEvent:(event,details)=>logger.emit(event,{},details)});
+      },onEvent:(event,details)=>logger.emit(event,{},details),onMountChange:()=>{if(epoch===storageEpoch)accountData.refreshMount();}});
       const recovered=await model.hydrateIndex();const initialId=recovered.agents[0]?.id??null;const firstRoom=await model.hydrateRoom(initialId);
       if(epoch!==storageEpoch||authEnabled&&(auth.getIdentity()?.id!==scope||auth.isBlocked())){await model.close();return;}
       localStorageModel=model;
@@ -1124,16 +1124,17 @@ export function mountApp({
       rooms=createRoomStore({onChange:roomChanged});
       persistedRooms=recovered.roomIndex;loadedRooms=new Set([initialId]);roomLoads=new Map();importRoom(firstRoom);
       agentId=initialId;
-      storageReady=true;render();
+      storageReady=true;render();accountData.refresh();void checkLocalFolder();
     }catch(error){if(model&&model!==localStorageModel)await model.close().catch(()=>{});if(epoch===storageEpoch){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;storageError=error?.code??error?.name??'ERROR';storageNotice();logger.emit('storage.read',{}, {outcome:'failed'});}}
     finally{hydrating=false;if(epoch!==storageEpoch&&auth.getIdentity()&&!auth.isBlocked())void initializeStorage();}
   }
+  async function checkLocalFolder(){const model=localStorageModel;if(!model)return;try{const result=await model.folder.check({claimPrompt:true});if(model===localStorageModel&&result.prompt)accountData.offerRecovery(model);}catch{}}
   void auth.ensure().finally(async()=>{try{await initializeStorage();}finally{boot.update(authEnabled?2:1);boot.finish();bootSettled=true;attachTelemetry();if(authEnabled)logger.emit('ui.init');if(auth.callbackFailed())auth.show();}});
   if(persist){
     const flushLocal=()=>{void localStorageModel?.flush().catch(()=>{});};
     window.addEventListener('pagehide',flushLocal);
     document.addEventListener('visibilitychange',()=>{if(document.hidden)flushLocal();});
-    window.addEventListener('focus',()=>{if(!localStorageModel)void initializeStorage();});
+    window.addEventListener('focus',()=>{if(!localStorageModel)void initializeStorage();else void checkLocalFolder();});
   }
   if(!authEnabled)logger.emit('ui.init');
   window.addEventListener('error', () => logger.emit('ui.runtime.error', {source:'error'}, {outcome:'failed'}));

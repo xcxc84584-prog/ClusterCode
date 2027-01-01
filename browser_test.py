@@ -1055,6 +1055,13 @@ def verify_account_data(browser):
         view=page.locator("#accountDataPage")
         expect(view).to_be_visible()
         expect(page.locator("#account-permission")).to_contain_text("verified-account")
+        folder=page.locator("#account-local-folder")
+        assert not folder.evaluate("el=>el.open")
+        folder.locator("summary").click()
+        expect(page.locator("#account-folder-status")).to_be_visible()
+        assert folder.locator("button").count()==1  # local folder only; no cloud sync controls
+        assert folder.evaluate("el=>el.scrollWidth<=el.clientWidth")
+        folder.locator("summary").click()
         assert page.locator("#toolbarHost").evaluate("el=>el.inert")
         assert page.locator(".shell").evaluate("el=>el.inert")
         assert page.url.endswith("#account-data")
