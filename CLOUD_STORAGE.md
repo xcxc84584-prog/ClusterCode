@@ -124,3 +124,63 @@ Status: **Draft PR in preparation from `origin/main` (post-PR #51)** — evolves
 - Applying `migrations/010-file-sync-device-pointers.sql` to live DB02.
 - Live Cloudflare R2 / Worker / Railway deployment and live cloud multi-device A/B/C fault-injection verification.
 
+
+## PR #52 follow-up: Storage & Backup (PRD 41–65)
+
+This is an **incremental draft**, not the complete 65PRD acceptance. No deployment
+or production mutation is authorized by this commit.
+
+- Account Access > Storage & Backup is a collapsed details card. Automatic cloud
+  sync reuses the existing cleanup switch class. Force sync is below it; Folder
+  mount is last. Six locales; no extra workspace loading bar.
+- An account-scoped IndexedDB preference keeps the device cloud switch and
+  structured-clone Folder handle. A same-account BroadcastChannel propagates
+  settings across tabs. Turning off automatic cloud sync stops its coordinator
+  but keeps the durable record outbox. Folder remains independent.
+- The selected Folder contains a dedicated ClusterCode-storage directory,
+  an owner and storage ID marker, per-VP revision manifests, content-addressed
+  values and binary blobs. Restore validates the account and remembered storage
+  ID. A lost grant prompts once per model lifetime; the browser picker or
+  requestPermission requires an actual user gesture. Unmount never deletes
+  data. Moving the Folder to a different account is rejected by the app.
+- Folder metadata is compared per VP; no whole-chat branching. A cold device
+  imports the directory, then the requested room only. IndexedDB wins conflicts;
+  Folder revisions retain a separate folder-branch namespace and do not set
+  cloud revision IDs. Restore through the existing local merge operation;
+  Account selection of a Folder-local branch is not supported.
+- Folder files are user-owned plaintext filesystem data, like exported backups.
+  The account marker is an application-level check, **not cryptographic access
+  protection against someone with OS access**. Account-bound portable encryption
+  and key recovery require a separately reviewed key-management design.
+- Confirmed local permanent erasures store durable exact/prefix fences and
+  remove corresponding mounted Folder manifests; the Folder garbage collection
+  sweep retains shared blobs and resumes after interruption. An offline or
+  detached external copy is outside the system's control.
+- The read-only Force Sync comparison checks IndexedDB and cloud index generations.
+  An unloaded remote VP is neither a local deletion nor eligible for deletion.
+  Equal canonical hashes skip payload transfer. The UI explicitly reports
+  FORCE_SYNC_CONTRACT_UNAVAILABLE; it never substitutes ordinary sync, archive,
+  or file deletion for strong sync. PRD 58–59 are **not complete**. Current cloud
+  APIs only expose branch archive/recover and irreversible path erasure (which
+  fences the whole VP). A safe future backend operation needs a durable plan,
+  immutable staged revisions, atomic CAS of all affected heads/branches, quota
+  and shared-reference accounting, pointer-intent fencing, and durable object
+  cleanup. It must be tested on disposable PostgreSQL and a multi-device fixture
+  before the destructive button is enabled.
+- Diagnosis (current device): `storage backup status` reports the cloud preference,
+  Folder memory and permission status without leaking a handle, token or filename.
+  User-level browser capability only; admin CLI cannot grant OS permissions.
+  Folder sync is registered in the local API and telemetry catalogs.
+- Automated proof: portable binary values, mismatched account/ID rejection,
+  folder GC, device-local conflict and deduplication, permission prompt,
+  cold-directory/room-on-demand, cloud pause journal durability, and read-only
+  force comparison are covered in file_sync_pointer_test.mjs. The browser suite
+  includes card order and shared switch geometry assertions. Real OS picker
+  grant persistence and rendering remain browser acceptance gates, not implied
+  by the in-memory test double.
+
+R01–R15 review: reuses IDB, canonical value encoding and per-file conflict
+preservation, uses no network for Folder sync, serializes Folder work with Web
+Locks when supported and does not queue whole-file payloads in memory. Full
+Folder large-volume benchmark, account-bound encryption, atomic force-sync
+finalization and real multi-device/OS permission verification remain open.

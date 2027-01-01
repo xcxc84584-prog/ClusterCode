@@ -29,7 +29,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   return decodeValue(data,k=>it.get('blobs',k),{verify,signal});
  }
  async function readAll({prefix,keys,signal,requireBase=false}={}){const started=Date.now(),{refs,meta}=await it.state({prefix,keys,signal}),result=[];if(requireBase&&meta.head!==base)throw error('ROOM_VERSION_CHANGED');const entries=[...refs];for(let i=0;i<entries.length;i+=64){signal?.throwIfAborted();const page=entries.slice(i,i+64),rows=await it.getMany('values',page.map(([,hash])=>hash));for(let j=0;j<page.length;j++){if(!rows[j])throw error('CORRUPT_VALUE');result.push([page[j][0],await decodeValue(rows[j],k=>it.get('blobs',k),{signal})]);}}if(!pending.size&&!drain&&prefix===undefined&&keys===undefined)base=meta.head;event('storage.read',started);return result;}
- async function readIndex({prefix,signal,requireBase=false}={}){const {meta,refs}=await it.state({prefix,signal});if(requireBase&&meta.head!==base)throw error('ROOM_VERSION_CHANGED');return refs;}
+ async function readIndex({prefix,keys,signal,requireBase=false}={}){const {meta,refs}=await it.state({prefix,keys,signal});if(requireBase&&meta.head!==base)throw error('ROOM_VERSION_CHANGED');return refs;}
  async function readPage(options={}){
   const {signal}=options;const page=await it.page(options);if(options.metadataOnly)return page;
   const rows=await Promise.all(page.rows.map(async row=>({path:row.path,hash:row.hash,value:await decodeValue(row.value,k=>it.get('blobs',k),{signal})})));
@@ -442,6 +442,40 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  }
  return {
   stage,stageDeletes,flush,readAll,readIndex,readPage,
+  storagePreferencesGet:()=>it.storagePreferencesGet?.(),
+  storagePreferencesPatch:patch=>it.storagePreferencesPatch?.(patch),
+  async folderIndex({signal}={}){
+   await flush();
+   const refs=await readIndex({signal});
+   for(const {path,dag} of await listAllFileDags(signal)){
+    if(!refs.has(path)){
+     const ptr=await it.devicePointerGet?.(path);
+     const node=dag.nodes?.[ptr?.headRevision??dag.branches?.main?.head];
+     if(node?.tombstone)refs.set(path,null);
+    }
+   }
+   return refs;
+  },
+  async folderVersions(path,{signal}={}){
+   const dag=await it.fileDagGet?.(path);
+   const ptr=await it.devicePointerGet?.(path);
+   const nodes=[],seen=new Set();
+   for(let at of [ptr?.headRevision,...Object.values(dag?.branches??{}).filter(b=>b.state==='active').map(b=>b.head)]){
+    while(at&&!seen.has(at)){
+     seen.add(at);const node=dag?.nodes?.[at];if(!node)break;
+     nodes.push(node);at=node.parentRevisionId;
+    }
+   }
+   return {head:ptr?.headRevision??null,nodes,branches:dag?.branches??{}};
+  },
+  async folderValue(hash,signal){return readValue(hash,true,signal);},
+  async folderPathErased(path){
+   const parts=path.split('/'),[kind,id]=parts;
+   if((kind==='agents'||kind==='chat')&&await it.get('metadata','erased-room:'+id))return true;
+   if(await it.get('metadata','erased-path:'+path))return true;
+   for(let i=1;i<parts.length;i++)if(await it.get('metadata','erased-path:'+parts.slice(0,i).join('/')+'/'))return true;
+   return false;
+  },
   roomRetired:async id=>Boolean(await it.get('metadata','erased-room:'+encodeURIComponent(id))),
   roomLogicallyDeleted:async id=>Boolean(await it.get('metadata','deleted-room:'+encodeURIComponent(id))),
   async acceptRoomErasure(encodedIds){
@@ -583,7 +617,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   },
   // File-level conflict preservation (PRD-15/17): deduplicates strictly by full
   // 64-hex revisionId; 100 replays create zero duplicate branches. Local Main stays intact.
-  async preserveFileConflict(vp,{revisionId,branchId:preferredBranch=null,parentRevisionId=null,contentHash=null,committedAt=Date.now(),tombstone=false,value=null,attachments=[]}={},opts={}){
+  async preserveFileConflict(vp,{revisionId,branchId:preferredBranch=null,parentRevisionId=null,contentHash=null,committedAt=Date.now(),tombstone=false,value=null,attachments=[],source='cloud'}={},opts={}){
     if(!/^[a-f0-9]{64}$/.test(revisionId))throw error('INVALID_BRANCH');
     const key=normVP(vp),signal=opts.signal;
     await flush();
@@ -607,7 +641,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
       const fileUpdates=[];
       const dag=existingDag?structuredClone(existingDag):{path:key,branches:{},nodes:{}};
       if(!dag.nodes[revisionId]){
-        dag.nodes[revisionId]={revisionId,cloudRevision:revisionId,parentRevisionId,contentHash:contentHash??valHash,committedAt,tombstone:Boolean(tombstone),dependencyRefs:[],branchId,valueHash:valHash};
+        dag.nodes[revisionId]={revisionId,...(source==='cloud'?{cloudRevision:revisionId}:{source}),parentRevisionId,contentHash:contentHash??valHash,committedAt,tombstone:Boolean(tombstone),dependencyRefs:[],branchId,valueHash:valHash};
       }
       dag.branches[branchId]={head:revisionId,base:parentRevisionId,state:'active',updatedAt:Date.now()};
       fileUpdates.push([key,{dag}]);

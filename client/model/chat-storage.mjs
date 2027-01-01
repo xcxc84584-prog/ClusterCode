@@ -1,5 +1,7 @@
 import {createCloudStorageClient} from './cloud-storage.mjs';
 import {createRecordSync} from './record-sync.mjs';
+import {createFolderSync} from './folder-sync.mjs';
+import {previewForceSync} from './force-sync-plan.mjs';
 import {createLocalStorageModel} from './local-storage.mjs';
 import {createVirtualPathResolver} from '../../contracts/public/storage-apis.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
@@ -8,14 +10,46 @@ const part=v=>encodeURIComponent(v===null?'~draft':v);
 const roomPath=id=>'chat/'+part(id);
 
 export async function createChatStorage(scope,options={}){
-  let recordSync=null;
-  const cloudEnabled=options.cloudEnabled===true&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(scope);
-  const local=await createLocalStorageModel(scope,{...options,cloudEnabled,onCloudDirty:()=>recordSync?.schedule()});
-  // Failure to initialize the cloud ledger must not disable local editing.
-  if(cloudEnabled){
+  let recordSync=null,folder=null,closed=false,transition=Promise.resolve();
+  const cloudEligible=options.cloudEnabled===true&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(scope);
+  // Journaling stays enabled while automatic cloud activity is paused.
+  const local=await createLocalStorageModel(scope,{...options,cloudEnabled:cloudEligible,
+    onStatus:status=>{options.onStatus?.(status);if(status.state==='SAVED')folder?.schedule();},
+    onCloudDirty:()=>{recordSync?.schedule();folder?.schedule();},
+    onEvent:(event,details)=>{options.onEvent?.(event,details);if(event==='storage.delete.committed')folder?.schedule();}});
+  const prefs=await local.storagePreferencesGet()??{};
+  let cloudEnabled=cloudEligible&&prefs.cloudEnabled!==false;
+  async function startCloud(){
+    if(!cloudEnabled||closed||recordSync)return;
     try{recordSync=await createRecordSync(scope,local,options);}
     catch{options.onEvent?.('storage.index.sync',{outcome:'failed',durationMs:0});}
   }
+  const settingsChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('cc-storage-settings:'+scope):null;
+  function setCloudEnabled(enabled,{persist=true}={}){
+    if(!cloudEligible||closed)return Promise.reject(Error('CAPABILITY_UNAVAILABLE'));
+    const task=transition.catch(()=>{}).then(async()=>{
+      if(closed)throw Error('STORAGE_CLOSED');
+      if(persist)await local.storagePreferencesPatch({cloudEnabled:Boolean(enabled)});
+      cloudEnabled=Boolean(enabled);
+      if(!cloudEnabled){const old=recordSync;recordSync=null;await old?.close();options.onSyncStatus?.({state:'idle'});}
+      else await startCloud();
+      if(persist)settingsChannel?.postMessage({kind:'cloud',enabled:cloudEnabled});
+      options.onCloudPreference?.(cloudEnabled);
+      return cloudEnabled;
+    });
+    transition=task;return task;
+  }
+  if(cloudEligible){
+    folder=createFolderSync(scope,local,{...options,onState:options.onFolderState,onMountChanged:()=>settingsChannel?.postMessage({kind:'folder'})});
+    // Restore without delaying initial IndexedDB rendering.
+    void folder.restore().then(()=>folder.schedule()).catch(()=>{});
+  }
+  if(settingsChannel)settingsChannel.onmessage=({data})=>{
+    if(closed)return;
+    if(data?.kind==='cloud')void setCloudEnabled(data.enabled,{persist:false}).catch(()=>{});
+    if(data?.kind==='folder')void folder?.restore().then(()=>folder.schedule()).catch(()=>{});
+  };
+  await startCloud();
   const stage=local.stage;
   let cachedAgents=[];
 
@@ -117,7 +151,8 @@ export async function createChatStorage(scope,options={}){
   }={}){
     const started=Date.now();
     let cloudMore=false;
-    if(recordSync&&options.cloudEnabled&&!localOnly){
+    if(folder&&!localOnly)await folder.sync({prefix:roomPath(id)+'/',pull:true});
+    if(recordSync&&cloudEnabled&&!localOnly){
       try{cloudMore=(await recordSync.window(id,{limit,before})).hasMore;}
       catch(error){
         options.onEvent?.('storage.window.load',{outcome:'failed',durationMs:Date.now()-started});
@@ -256,8 +291,15 @@ export async function createChatStorage(scope,options={}){
   // pages without downloading any message bodies or attachment payloads.
   async function syncDirectoryFromCloud(cloudClient,{signal,onProgress}={}){
     const start=Date.now();
-    if(recordSync){
-      const {pages}=await recordSync.directory({onProgress});
+    if(folder)await folder.sync({prefix:'agents/',pull:true});
+    if(!cloudEnabled||recordSync){
+      let pages=0;
+      if(recordSync&&globalThis.navigator?.onLine!==false){
+        try{({pages}=await recordSync.directory({onProgress}));}
+        catch(error){if(folder?.status().state!=='mounted')throw error;
+          options.onSyncStatus?.({state:'paused',code:error.code??'STORAGE_UNAVAILABLE'});
+        }
+      }
       const recovered=await hydrateIndex({signal});
       options.onEvent?.('storage.index.sync',{outcome:'ok',durationMs:Date.now()-start});
       return {...recovered,pages,rooms:recovered.agents.map(a=>({id:a.id,cloudOnly:!recovered.roomIndex.has(a.id)}))};
@@ -311,7 +353,18 @@ export async function createChatStorage(scope,options={}){
       // A folder probe uses the existing scoped head API, never a data scan.
       try{return (await createCloudStorageClient({identityId:scope,fetcher:options.fetcher}).head('virtual path/'+roomPath(id)+'/')).erased===true;}catch{return false;}
     },
-    close:async()=>{await recordSync?.close();await local.close();},
+    permanentErase:async(...args)=>{const result=await local.permanentErase(...args);folder?.schedule();return result;},
+    previewForceSync:({signal}={})=>{
+      if(!cloudEligible||closed)throw Error('CAPABILITY_UNAVAILABLE');
+      return previewForceSync(local,createCloudStorageClient({identityId:scope,fetcher:options.fetcher}),{signal});
+    },
+    cloudEnabled:()=>cloudEnabled,
+    setCloudEnabled,
+    folderStatus:()=>folder?.status()??{state:'unmounted',supported:false},
+    mountFolder:()=>folder?.attach(),
+    restoreFolderPermission:()=>folder?.authorize(),
+    unmountFolder:()=>folder?.detach(),
+    close:async()=>{closed=true;settingsChannel?.close();await transition.catch(()=>{});await recordSync?.close();await folder?.close();await local.close();},
     agent,
     room,
     hydrate,
@@ -325,8 +378,13 @@ export async function createChatStorage(scope,options={}){
     displayVirtualPath:p=>resolver().display(p),
     planRoomDeletion,
     async syncRoom(id,{limit,onRecord}={}){
-      if(!recordSync||id===null||await local.roomLogicallyDeleted(id))return {hasMore:false};
-      return recordSync.window(id,{limit,onRecord});
+      if(id===null||await local.roomLogicallyDeleted(id))return {hasMore:false};
+      if(folder?.status().state==='mounted'){
+        await folder.sync({prefix:roomPath(id)+'/',pull:true});
+        const window=await hydrateRoomWindow(id,{limit,localOnly:true});
+        for(const message of window.messages)await onRecord?.(message,message.id);
+      }
+      return recordSync?recordSync.window(id,{limit,onRecord}):{hasMore:false};
     }
   };
 }

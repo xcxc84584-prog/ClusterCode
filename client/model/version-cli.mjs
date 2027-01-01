@@ -21,6 +21,7 @@ const usage=[
   'version pointer reset <vp> [-Device|-Account] [-Plan <id>] [-Confirm]',
   'version pointer status|cancel <opId>',
   'storage status|usage|verify',
+  'storage backup status',
   'storage page <virtual path> [cursor]',
   'storage sync <virtual path>|flush',
   'storage outbox',
@@ -152,7 +153,7 @@ export function createVersionCLI(scope,options={}){
     const kind=group?.toLowerCase();
     const m=mode?.toLowerCase();
     if(!operation)return usage;
-    const readOnly=kind==='storage'&&(['outbox','status','verify','page'].includes(op)||op==='device'&&m==='list')
+    const readOnly=kind==='storage'&&(['outbox','status','verify','page'].includes(op)||op==='device'&&m==='list'||op==='backup'&&m==='status')
       ||kind==='version'&&(['list','show','files','verify'].includes(op)||op==='branch'&&m==='list'||op==='pointer'&&!['reset','cancel'].includes(m));
     const owner=await waitForScope(scope,signal,readOnly);
     signal?.throwIfAborted();
@@ -165,6 +166,18 @@ export function createVersionCLI(scope,options={}){
     const cloudClient=()=>createCloudStorageClient({identityId:owner,fetcher:options.fetcher,deviceId:options.deviceId??null,deviceToken:savedDeviceToken});
     const cloudAllowed=options.cloudAllowed?.(owner)??owner!=='static-preview';
     const requireVerified=()=>{if(!cloudAllowed)throw Error('Verified user identity required');};
+
+    if(kind==='storage'&&op==='backup'&&m==='status'&&!args.length){
+      requireVerified();
+      const local=await createLocalStorageModel(owner,options);
+      try{
+        const prefs=await local.storagePreferencesGet()??{};
+        const folder=prefs.folder;
+        return {scope:'device',cloudEnabled:prefs.cloudEnabled!==false,folderRemembered:Boolean(folder),
+          folderPermission:folder?await folder.handle.queryPermission({mode:'readwrite'}).catch(()=> 'unavailable'):null,
+          forceSync:'preview-only'};
+      }finally{await local.close();}
+    }
 
     if(kind==='storage'&&op==='device'){
       requireVerified();
@@ -419,6 +432,7 @@ export function createVersionCLI(scope,options={}){
             if(positional.length===1)throw fileScopeError();
             if(positional.length!==2)throw Error('Usage: version branch select <vp> <branchId> [-Device|-Account] [-Plan <id>] [-Revision <hash>] [-Confirm]');
             const vp=normCliPath(positional[0]),branchId=positional[1],targetScope=pointerScope(flags);
+            if(branchId.startsWith('folder-'))throw Error('FOLDER_BRANCH_LOCAL_MERGE_REQUIRED: use version branch merge <vp> <branchId> -Confirm');
             if(targetScope==='account'){
               requireVerified();
               const cloud=cloudClient();
@@ -468,7 +482,7 @@ export function createVersionCLI(scope,options={}){
             const vp=normCliPath(positional[0]),branchId=positional[1];
             if(m==='merge')return await local.mergeFileBranch(vp,branchId,{confirm:true,signal});
             let cloudRes=null,localRes=null;
-            if(cloudAllowed)cloudRes=await cloudClient().archiveBranch(vp,branchId,m,{signal});
+            if(cloudAllowed&&!branchId.startsWith('folder-'))cloudRes=await cloudClient().archiveBranch(vp,branchId,m,{signal});
             try{
               localRes=m==='archive'
                 ?await local.archiveFileBranch(vp,branchId,{confirm:true,signal})

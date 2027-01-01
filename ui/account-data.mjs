@@ -38,9 +38,10 @@ export function tokenCsv(rows){
 // supplied token records. Missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
 // tokenRecords?:[{time: ISO string,model,input,output,cached}]}.
-export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,loadData,setLru,readSyncStatus=()=>null}){
+export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,loadData,setLru,readSyncStatus=()=>null,storageModel=()=>null,onStorageChanged=()=>{}}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
-  let visible=false,active='permission',start='',end='',billOpen=false,cleanupOpen=false,principal=null,snapshot=null;
+  let visible=false,active='permission',start='',end='',billOpen=false,cleanupOpen=false,backupOpen=false,principal=null,snapshot=null;
+  let backupBusy=false,backupError=null,forceNotice='',backupDialog=null;
   let previousFocus=null,rows=null,remote=null,request=null,attempted=null,lruJob=null,lruFailed=false;
   function resetRemote(){request?.controller.abort();request=null;lruJob?.controller.abort();lruJob=null;lruFailed=false;remote=null;attempted=null;}
   function loadUsage(id){
@@ -62,7 +63,12 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       '<h1 class="ellipsis" title="'+esc(label)+'">'+esc(label)+'</h1><nav class="switch account-tabs" aria-label="'+esc(label)+'">'+tabs.map(([id,glyph,key])=>'<button type="button" data-account-tab="'+id+'" title="'+esc(t(key))+'" aria-label="'+esc(t(key))+'" aria-pressed="'+(active===id)+'" class="'+(active===id?'active':'')+'">'+icon(glyph)+'<span class="ellipsis">'+esc(t(key))+'</span></button>').join('')+'</nav></header>'+
       '<div class="account-data-scroll"><div class="account-data-content">'+
       '<div id="account-permission" class="account-permission"><section class="account-card" aria-label="'+esc(t('accountName'))+'"><h2>'+esc(t('accountName'))+'</h2><div id="account-identity"></div></section>'+
-      '<section id="account-cleanup-card" class="account-card" hidden><details id="account-cleanup"><summary><h2>'+esc(t('accountCleanup'))+'</h2>'+icon('down')+'</summary><div class="account-cleanup-body"><div class="row account-lru" id="account-lru-row" hidden>'+icon('cloud')+'<label class="grow" for="account-lru">'+esc(t('accountCleanupCloud'))+'</label><input id="account-lru" type="checkbox" role="switch" aria-label="'+esc(t('accountLru'))+'"></div><div class="small account-cleanup-notice" id="account-lru-notice" role="status"></div></div></details></section></div>'+
+      '<section id="account-cleanup-card" class="account-card" hidden><details id="account-cleanup"><summary><h2>'+esc(t('accountCleanup'))+'</h2>'+icon('down')+'</summary><div class="account-cleanup-body"><div class="row account-lru" id="account-lru-row" hidden>'+icon('cloud')+'<label class="grow" for="account-lru">'+esc(t('accountCleanupCloud'))+'</label><input id="account-lru" type="checkbox" role="switch" aria-label="'+esc(t('accountLru'))+'"></div><div class="small account-cleanup-notice" id="account-lru-notice" role="status"></div></div></details></section>'+
+      '<section id="account-backup-card" class="account-card" hidden><details id="account-backup"><summary><h2>'+esc(t('accountBackup'))+'</h2>'+icon('down')+'</summary><div class="account-cleanup-body">'+
+      '<div class="row account-lru">'+icon('cloud')+'<label class="grow" for="account-cloud-sync">'+esc(t('accountSync'))+'</label><input id="account-cloud-sync" type="checkbox" role="switch"></div>'+
+      '<div class="row account-lru">'+icon('upload')+'<span class="grow">'+esc(t('accountForceSync'))+'</span>'+UI.iconButton('arrow-right',t('accountForceSync'),{id:'account-force',extra:'data-account-action="force" '})+'</div><div id="account-force-status" class="small" role="status"></div>'+
+      '<div class="row account-lru account-backup-folder">'+icon('folder')+'<div class="grow ellipsis"><span>'+esc(t('accountFolder'))+'</span><div id="account-folder-name" class="small ellipsis"></div></div>'+
+      UI.iconButton('folder-plus',t('accountFolderMount'),{id:'account-folder-button',extra:'data-account-action="folder" '})+'</div><div id="account-folder-status" role="status" class="small account-cleanup-notice"></div></div></details></section></div>'+
       '<div id="account-usage" class="account-usage" hidden><section class="account-card"><div class="account-storage-heading"><h2 class="ellipsis" title="'+esc(t('accountCloud'))+'">'+esc(t('accountCloud'))+'</h2><div id="account-sync" class="account-sync" hidden role="status"></div></div><div id="account-storage"></div><p id="account-sync-notice" class="small account-sync-notice" hidden></p></section><section class="account-card"><h2>'+esc(t('accountTokens'))+'</h2><div id="account-tokens"></div></section></div>'+
       '<section id="account-billing" class="account-card" hidden><details id="account-bill"><summary><h2>'+esc(t('accountTokenBill'))+'</h2>'+icon('down')+'</summary><div class="account-bill-body">'+
       '<div class="account-metrics">'+metrics.map((key,i)=>'<div class="account-metric"><span class="small">'+esc(t(key))+'</span><strong id="account-metric-'+i+'">—</strong></div>').join('')+'</div>'+
@@ -71,7 +77,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       '<div id="account-record-status" class="small" role="status"></div>'+
       '<div class="row account-download"><strong class="grow">'+esc(t('accountHistory'))+'</strong>'+UI.iconButton('download',t('downloadMessage'),{id:'account-download',extra:'data-account-action="download" disabled'})+'</div></div></details></section></div></div>';
     host.setAttribute('aria-label',label);
-    el('account-bill').open=billOpen;el('account-cleanup').open=cleanupOpen;
+    el('account-bill').open=billOpen;el('account-cleanup').open=cleanupOpen;el('account-backup').open=backupOpen;
     selectTab(active,false);
   }
   function selectTab(id,reset=true){
@@ -89,7 +95,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     const current=identity(),id=current?.id??null;
     if(authState().phase!=='checking'&&principal!==id){
       resetRemote();principal=id;start=end='';el('account-start').value=el('account-end').value='';
-      billOpen=false;cleanupOpen=false;el('account-bill').open=false;el('account-cleanup').open=false;
+      billOpen=false;cleanupOpen=false;backupOpen=false;backupError=null;forceNotice='';el('account-bill').open=false;el('account-cleanup').open=false;el('account-backup').open=false;
     }
     try{snapshot=current&&current.type!=='blacklist'?readData(id):null;}catch{snapshot=null;}
     if(snapshot?.identityId!==id)snapshot=null;
@@ -114,12 +120,64 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     if(lruAvailable)lru.checked=cloud.lruEnabled;
     const overLimit=count(cloud?.usedBytes)&&count(cloud?.totalBytes)&&cloud.totalBytes>0&&cloud.usedBytes>=cloud.totalBytes;
     el('account-lru-notice').textContent=lruJob||request?.id===id?t('loading'):lruFailed?t('accountLruFailed'):lruAvailable?(overLimit&&!cloud.lruEnabled?t('syncPausedQuota'):t('accountLruNotice')):t('accountNoData');
+    paintBackup();
     paintSync();
 
     const tokens=el('account-tokens');
     tokens.className=count(snapshot?.remainingTokens)?'account-number':'small';
     tokens.textContent=count(snapshot?.remainingTokens)?number(snapshot.remainingTokens):t('accountNoData');
     updateBills();
+  }
+  function paintBackup(){
+    if(!visible)return;
+    const model=storageModel(),eligible=['user','member'].includes(identity()?.type);
+    el('account-backup-card').hidden=!eligible;
+    const toggle=el('account-cloud-sync'),folder=model?.folderStatus?.()??{};
+    toggle.disabled=!model||backupBusy;toggle.checked=model?.cloudEnabled?.()===true;
+    el('account-force').disabled=!model||backupBusy;el('account-force-status').textContent=forceNotice;
+    const button=el('account-folder-button');
+    const action=folder.state==='mounted'?'accountFolderDetach':folder.state==='permission'?'accountFolderRestore':'accountFolderMount';
+    button.innerHTML=icon(folder.state==='mounted'?'unplug':folder.state==='permission'?'sync':'folder-plus');
+    button.title=t(action);button.setAttribute('aria-label',t(action));
+    button.disabled=backupBusy||!model||!folder.supported&&!folder.name;
+    el('account-folder-name').textContent=folder.name??t('accountFolderNone');
+    el('account-folder-name').title=folder.name??'';
+    el('account-folder-status').textContent=backupError??(!folder.supported&&!folder.name?t('accountFolderUnsupported'):folder.state==='mounted'?t('accountFolderMounted'):folder.state==='permission'?t('accountFolderPermission'):folder.state==='error'?t('accountFolderError'):'');
+  }
+  function dialog(title,description,action,confirm){
+    if(backupDialog)return;
+    const model=storageModel(),id=identity()?.id;
+    if(!model||!id)return;
+    const d=document.createElement('dialog');backupDialog=d;d.className='account-backup-dialog';
+    d.innerHTML='<div class="row"><strong class="grow">'+esc(t(title))+'</strong>'+UI.iconButton('close',t('close'),{extra:'data-backup-close'})+'</div><p>'+esc(t(description))+'</p>'+
+      '<div class="row"><span class="grow"></span>'+UI.iconButton('check',t(action),{extra:'data-backup-confirm'})+'</div>';
+    const close=()=>d.close();
+    d.addEventListener('close',()=>{if(backupDialog===d)backupDialog=null;d.remove();},{once:true});
+    d.querySelector('[data-backup-close]').onclick=close;
+    d.querySelector('[data-backup-confirm]').onclick=()=>{
+      if(storageModel()!==model||identity()?.id!==id){close();return;}
+      // Start permission/picker directly inside the gesture, before any await.
+      runBackup(confirm,model,close,title!=='accountForceSync');
+    };
+    document.body.append(d);d.showModal();
+  }
+  function runBackup(work,model=storageModel(),done=()=>{},notify=true){
+    if(!model||backupBusy)return;
+    backupBusy=true;backupError=null;paintBackup();
+    let pending;
+    try{pending=work(model);}catch(e){pending=Promise.reject(e);}
+    Promise.resolve(pending).then(()=>{if(notify&&storageModel()===model)onStorageChanged(model);}).catch(e=>{
+      if(storageModel()===model&&e.name!=='AbortError')backupError=e.code??t('accountFolderError');
+    }).finally(()=>{backupBusy=false;done();paintBackup();});
+  }
+  function folderPermissionLost(){dialog('accountFolderRestore','accountFolderNotice','accountFolderRestore',m=>m.restoreFolderPermission());}
+  function forcePreview(){
+    dialog('accountForceSync','accountForceWarning','accountForceReview',async m=>{
+      // No destructive request until the backend exposes a verified account-wide
+      // atomic overwrite + branch-purge contract. Never substitute ordinary sync.
+      const plan=await m.previewForceSync();
+      forceNotice=t('accountForceUnavailable')+' · '+t('accountForceStats').replace('{same}',plan.same).replace('{changed}',plan.changed).replace('{upload}',plan.upload).replace('{unloaded}',plan.unloaded);
+    });
   }
   function paintSync(){
     if(!visible)return;
@@ -168,7 +226,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     document.body.classList.toggle('account-data-open',visible);
     toolbar.inert=shell.inert=visible;host.hidden=!visible;
     if(visible){
-      previousFocus=document.activeElement;active='permission';start=end='';principal=null;billOpen=false;cleanupOpen=false;
+      previousFocus=document.activeElement;active='permission';start=end='';principal=null;billOpen=false;cleanupOpen=false;backupOpen=false;
       markup();refresh();host.querySelector('.account-data-back').focus({preventScroll:true});
     }else{
       resetRemote();snapshot=null;rows=null;principal=null;host.replaceChildren();
@@ -191,9 +249,20 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     const action=e.target.closest('[data-account-action]')?.dataset.accountAction;
     if(action==='back')back();
     else if(action==='reset'){start=end='';el('account-start').value=el('account-end').value='';updateBills();}
-    else if(action==='download'&&rows?.length)downloadLocal(new Blob([tokenCsv(rows)],{type:'text/csv;charset=utf-8'}),'ClusterCode-Token-'+(start||'all')+'_'+(end||'all')+'.csv');
+    else if(action==='force')forcePreview();
+    else if(action==='folder'){
+      const model=storageModel(),folder=model?.folderStatus?.();
+      if(folder?.state==='permission')folderPermissionLost();
+      else if(folder?.state==='mounted')runBackup(m=>m.unmountFolder(),model);
+      else runBackup(m=>m.mountFolder(),model);
+    }
+    else if(action==='download' &&rows?.length)downloadLocal(new Blob([tokenCsv(rows)],{type:'text/csv;charset=utf-8'}),'ClusterCode-Token-'+(start||'all')+'_'+(end||'all')+'.csv');
   });
   host.addEventListener('change',e=>{
+    if(e.target.id==='account-cloud-sync'){
+      const enabled=e.target.checked;
+      runBackup(m=>m.setCloudEnabled(enabled));return;
+    }
     if(e.target.id==='account-lru'){
       const id=identity()?.id;if(!setLru||!id||remote?.identityId!==id||lruJob||request?.id===id)return;
       const enabled=e.target.checked,controller=new AbortController(),job={controller};lruJob=job;lruFailed=false;refresh();
@@ -207,5 +276,5 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   });
   window.addEventListener('popstate',syncRoute);
   window.addEventListener('hashchange',syncRoute);
-  return {open,back,syncRoute,refresh,syncChanged,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;cleanupOpen=el('account-cleanup').open;markup();refresh();}}};
+  return {open,back,syncRoute,refresh,syncChanged,folderPermissionLost,closeStorageDialog:()=>backupDialog?.close(),isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;cleanupOpen=el('account-cleanup').open;backupOpen=el('account-backup').open;markup();refresh();}}};
 }

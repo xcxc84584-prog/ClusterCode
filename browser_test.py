@@ -1101,6 +1101,16 @@ def verify_account_data(browser):
             assert not lru["enabled"]
             assert cleanup.evaluate("el=>el.open"),"Toggle refresh must preserve expanded card"
             assert cleanup.evaluate("el=>el.scrollWidth<=el.clientWidth")
+            backup=page.locator("#account-backup")
+            expect(backup).to_be_visible()
+            assert not backup.evaluate("el=>el.open")
+            backup.locator("summary").click()
+            for selector in ["#account-cloud-sync","#account-force","#account-folder-button"]:
+                expect(backup.locator(selector)).to_be_visible()
+            assert backup.evaluate("el=>el.scrollWidth<=el.clientWidth")
+            assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).width")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).width")
+            assert page.locator("#account-lru").evaluate("el=>getComputedStyle(el).borderRadius")==page.locator("#account-cloud-sync").evaluate("el=>getComputedStyle(el).borderRadius")
+            assert page.locator("#account-cloud-sync").bounding_box()["y"]<page.locator("#account-force").bounding_box()["y"]<page.locator("#account-folder-button").bounding_box()["y"]
         page.locator('[data-account-tab="usage"]').click()
         expect(page.locator("#account-usage")).to_be_visible()
         expect(page.locator("#account-lru")).to_be_hidden()

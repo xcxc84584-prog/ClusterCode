@@ -135,6 +135,12 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
       });
 
       resolve({
+        storagePreferencesGet:()=>get('metadata','storage:preferences'),
+        storagePreferencesPatch:patch=>transact(['metadata'],'readwrite',async s=>{
+          const store=s('metadata'),key='storage:preferences';
+          const next={...await request(store.get(key)),...patch};
+          await request(store.put(next,key));return next;
+        }),
         close:()=>db.close(),
         get,
         entries,
@@ -469,6 +475,11 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
             const checkedRooms=new Set();
             for(const [key,value] of changes){
               if(value===null)continue;
+              const parts=key.split('/');
+              if(await request(metaStore.get('erased-path:'+key)))throw Object.assign(Error('Path was permanently erased'),{code:'PATH_ERASED'});
+              for(let i=1;i<parts.length;i++){
+                if(await request(metaStore.get('erased-path:'+parts.slice(0,i).join('/')+'/')))throw Object.assign(Error('Path was permanently erased'),{code:'PATH_ERASED'});
+              }
               const [kind,room]=key.split('/');
               if((kind!=='chat'&&kind!=='agents')||!room||checkedRooms.has(room))continue;
               checkedRooms.add(room);
@@ -545,6 +556,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
             // Tombstones also cover already-absent records (hash=null in the
             // journal). Delete by the authorized key range in this same transaction.
             for(const selector of eraseRecordSelectors){
+              metaStore.put(true,'erased-path:'+selector);
               const prefix='outbox:record:'+selector;
               if(!selector.endsWith('/'))metaStore.delete(prefix);
               else await new Promise((ok,no)=>{

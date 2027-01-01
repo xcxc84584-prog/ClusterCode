@@ -56,13 +56,15 @@ function makeMemoryTrans(){
       if(s==='versions')return versions.get(k);
       return metaStore.get(k);
     },
+    async storagePreferencesGet(){return metaStore.get('storage:preferences');},
+    async storagePreferencesPatch(patch){const next={...metaStore.get('storage:preferences'),...patch};metaStore.set('storage:preferences',next);return next;},
     async getMany(s,ks){return ks.map(k=>(s==='values'?values:blobs).get(k));},
     async put(s,k,v){if(s==='metadata')metaStore.set(k,structuredClone(v));},
     async remove(s,k){if(s==='metadata')metaStore.delete(k);},
     async fileDagGet(p){return structuredClone(fileDag.get(p)??null);},
     async fileDagList({after=null,limit=200}={}){
       const keys=[...fileDag.keys()].sort().filter(k=>after===null||k>after).slice(0,limit);
-      return keys.map(k=>[k,structuredClone(fileDag.get(k))]);
+      return keys.map(k=>({path:k,dag:structuredClone(fileDag.get(k))}));
     },
     async devicePointerGet(p){return structuredClone(devPtr.get(p)??null);},
     async devicePointerList({after=null,limit=200}={}){
@@ -108,6 +110,8 @@ function makeMemoryTrans(){
         if(upd.pointer===null)devPtr.delete(k);
         else if(upd.pointer!==undefined)devPtr.set(k,structuredClone(upd.pointer));
       }
+      for(const sel of p.eraseRecordSelectors??[])metaStore.set('erased-path:'+sel,true);
+      for(const room of p.erasedRooms??[])metaStore.set('erased-room:'+room,true);
       for(const sel of p.eraseFileMeta??[]){
         if(sel.endsWith('/')){
           for(const k of [...fileDag.keys()])if(k.startsWith(sel))fileDag.delete(k);
@@ -900,3 +904,143 @@ test('P1-04: single VP retryable TIMEOUT isolates failure so sibling VPs complet
   }finally{await sync.close();await local.close();}
 });
 
+
+// PRD 41+: exercise the portable storage provider without depending on a
+// machine-specific directory picker in CI. The real IDB browser path remains
+// covered by the separate Chromium suite.
+function testDirectory(name='backup'){
+  const entries=new Map(),stats={writes:0};
+  let permission='granted',requested=0;
+  const missing=()=>new DOMException('missing','NotFoundError');
+  function directory(dirName,map){
+    return {kind:'directory',name:dirName,
+      async queryPermission(){return permission;},
+      async requestPermission(){requested++;return permission;},
+      async getDirectoryHandle(n,{create=false}={}){
+        if(!map.has(n)){if(!create)throw missing();map.set(n,directory(n,new Map()));}
+        const x=map.get(n);if(x.kind!=='directory')throw Error('not directory');return x;
+      },
+      async getFileHandle(n,{create=false}={}){
+        if(!map.has(n)){
+          if(!create)throw missing();
+          let blob=new Blob();
+          map.set(n,{kind:'file',async getFile(){return blob;},async createWritable(){
+            let next;return {async write(v){next=new Blob([v]);},async close(){blob=next;stats.writes++;},async abort(){}};
+          }});
+        }
+        return map.get(n);
+      },
+      async *entries(){yield*map.entries();},async *keys(){yield*map.keys();},
+      async removeEntry(n){map.delete(n);}
+    };
+  }
+  return {handle:directory(name,entries),stats,setPermission(p){permission=p;},requested:()=>requested};
+}
+
+test('portable folder preserves binary versions and rejects another authenticated account',async()=>{
+  const {openFolderStore}=await import('./client/data/folder-store.mjs');
+  const {prepareValue}=await import('./client/data/version.mjs');
+  const disk=testDirectory(),account=userA.id;
+  const store=await openFolderStore(disk.handle,account,{create:true});
+  const value={file:new File(['binary'],'test.md',{type:'text/markdown',lastModified:1})};
+  const hash=(await prepareValue(value)).hash,id=await sha(new TextEncoder().encode('folder-rev'));
+  const v=await store.prepare(id,value,hash);
+  await store.save({format:1,path:'chat/a/files/b',head:id,versions:[v]});
+  const store2=await openFolderStore(disk.handle,account,{expectedId:store.storageId});
+  assert.equal(await (await store2.value((await store2.manifest('chat/a/files/b')).versions[0])).file.text(),'binary');
+  await assert.rejects(openFolderStore(disk.handle,userB.id,{create:true}),/FOLDER_ACCOUNT_MISMATCH/);
+  await assert.rejects(openFolderStore(disk.handle,account,{expectedId:'wrong'}),/FOLDER_ID_MISMATCH/);
+  await store2.erase('chat/a/files/b');assert.equal(await store2.gcPending(),true);
+  await store2.collectGarbage();assert.equal(await store2.gcPending(),false);
+  assert.equal((await store2.manifest('chat/a/files/b')).erased,true);
+  await assert.rejects(store2.value(v),/CORRUPT_VALUE/);
+});
+
+test('Folder moved between device models: local Main wins, repeat mount does not multiply branches, recovery prompt is one-shot',async()=>{
+  const {createFolderSync}=await import('./client/model/folder-sync.mjs');
+  const disk=testDirectory(),memA=makeMemoryTrans(),memB=makeMemoryTrans(),signals=[];
+  const policy=()=>({...runtimePolicyDefaults,localFlushMs:60000});
+  const a=await createLocalStorageModel('folder-a',{openTrans:memA.openTrans,policy});
+  const b=await createLocalStorageModel('folder-b',{openTrans:memB.openTrans,policy});
+  const fa=createFolderSync(userA.id,a,{pick:async()=>disk.handle,policy});
+  const fb=createFolderSync(userA.id,b,{pick:async()=>disk.handle,policy});
+  let restored;
+  try{
+    a.stage('chat/a/messages/m',{text:'from A'});await a.flush();
+    await fa.attach();await fa.sync();assert.equal(fa.status().state,'mounted');await fa.close();
+    b.stage('chat/a/messages/m',{text:'from B'});await b.flush();
+    await fb.attach();await fb.sync();
+    assert.equal(fb.status().state,'mounted');
+    assert.equal((await b.readRecord('chat/a/messages/m')).value.text,'from B');
+    const first=(await b.fileBranches('chat/a/messages/m')).branches.length;
+    assert.ok(first>=2);
+    const writes=disk.stats.writes;
+    await fb.sync();assert.equal((await b.fileBranches('chat/a/messages/m')).branches.length,first);
+    assert.equal(disk.stats.writes,writes);
+    await fb.close();
+    disk.setPermission('denied');
+    restored=createFolderSync(userA.id,b,{policy,onState:s=>signals.push(s)});
+    await restored.restore();await restored.restore();
+    assert.equal(restored.status().state,'permission');
+    assert.equal(signals.filter(s=>s.needsPrompt).length,1);
+    disk.setPermission('granted');await restored.authorize();
+    assert.equal(restored.status().state,'mounted');assert.equal(disk.requested(),1);
+    await restored.detach();assert.equal(restored.status().state,'unmounted');
+    assert.equal((await b.storagePreferencesGet()).folder,null);
+  }finally{await fa.close();await fb.close();await restored?.close();await a.close();await b.close();}
+});
+
+test('paused cloud sync retains the local outbox across model restart and performs no automatic requests',async()=>{
+  const {createChatStorage}=await import('./client/model/chat-storage.mjs');
+  const mem=makeMemoryTrans();let requests=0;
+  const fetcher=async()=>{requests++;throw Error('network should not be reached');};
+  const opts={cloudEnabled:true,openTrans:mem.openTrans,fetcher,policy:()=>({...runtimePolicyDefaults,localFlushMs:60000})};
+  let model=await createChatStorage(userA.id,opts);
+  try{
+    await model.setCloudEnabled(false);
+    model.stage('agents/a',{id:'a',name:'a'});model.stage('chat/a/messages/one',{id:'one',text:'offline'});await model.flush();
+    assert.equal((await model.recordOutbox()).length,2);await model.close();
+    const before=requests;
+    model=await createChatStorage(userA.id,opts);
+    assert.equal(model.cloudEnabled(),false);
+    assert.equal((await model.readRecord('chat/a/messages/one')).value.text,'offline');
+    assert.equal((await model.recordOutbox()).length,2);
+    await model.syncDirectoryFromCloud({page(){throw Error('unexpected cloud read');}});
+    assert.equal(requests,before);
+  }finally{await model.close();}
+});
+
+test('force preview distinguishes unmaterialized remote files from tombstones and makes no mutation',async()=>{
+  const {previewForceSync}=await import('./client/model/force-sync-plan.mjs');
+  const hash='a'.repeat(64),index=new Map([['chat/a/messages/same',hash],['chat/a/messages/deleted',null],['chat/a/messages/new',hash]]);
+  const local={async flush(){},async inspect(){return {generation:3,pending:0,writing:0};},async folderIndex(){return index;}};
+  let reads=0;
+  const cloud={async page(_,options){reads++;assert.ok(options.generation===null||options.generation===7);return {generation:7,items:['same','deleted','unknown'].map(x=>({path:'chat/a/messages/'+x})),nextCursor:null};},async head(path){return {head:{contentHash:hash,tombstone:false}};}};
+  const plan=await previewForceSync(local,cloud);
+  assert.deepEqual([plan.same,plan.changed,plan.upload,plan.unloaded],[1,1,1,1]);
+  assert.equal(plan.canCommit,false);assert.equal(reads,2);
+});
+
+test('cold Folder mount discovers directory first and imports only requested room plus attachments',async()=>{
+  const {createFolderSync}=await import('./client/model/folder-sync.mjs');
+  const disk=testDirectory(),memA=makeMemoryTrans(),memB=makeMemoryTrans();
+  const policy=()=>({...runtimePolicyDefaults,localFlushMs:60000});
+  const a=await createLocalStorageModel('folder-source',{openTrans:memA.openTrans,policy});
+  const b=await createLocalStorageModel('folder-target',{openTrans:memB.openTrans,policy});
+  const fa=createFolderSync(userA.id,a,{pick:async()=>disk.handle,policy});
+  const fb=createFolderSync(userA.id,b,{pick:async()=>disk.handle,policy});
+  try{
+    for(const room of ['a','b']){
+      a.stage('agents/'+room,{id:room,name:room});
+      a.stage('chat/'+room+'/files/f',{id:'f',file:new File([room],'file.md')});
+      a.stage('chat/'+room+'/messages/m',{id:'m',text:room,files:['f']});
+    }
+    await a.flush();await fa.attach();await fa.sync();await fa.close();
+    await fb.attach();await fb.sync({prefix:'agents/',pull:true});
+    assert.equal((await b.readIndex()).size,2);
+    await fb.sync({prefix:'chat/a/',pull:true});
+    assert.equal((await b.readRecord('chat/a/messages/m')).value.text,'a');
+    assert.equal(await (await b.readRecord('chat/a/files/f')).value.file.text(),'a');
+    assert.equal((await b.readRecord('chat/b/messages/m')).hash,null);
+  }finally{await fa.close();await fb.close();await a.close();await b.close();}
+});

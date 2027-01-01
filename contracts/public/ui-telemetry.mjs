@@ -1,7 +1,7 @@
 // Only these event names may cross the untrusted browser boundary. The server
 // never accepts client principal IDs, free-form messages, request data or tokens.
 export const uiTelemetryEvents=Object.freeze([
-  'storage.read','storage.backup.download','storage.backup.recover',
+  'storage.read','storage.folder.sync','storage.backup.download','storage.backup.recover',
   'storage.sync.write','storage.sync.push','storage.sync.pull','storage.sync.observe',
   'storage.window.load','storage.index.sync','storage.outbox.flush','storage.conflict.preserved',
   'storage.delete.preview','storage.delete.committed','storage.lru.reclaimed',
