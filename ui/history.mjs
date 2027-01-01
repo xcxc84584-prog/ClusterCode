@@ -5,6 +5,14 @@ import { createVirtualList } from './virtual-list.mjs';
 export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename }) {
   let ref = false, query = '', managing = false, target = null, press = null, suppress = false, editing = null;
   const selected = new Set();
+  let visible = null, deleting = false;
+  // A storage operation can outlive its modal (navigation, sign-out, etc.).
+  // Never reopen or replace another panel when it finishes.
+  function view(stage) {
+    const owner = {stage}; visible = owner;
+    UI.onModalDispose(() => { if (visible === owner) visible = null; });
+    return owner;
+  }
   const text = key => t(key).replace('{n}', String(selected.size));
   const normalize = value => value.normalize('NFKC').trim().toLowerCase();
   let sorted = [], filtered = [], filteredIds = new Set(), virtual, savedTop = 0;
@@ -126,6 +134,7 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
         '<div class="history-actions">' + UI.choice(t('historyCancelSelection'), 'historyCancel') +
         '<button class="choice history-danger" id="historyCommit" data-act="historyConfirm">' + esc(t('historyDelete')) + '</button></div></div>' :
         ref ? '' : '<p class="history-hint">' + esc(t('historyHint')) + '</p>'),false,'modal-stage-history-list');
+    view('list');
     virtual?.dispose();
     virtual = createVirtualList($('#historyRows'), $('#results'), 50);
     $('#filter').value = query;
@@ -151,26 +160,28 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
     list();
   }
   function manage(id) {
-    if (!filteredIds.has(id)) return;
+    if (deleting || !filteredIds.has(id)) return;
     savedTop = $('#results').scrollTop;
     editing=null;target = id;
     UI.modal(UI.title(t('historyManage'), '', 'historyBack') +
       UI.item('rename', t('renameAgent'), 'historyRename') +
       UI.item('trash', t('historyDelete'), 'historyBegin') +
       UI.choice(t('cancel'), 'historyBack'),false,'modal-stage-history-manage');
+    view('manage');
   }
   function begin() {
-    if (!target) return;
+    if (deleting || !target) return;
     managing = true; selected.clear(); selected.add(target);
     list();
   }
   function confirm() {
-    if (!managing || !selected.size) return;
+    if (deleting || !managing || !selected.size) return;
     savedTop = $('#results').scrollTop;
     UI.modal(UI.title(t('historyConfirm'), '', 'historyBack') +
       '<p class="history-confirm-text">' + esc(text('historyDeleteText')) + '</p><div class="history-actions">' +
       UI.choice(t('cancel'), 'historyBack') + '<button class="choice history-danger" data-act="historyDelete">' +
       esc(t('historyConfirm')) + '</button></div>',false,'modal-stage-history-confirm');
+    view('confirm');
     $('[data-act=historyBack]')?.focus({preventScroll:true});
   }
   const actions = {
@@ -195,13 +206,34 @@ export function createHistoryUI({ interactions, rooms, L, t, dot, remove, rename
     },
     historyCancel() { managing = false; selected.clear(); list(); },
     historyConfirm: confirm,
-    historyDelete() {
-      if (!managing || !selected.size) return;
-      remove([...selected]);
-      savedTop = 0;
-      readRooms();
-      managing = false; selected.clear(); target = null;
-      list();
+    async historyDelete() {
+      if (deleting || !managing || !selected.size || visible?.stage !== 'confirm') return;
+      const owner = visible, ids = [...selected];
+      deleting = true;
+      const button = $('[data-act=historyDelete]');
+      if(button)button.disabled = true;
+      for(const control of document.querySelectorAll?.('[data-act=historyBack]')??[])control.disabled = true;
+      let removed = false;
+      try { removed = (await remove(ids)) === true; }
+      catch { removed = false; }
+      finally { deleting = false; }
+      if (visible === owner) {
+        if (!removed) {
+          // Keep the same confirmed selection for a retry after a storage error.
+          if(button)button.disabled = false;
+          for(const control of document.querySelectorAll?.('[data-act=historyBack]')??[])control.disabled = false;
+          return;
+        }
+        savedTop = 0;
+        readRooms();
+        managing = false; selected.clear(); target = null;
+        list();
+      } else if (removed && visible?.stage === 'list') {
+        // The user reopened history during the operation; refresh only it.
+        readRooms();
+        ids.forEach(id=>selected.delete(id));
+        update();
+      }
     }
   };
   return { open, actions };

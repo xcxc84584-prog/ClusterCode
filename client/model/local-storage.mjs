@@ -13,7 +13,7 @@ const safeBranch=()=> 'branch-'+crypto.randomUUID();
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
 export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},onMountChange=()=>{},fileSession,resumeSession=false,clock}={}){
  const it=await openTrans(scope);
- const folder=createLocalFolder(it,{onChange:state=>{onMountChange(state);if(state.status==='mounted'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
+ const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{onMountChange(state);if(state.status==='mounted'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
  it.setBlockSource?.({read:folder.readBlock,write:folder.writeBlock});
  const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
  const cache={status:()=>it.cacheStatus(),capacity:value=>it.setCapacity(value),evict:bytes=>it.evict(bytes),cleanIdle:(days,options)=>it.cleanIdle(days,options),async enforce(){const state=await it.cacheStatus();if(state.capacity!==null&&state.localBytes>state.capacity)try{await it.evict(state.localBytes-state.capacity);}catch{}return it.cacheStatus();}};
@@ -24,6 +24,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  if(channel)channel.onmessage=({data})=>{
   if(data?.kind==='status-query'){channel.postMessage({kind:'status-reply',query:data.query,writerId,state,pending:pending.size,writing});return;}
   if(data?.kind==='status-reply'){statusQueries.get(data.query)?.set(data.writerId,{state:data.state,pending:data.pending,writing:data.writing});return;}
+  if(data?.kind==='mount-change'){void folder.check().catch(()=>{});return;}
   if(data?.kind==='managed-change'){documents.receive(data.path);return;}
   if(data?.kind==='managed-head'&&base===data.previous&&!drain){base=data.head;return;}
   if(data?.kind==='head'||data?.kind==='managed-head'||data==='changed')try{onExternalChange(data);}catch{}

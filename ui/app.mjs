@@ -444,8 +444,8 @@ export function mountApp({
     if(needsRoom(agentId)){const id=agentId,scope=storageEpoch;storageReady=false;render();void ensureRoom(id).then(ok=>{if(scope===storageEpoch&&id===agentId){storageReady=ok;render();}});return;}render();
   }
   async function deleteHistory(ids) {
-    const removed=new Set(ids),scope=storageEpoch,model=localStorageModel;if(persist&&!storageReady)return;
-    const keys=model?await prepareRoomDeletion(removed):[];if(!keys||scope!==storageEpoch||model!==localStorageModel)return;
+    const removed=new Set(ids),scope=storageEpoch,model=localStorageModel;if(persist&&!model){toast(t('batchFailed'));return false;}
+    const keys=model?await prepareRoomDeletion(removed):[];if(!keys||scope!==storageEpoch||model!==localStorageModel){if(scope===storageEpoch)toast(t('batchFailed'));return false;}
     model?.stageDeletes(keys);
     const activeRemoved=removed.has(agentId);
     const deletedAgents = new Set();
@@ -464,8 +464,15 @@ export function mountApp({
     }
     if (deletedAgents.size) agents.remove(deletedAgents);
     if(activeRemoved)restoreCurrent();else renderSide();
+    // A history confirmation is complete only after its staged record/agent
+    // deletions commit. Failed transactions keep their pending batch for retry.
+    try { if(model)await model.flush(); }
+    catch (error) { if(scope===storageEpoch){storageError=error?.code??error?.name??'ERROR';storageNotice();toast(t('batchFailed'));}return false; }
+    if(scope!==storageEpoch||model!==localStorageModel)return false;
+    if(!storageReady&&current()&&needsRoom(agentId))restoreCurrent();
     logger.emit('chat.history.deleted', {count:removed.size});
     toast(t('historyDeleted'));
+    return true;
   }
   function renameAgent(id,name) {
     const a=agents.get(id);if(!a)return;
@@ -1121,13 +1128,22 @@ export function mountApp({
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
       },onEvent:(event,details)=>logger.emit(event,{},details),onMountChange:()=>{if(epoch===storageEpoch)accountData.refreshMount();}});
-      const recovered=await model.hydrateIndex();const initialId=recovered.agents[0]?.id??null;const firstRoom=await model.hydrateRoom(initialId);
+      const recovered=await model.hydrateIndex();let initialId=recovered.agents[0]?.id??null,firstRoom,missingRoom=null;
+      try{firstRoom=await model.hydrateRoom(initialId);}catch(error){
+        // An unavailable external attachment must not lock out account settings
+        // or overwrite the unloaded room. Keep its index and open a fresh room.
+        if(!['MOUNT_REQUIRED','MOUNT_PERMISSION_REQUIRED','MOUNT_DATA_MISSING','MOUNT_CHANGED','MOUNT_IDENTITY_MISMATCH','HASH_MISMATCH','NotFoundError','TypeMismatchError'].includes(typeof error.code==='string'?error.code:error.name))throw error;
+        missingRoom=typeof error.code==='string'?error.code:error.name;initialId=null;
+        if(!recovered.roomIndex.has(null))firstRoom={messages:new Map(),drafts:[]};
+      }
       if(epoch!==storageEpoch||authEnabled&&(auth.getIdentity()?.id!==scope||auth.isBlocked())){await model.close();return;}
       localStorageModel=model;
       agents=createAgentIndex(recovered.agents,{onChange:agentChanged});
       rooms=createRoomStore({onChange:roomChanged});
-      persistedRooms=recovered.roomIndex;loadedRooms=new Set([initialId]);roomLoads=new Map();importRoom(firstRoom);
-      agentId=initialId;
+      persistedRooms=recovered.roomIndex;loadedRooms=new Set();roomLoads=new Map();
+      if(firstRoom){loadedRooms.add(initialId);importRoom(firstRoom);agentId=initialId;}
+      else{agentId=emptyRoom().id;loadedRooms.add(agentId);}
+      if(missingRoom)storageError=missingRoom;
       storageReady=true;render();accountData.refresh();void model.documents.autoCommit().catch(()=>{});void model.maintain().catch(()=>{});void checkLocalFolder();
     }catch(error){if(model&&model!==localStorageModel)await model.close().catch(()=>{});if(epoch===storageEpoch){console.warn('Local storage initialization failed',error?.code??error?.name);storageReady=false;localStorageModel=null;const input=$('#draft');if(input)input.disabled=true;storageError=error?.code??error?.name??'ERROR';storageNotice();logger.emit('storage.read',{}, {outcome:'failed'});}}
     finally{hydrating=false;if(epoch!==storageEpoch&&auth.getIdentity()&&!auth.isBlocked())void initializeStorage();}
