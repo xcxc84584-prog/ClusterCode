@@ -349,6 +349,33 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       return first(await sql`SELECT cc_storage_commit_branch(${owner}::uuid,${id}::uuid,${deviceId??null},${hash}) AS result`)?.result;
     },
 
+    async forcePrepare(owner,id,device,token,generation,entries,ttl,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_force_prepare(${owner}::uuid,${id}::uuid,${device},${token},${generation}::bigint,${JSON.stringify(entries)}::jsonb,${ttl}::integer) AS result`)?.result;
+    },
+    async forceStage(owner,plan,device,token,b,ctx){
+      const sql=sqlFor(ctx);
+      return status(await sql`SELECT cc_storage_force_stage(${owner}::uuid,${plan}::uuid,${device},${token},${b.id}::uuid,${b.path},${b.revision},${b.expected},${b.hash},${b.size},${b.recordOrder}::bigint,${b.tombstone},${b.contentHash},${JSON.stringify(b.dependencies)}::jsonb) AS state`);
+    },
+    async forceReady(owner,plan,id,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_force_ready(${owner}::uuid,${plan}::uuid,${id}::uuid) AS ready`)?.ready;
+    },
+    async forceAbort(owner,plan,device,token,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_force_abort(${owner}::uuid,${plan}::uuid,${device},${token}) AS result`)?.result;
+    },
+    async forcePrune(limit,hours,ctx){
+      const sql=sqlFor(ctx);
+      return (await sql`DELETE FROM cc_storage_force_plan WHERE id IN (
+        SELECT id FROM cc_storage_force_plan WHERE expires_at<now() AND (result IS NULL OR expires_at<now()-make_interval(hours=>${hours}::integer))
+        ORDER BY expires_at LIMIT ${limit}) RETURNING id`).length;
+    },
+    async forceCommit(owner,plan,device,token,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_force_commit(${owner}::uuid,${plan}::uuid,${device},${token}) AS result`)?.result;
+    },
+
     async resolvePointer(owner,deviceId,path,tokenHash=null,actorRole='user',ctx=undefined){
       const realCtx=tokenHash&&typeof tokenHash==='object'?tokenHash:(actorRole&&typeof actorRole==='object'?actorRole:ctx);
       const hash=typeof tokenHash==='string'?tokenHash:null;
@@ -643,7 +670,7 @@ export function createShardedStorageStore(shards){
     'usage','page','find','roomErased','lru','reserve','commit','cancel','release',
     'publishManifest','readManifest','listManifestHistory','listBlockHistory','findBackupMaterial','createRestorePlan','readRestorePlan','restoreArchive','touchLru','planLru','reclaimLru',
     'registerDevice','revokeDevice','listDevices','listBranches','archiveBranch','latestRevision','reserveBranch','commitBranch',
-    'resolvePointer','readAccountIntent','planPointerOp','commitPointerOp','ackPointerOps','pointerOpStatus','pointerOpCancel','purgeExpiredDeleted',
+    'forcePrepare','forceStage','forceReady','forceCommit','forceAbort','resolvePointer','readAccountIntent','planPointerOp','commitPointerOp','ackPointerOps','pointerOpStatus','pointerOpCancel','purgeExpiredDeleted',
     'createDeletePlan','commitDelete','ackDelete',
     'authorizeDirect','getDirect','finalizeDirect','releaseDirectQuota',
     'jobCreate','jobStatus','jobList','jobCancel'
@@ -661,6 +688,10 @@ export function createShardedStorageStore(shards){
     },
     async purgeDue(limit,ctx){
       const counts=await Promise.all(shards.map(s=>s.purgeDue(Math.max(1,Math.floor(limit/shards.length)),ctx)));
+      return counts.reduce((n,v)=>n+v,0);
+    },
+    async forcePrune(limit,hours,ctx){
+      const counts=await Promise.all(shards.map(s=>s.forcePrune(Math.max(1,Math.floor(limit/shards.length)),hours,ctx)));
       return counts.reduce((n,v)=>n+v,0);
     },
     async pruneAborted(hours,ctx){

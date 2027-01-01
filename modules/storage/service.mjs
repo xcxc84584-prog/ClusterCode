@@ -326,6 +326,7 @@ export function createStorageService({
       if(typeof store?.pruneAborted==='function'){
         const hours=getPolicy().storageReplayHorizonHours??defaults.storageReplayHorizonHours;
         prunedAborted=await db(s=>s.pruneAborted(hours,ctx),ctx);
+        if(typeof store.forcePrune==='function')await db(s=>s.forcePrune(limit,hours,ctx),ctx);
         if(typeof store.ensureOrphanJob==='function')await db(s=>s.ensureOrphanJob(hours,ctx),ctx);
       }
       const purged=typeof store?.purgeDue==='function'?await db(s=>s.purgeDue(limit,ctx),ctx):0;
@@ -433,7 +434,45 @@ export function createStorageService({
       },ctx);
     },
 
-    'storage.block.commit':async({path,id,expected=null,hash,bytes,recordOrder=null,branchId=null,deviceId=null,tombstone=false,contentHash=null,dependencyRefs=[],crudOp=null},ctx)=>{
+    'storage.force.prepare':async({deviceId,generation,entries},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId),token=await tokenHashOf(ctx.deviceToken??null);
+      if(!dev||!token||!Number.isSafeInteger(generation)||generation<0||!entries||typeof entries!=='object'||Array.isArray(entries))
+        fail('INVALID_REQUEST','Invalid force preview');
+      const paths=Object.entries(entries);
+      if(!paths.length||paths.length>storageProtocol.maxBulkPaths)fail('INVALID_REQUEST','Force preview exceeds bounded file count');
+      for(const [path,hash] of paths){
+        if(storagePath('vp/'+path)!==path||!/^(agents\/[^/]+|chat\/[^/]+\/(draft|(?:files|messages)\/[^/]+))$/.test(path)
+          ||hash!==null&&!isStorageHash(hash))fail('INVALID_REQUEST','Invalid force file entry');
+      }
+      return withFairness(owner,async()=>{
+        const result=await db(s=>s.forcePrepare(owner,crypto.randomUUID(),dev,token,generation,entries,getPolicy().storagePointerPlanSeconds,ctx),ctx);
+        if(result?.state!=='preview')fail(result?.state??'STORAGE_UNAVAILABLE','Force preview rejected');
+        return result;
+      },ctx);
+    },
+    'storage.force.abort':async({deviceId,plan},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId),token=await tokenHashOf(ctx.deviceToken??null);
+      if(!dev||!token||!uuidPattern.test(plan??''))fail('INVALID_REQUEST','Invalid force abort');
+      return withFairness(owner,async()=>{
+        const result=await db(s=>s.forceAbort(owner,plan,dev,token,ctx),ctx);
+        if(!['cancelled','committed'].includes(result?.state))fail(result?.state??'STORAGE_UNAVAILABLE','Force abort rejected');
+        return result;
+      },ctx);
+    },
+    'storage.force.commit':async({deviceId,plan},ctx)=>{
+      const {owner}=await requireAccess(ctx);
+      const dev=normalizeDeviceId(deviceId),token=await tokenHashOf(ctx.deviceToken??null);
+      if(!dev||!token||!uuidPattern.test(plan??''))fail('INVALID_REQUEST','Invalid force confirmation');
+      return withFairness(owner,async()=>{
+        const result=await db(s=>s.forceCommit(owner,plan,dev,token,ctx),ctx);
+        if(result?.state!=='committed')fail(result?.state??'STORAGE_UNAVAILABLE','Force confirmation rejected');
+        return result;
+      },ctx);
+    },
+
+    'storage.block.commit':async({path,id,expected=null,hash,bytes,recordOrder=null,branchId=null,deviceId=null,tombstone=false,contentHash=null,dependencyRefs=[],crudOp=null,forcePlan=null},ctx)=>{
       const {owner,usage}=await requireAccess(ctx);
       return withFairness(owner,async()=>{
         const rel=storagePath(path);
@@ -462,6 +501,38 @@ export function createStorageService({
         const store=await resolveMetadata(ctx);
         const row={path:rel,id,expected,hash,revision,size:bytes.length,recordOrder,branchId:branch,tombstone:Boolean(tombstone),contentHash,dependencyRefs,crudOp};
         const doBranch=useBranch&&typeof store?.reserveBranch==='function'&&typeof store?.commitBranch==='function';
+        if(forcePlan!==null){
+          const token=await tokenHashOf(ctx.deviceToken??null);
+          if(!uuidPattern.test(forcePlan)||!dev||!token||branch!=='main'||!store?.forceStage)fail('INVALID_REQUEST','Invalid force stage');
+          const dependencies=[];
+          if(!rel.includes('/.parts/')){
+            let descriptor;
+            try{descriptor=JSON.parse(new TextDecoder().decode(bytes));}catch{fail('INVALID_REQUEST','Invalid record descriptor');}
+            if(descriptor?.version!==1||Boolean(descriptor.deleted)!==Boolean(tombstone)
+              ||(!tombstone&&descriptor.recordHash!==contentHash))fail('INVALID_REQUEST','Descriptor mismatch');
+            if(!tombstone){
+              if(descriptor.data!==undefined&&await sha256Hex(JSON.stringify(descriptor.data))!==contentHash)fail('CORRUPT_BLOCK','Record hash mismatch');
+              if(!Array.isArray(descriptor.blobs)||((descriptor.data===undefined)===(!descriptor.parts?.length)))fail('INVALID_REQUEST','Incomplete record descriptor');
+              for(const parts of [descriptor.parts??[],...descriptor.blobs.map(b=>b.parts)]){
+                if(!Array.isArray(parts))fail('INVALID_REQUEST','Invalid chunk list');
+                for(const item of parts){
+                  const path=storagePath(item.path);
+                  if(!path.startsWith(rel+'/.parts/')||!isStorageHash(item.hash)||!Number.isInteger(item.size)||item.size<1||item.size>storageProtocol.blockBytes)
+                    fail('INVALID_REQUEST','Invalid chunk dependency');
+                  dependencies.push({path,hash:item.hash,size:item.size});
+                }
+              }
+            }
+          }
+          const state=await db(s=>s.forceStage(owner,forcePlan,dev,token,{...row,dependencies},ctx),ctx);
+          if(!['reserved','OPERATION_PENDING'].includes(state))fail(state??'STORAGE_UNAVAILABLE','Force stage rejected');
+          await objectStore(o=>o.put(blockKey(owner,id),bytes),ctx);
+          const verified=await objectStore(o=>o.get(blockKey(owner,id),bytes.length),ctx);
+          if(!verified||verified.byteLength!==bytes.length||await sha256Hex(verified)!==hash)fail('CORRUPT_BLOCK','Force stage verification failed');
+          if(!await db(s=>s.forceReady(owner,forcePlan,id,ctx),ctx))fail('STALE_FORCE_PLAN','Force stage expired');
+          return {state:'staged',revision};
+        }
+
         let state=await db(s=>doBranch?s.reserveBranch(owner,row,ctx):s.reserve(owner,row,ctx),ctx);
         if(state==='QUOTA_EXCEEDED'){
           await handleQuotaWithLru(owner,usage,bytes.length,ctx);

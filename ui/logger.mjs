@@ -43,6 +43,7 @@ const specs = {
   'storage.backup.recover':['storage','info',{}],
   'storage.read':['storage','info',{}],
   'storage.folder.sync':['storage','info',{}],
+  'storage.force.commit':['storage','info',{}],
   'version.snapshot':['version','info',{}],
   'version.branch':['version','info',{}],
   'version.verify':['version','info',{}],

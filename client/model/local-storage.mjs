@@ -577,11 +577,12 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     return next;
   },
   // Atomic single-transaction settlement of file DAG, Device Pointer, and conditional outbox ACK (P0-03).
-  async settleSyncedRecord(vp,entry,{deviceId=null,branchId='main',cloudRevision=null,cloudGeneration=null,accountIntentGeneration=null,createLocalBranch=false,signal}={}){
+  async settleSyncedRecord(vp,entry,{deviceId=null,branchId='main',cloudRevision=null,cloudGeneration=null,accountIntentGeneration=null,createLocalBranch=false,expectedHash=undefined,signal}={}){
     signal?.throwIfAborted();
     const key=normVP(vp);
     for(let attempt=0;attempt<4;attempt++){
-      const {meta}=await it.state({metadataOnly:true,signal});
+      const {meta,refs}=await it.state({metadataOnly:expectedHash===undefined,keys:[key],signal});
+      if(expectedHash!==undefined&&(refs.get(key)??null)!==expectedHash)throw error('STALE_FORCE_PLAN');
       const existingDag=it.fileDagGet?await it.fileDagGet(key):null;
       const existingPtr=it.devicePointerGet?await it.devicePointerGet(key):null;
       const dag=existingDag?structuredClone(existingDag):{path:key,branches:{},nodes:{}};

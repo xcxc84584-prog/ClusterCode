@@ -1,7 +1,7 @@
 import {createCloudStorageClient} from './cloud-storage.mjs';
-import {createRecordSync} from './record-sync.mjs';
+import {createRecordSync,storageDeviceId} from './record-sync.mjs';
 import {createFolderSync} from './folder-sync.mjs';
-import {previewForceSync} from './force-sync-plan.mjs';
+import {previewForceSync,confirmForceSync,settleForceSync} from './force-sync-plan.mjs';
 import {createLocalStorageModel} from './local-storage.mjs';
 import {createVirtualPathResolver} from '../../contracts/public/storage-apis.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
@@ -50,6 +50,18 @@ export async function createChatStorage(scope,options={}){
     if(data?.kind==='folder')void folder?.restore().then(()=>folder.schedule()).catch(()=>{});
   };
   await startCloud();
+  async function forceClient(signal){
+    const saved=await local.deviceIdentityGet();
+    const deviceId=options.deviceId??saved?.deviceId??storageDeviceId(scope);
+    if(!deviceId)throw Error('DEVICE_UNAUTHORIZED');
+    if(saved?.revoked)throw Error('DEVICE_REVOKED');
+    const cloud=createCloudStorageClient({identityId:scope,fetcher:options.fetcher,deviceId,deviceToken:saved?.deviceId===deviceId?saved.deviceToken:null});
+    const registration=await cloud.registerDevice(deviceId,{deviceToken:saved?.deviceId===deviceId?saved.deviceToken:null,signal});
+    const deviceToken=registration.deviceToken??saved?.deviceToken;
+    if(!deviceToken)throw Error('DEVICE_UNAUTHORIZED');
+    await local.deviceIdentityPut({deviceId,deviceToken,registeredSeq:registration.registeredSeq??0,revoked:false});
+    return {cloud,deviceId};
+  }
   const stage=local.stage;
   let cachedAgents=[];
 
@@ -354,9 +366,32 @@ export async function createChatStorage(scope,options={}){
       try{return (await createCloudStorageClient({identityId:scope,fetcher:options.fetcher}).head('virtual path/'+roomPath(id)+'/')).erased===true;}catch{return false;}
     },
     permanentErase:async(...args)=>{const result=await local.permanentErase(...args);folder?.schedule();return result;},
-    previewForceSync:({signal}={})=>{
+    previewForceSync:async({signal}={})=>{
       if(!cloudEligible||closed)throw Error('CAPABILITY_UNAVAILABLE');
-      return previewForceSync(local,createCloudStorageClient({identityId:scope,fetcher:options.fetcher}),{signal});
+      const {cloud,deviceId}=await forceClient(signal);
+      return previewForceSync(local,cloud,{deviceId,signal});
+    },
+    confirmForceSync:(plan,{signal,onProgress}={})=>{
+      if(!cloudEligible||closed)throw Error('CAPABILITY_UNAVAILABLE');
+      const task=transition.catch(()=>{}).then(async()=>{
+        const old=recordSync;recordSync=null;await old?.close();
+        try{
+          const {cloud,deviceId}=await forceClient(signal);
+          const started=Date.now();
+          try{
+            const result=await confirmForceSync(local,cloud,plan,{deviceId,signal,onProgress});
+            options.onEvent?.('storage.force.commit',{outcome:'ok',durationMs:Date.now()-started});
+            return await settleForceSync(local,cloud,plan,result,deviceId).catch(()=>({...result,localPending:true}));
+          }catch(e){
+            // Abort is idempotent; if the final response was lost it reports the committed result.
+            const result=await cloud.abortForce(deviceId,plan.serverPlan).catch(()=>null);
+            if(result?.state==='committed')return await settleForceSync(local,cloud,plan,result,deviceId).catch(()=>({...result,localPending:true}));
+            options.onEvent?.('storage.force.commit',{outcome:'failed',durationMs:Date.now()-started});
+            throw e;
+          }
+        }finally{await startCloud();}
+      });
+      transition=task;return task;
     },
     cloudEnabled:()=>cloudEnabled,
     setCloudEnabled,

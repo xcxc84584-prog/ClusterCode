@@ -144,12 +144,12 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     el('account-folder-name').title=folder.name??'';
     el('account-folder-status').textContent=backupError??(!folder.supported&&!folder.name?t('accountFolderUnsupported'):folder.state==='mounted'?t('accountFolderMounted'):folder.state==='permission'?t('accountFolderPermission'):folder.state==='error'?t('accountFolderError'):'');
   }
-  function dialog(title,description,action,confirm){
+  function dialog(title,description,action,confirm,details=''){
     if(backupDialog)return;
     const model=storageModel(),id=identity()?.id;
     if(!model||!id)return;
     const d=document.createElement('dialog');backupDialog=d;d.className='account-backup-dialog';
-    d.innerHTML='<div class="row"><strong class="grow">'+esc(t(title))+'</strong>'+UI.iconButton('close',t('close'),{extra:'data-backup-close'})+'</div><p>'+esc(t(description))+'</p>'+
+    d.innerHTML='<div class="row"><strong class="grow">'+esc(t(title))+'</strong>'+UI.iconButton('close',t('close'),{extra:'data-backup-close'})+'</div><p>'+esc(t(description))+'</p>'+(details?'<p>'+esc(details)+'</p>':'')+
       '<div class="row"><span class="grow"></span>'+UI.iconButton('check',t(action),{extra:'data-backup-confirm'})+'</div>';
     const close=()=>d.close();
     d.addEventListener('close',()=>{if(backupDialog===d)backupDialog=null;d.remove();},{once:true});
@@ -157,27 +157,42 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     d.querySelector('[data-backup-confirm]').onclick=()=>{
       if(storageModel()!==model||identity()?.id!==id){close();return;}
       // Start permission/picker directly inside the gesture, before any await.
-      runBackup(confirm,model,close,title!=='accountForceSync');
+      runBackup(confirm,model,close,title!=='accountForceSync',title==='accountForceSync');
     };
     document.body.append(d);d.showModal();
   }
-  function runBackup(work,model=storageModel(),done=()=>{},notify=true){
+  function runBackup(work,model=storageModel(),done=()=>{},notify=true,force=false){
     if(!model||backupBusy)return;
     backupBusy=true;backupError=null;paintBackup();
     let pending;
     try{pending=work(model);}catch(e){pending=Promise.reject(e);}
     Promise.resolve(pending).then(()=>{if(notify&&storageModel()===model)onStorageChanged(model);}).catch(e=>{
-      if(storageModel()===model&&e.name!=='AbortError')backupError=e.code??t('accountFolderError');
+      if(storageModel()===model&&e.name!=='AbortError'){
+        if(force)forceNotice=e.code??t('accountForceUnavailable');
+        else backupError=e.code??t('accountFolderError');
+      }
     }).finally(()=>{backupBusy=false;done();paintBackup();});
   }
   function folderPermissionLost(){dialog('accountFolderRestore','accountFolderNotice','accountFolderRestore',m=>m.restoreFolderPermission());}
   function forcePreview(){
-    dialog('accountForceSync','accountForceWarning','accountForceReview',async m=>{
-      // No destructive request until the backend exposes a verified account-wide
-      // atomic overwrite + branch-purge contract. Never substitute ordinary sync.
+    const model=storageModel();
+    forceNotice=t('accountForceReview');
+    runBackup(async m=>{
       const plan=await m.previewForceSync();
-      forceNotice=t('accountForceUnavailable')+' · '+t('accountForceStats').replace('{same}',plan.same).replace('{changed}',plan.changed).replace('{upload}',plan.upload).replace('{unloaded}',plan.unloaded);
-    });
+      if(storageModel()!==m)return;
+      const stats=t('accountForceStats').replace('{same}',plan.same).replace('{changed}',plan.changed)
+        .replace('{upload}',plan.upload).replace('{unloaded}',plan.unloaded);
+      forceNotice=stats;
+      if(!plan.canCommit){forceNotice=t('accountForceUnavailable')+' · '+stats;return;}
+      dialog('accountForceSync','accountForceWarning','accountForceSync',async current=>{
+        const result=await current.confirmForceSync(plan,{onProgress:({done,total})=>{
+          if(storageModel()===current){forceNotice=t('accountForceSync')+' · '+done+'/'+total;paintBackup();}
+        }});
+        if(storageModel()!==current)return;
+        forceNotice=(result.jobId?t('accountForceCleaning'):t('accountSyncComplete'))+' · '+stats+(result.localPending?' · '+t('accountSyncQueued'):'');
+        onStorageChanged(current);
+      },stats+' · '+t('accountForceBranches').replace('{n}',plan.branches));
+    },model,()=>{},false,true);
   }
   function paintSync(){
     if(!visible)return;

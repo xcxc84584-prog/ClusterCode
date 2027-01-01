@@ -84,6 +84,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
               contentHash:req.headers.get('X-CC-Content-Hash')||null,
               dependencyRefs,
               crudOp:req.headers.get('X-CC-Crud-Op')||null,
+              forcePlan:req.headers.get('X-CC-Force-Plan')||null,
               bytes
             },sc));
           }
@@ -115,6 +116,9 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
               'device/revoke':['storage.device.revoke',4096],
               'device/list':['storage.device.list',4096],
               'file/branches':['storage.file.branches',8192],
+              'force/prepare':['storage.force.prepare',storageProtocol.blockBytes],
+              'force/commit':['storage.force.commit',4096],
+              'force/abort':['storage.force.abort',4096],
               'file/branch/archive':['storage.file.branch.archive',8192],
               'file/latest':['storage.file.latest',8192],
               'pointer/get':['storage.pointer.get',8192],
@@ -147,7 +151,7 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
             DEVICE_UNREGISTERED:403,DEVICE_UNAUTHORIZED:403,
             QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,ALREADY_EXISTS:409,
             OPERATION_PENDING:409,OPERATION_EXPIRED:409,INDEX_SNAPSHOT_EXPIRED:409,
-            STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,STALE_POINTER_PLAN:409,
+            STALE_FORCE_PLAN:409,FORCE_UNLOADED_BRANCHES:409,STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,STALE_POINTER_PLAN:409,
             UNKNOWN_DELETE_PLAN:404,UNKNOWN_POINTER_PLAN:404,NOT_CANCELLABLE:409,
             AMBIGUOUS_PATH:409,MISSING_BLOCK:409,REFERENCED_BLOCK:409,PATH_ERASED:410,
             NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503,OUTCOME_UNKNOWN:409,TIMEOUT:408,CANCELLED:408,

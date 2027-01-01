@@ -14,6 +14,26 @@ const fail=code=>Object.assign(Error(code),{code});
 const encode=v=>new TextEncoder().encode(JSON.stringify(v));
 const decode=b=>JSON.parse(new TextDecoder().decode(b));
 
+export async function buildRecordDescriptor(key,entry,row,order,{signal,storeChunks}){
+  let descriptor={version:1,deleted:row.value===null};
+  if(row.value!==null){
+    const prepared=await prepareValue(row.value,{signal});
+    if(prepared.hash!==entry.hash)throw fail('CORRUPT_VALUE');
+    const data=encode(prepared.data);
+    descriptor={version:1,recordHash:prepared.hash,data:prepared.data,blobs:[]};
+    if(data.length>storageProtocol.blockBytes/2){
+      delete descriptor.data;
+      descriptor.parts=await storeChunks(entry.path,new Blob([data]),prepared.hash);
+    }
+    for(const [hash,blob] of prepared.blobs)descriptor.blobs.push({hash,parts:await storeChunks(entry.path,blob,hash)});
+    const chronology=row.value.timestamp??row.value.persistOrder;
+    if(key.includes('/messages/')&&Number.isSafeInteger(chronology))order=chronology;
+  }
+  const bytes=encode(descriptor);
+  if(bytes.length>storageProtocol.blockBytes)throw fail('INVALID_BLOCK');
+  return {descriptor,bytes,blockHash:await sha256(bytes),order};
+}
+
 export function storageDeviceId(owner=null){
   try{
     const key=owner?'cc.storage.device.'+owner:'cc.storage.device';
@@ -128,24 +148,8 @@ export async function createRecordSync(owner,local,{
     onEvent('storage.sync.dedup',{outcome:'ok',durationMs:0});
   }
 
-  async function buildDescriptorAndBytes(key,entry,row,order){
-    let descriptor={version:1,deleted:row.value===null};
-    if(row.value!==null){
-      const prepared=await prepareValue(row.value,{signal});
-      if(prepared.hash!==entry.hash)throw fail('CORRUPT_VALUE');
-      const data=encode(prepared.data);
-      descriptor={version:1,recordHash:prepared.hash,data:prepared.data,blobs:[]};
-      if(data.length>storageProtocol.blockBytes/2){
-        delete descriptor.data;
-        descriptor.parts=await storeChunks(entry.path,new Blob([data]),prepared.hash);
-      }
-      for(const [hash,blob] of prepared.blobs)descriptor.blobs.push({hash,parts:await storeChunks(entry.path,blob,hash)});
-      const chronology=row.value.timestamp??row.value.persistOrder;
-      if(key.includes('/messages/')&&Number.isSafeInteger(chronology))order=chronology;
-    }
-    const bytes=encode(descriptor);
-    if(bytes.length>storageProtocol.blockBytes)throw fail('INVALID_BLOCK');
-    return {descriptor,bytes,blockHash:await sha256(bytes),order};
+  function buildDescriptorAndBytes(key,entry,row,order){
+    return buildRecordDescriptor(key,entry,row,order,{signal,storeChunks});
   }
 
   function isSameCanonical(head,isTombstone,contentHash,blockHash=null){

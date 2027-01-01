@@ -158,15 +158,21 @@ or production mutation is authorized by this commit.
   detached external copy is outside the system's control.
 - The read-only Force Sync comparison checks IndexedDB and cloud index generations.
   An unloaded remote VP is neither a local deletion nor eligible for deletion.
-  Equal canonical hashes skip payload transfer. The UI explicitly reports
-  FORCE_SYNC_CONTRACT_UNAVAILABLE; it never substitutes ordinary sync, archive,
-  or file deletion for strong sync. PRD 58–59 are **not complete**. Current cloud
-  APIs only expose branch archive/recover and irreversible path erasure (which
-  fences the whole VP). A safe future backend operation needs a durable plan,
-  immutable staged revisions, atomic CAS of all affected heads/branches, quota
-  and shared-reference accounting, pointer-intent fencing, and durable object
-  cleanup. It must be tested on disposable PostgreSQL and a multi-device fixture
-  before the destructive button is enabled.
+  Migration 011 adds an account/device-bound force plan, immutable invisible
+  reservations, object verification, atomic head publication and side-branch
+  invalidation, account pointer intents, and a durable bulk-delete checkpoint.
+  Equal canonical hashes skip record transfer; changed records stage attachment
+  chunks before descriptors. Confirmation is explicit and checks both local
+  generation and server generation/pointer sequence. Unloaded remote main
+  records remain untouched; unloaded side branches and referenced side blocks
+  block the operation rather than destroy unverified data. Abort expires staged
+  reservations; commit replay returns the original outcome. Physical cleanup
+  is asynchronous and uses replay tombstones until the job and retention
+  horizon finish. The current transaction is bounded to the existing
+  `storageProtocol.maxBulkPaths` (256 materialized records); larger accounts
+  fail closed rather than silently partially prune. Immutable chunk histories
+  that cannot be proved exclusively owned by a removed branch are retained.
+  Existing Folder copies and local conflict history are not deleted.
 - Diagnosis (current device): `storage backup status` reports the cloud preference,
   Folder memory and permission status without leaking a handle, token or filename.
   User-level browser capability only; admin CLI cannot grant OS permissions.
@@ -182,5 +188,6 @@ or production mutation is authorized by this commit.
 R01–R15 review: reuses IDB, canonical value encoding and per-file conflict
 preservation, uses no network for Folder sync, serializes Folder work with Web
 Locks when supported and does not queue whole-file payloads in memory. Full
-Folder large-volume benchmark, account-bound encryption, atomic force-sync
-finalization and real multi-device/OS permission verification remain open.
+Folder large-volume benchmark, account-bound encryption, PostgreSQL 011 CI,
+large-account streaming force plans, and real multi-device/OS permission
+verification remain acceptance gates. No live migration or deployment is authorized.

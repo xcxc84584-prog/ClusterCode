@@ -1044,3 +1044,53 @@ test('cold Folder mount discovers directory first and imports only requested roo
     assert.equal((await b.readRecord('chat/b/messages/m')).hash,null);
   }finally{await fa.close();await fb.close();await a.close();await b.close();}
 });
+
+test('force commit stages only changed records and verified chunks; final confirm is last',async()=>{
+  const {previewForceSync,confirmForceSync}=await import('./client/model/force-sync-plan.mjs');
+  const {prepareValue}=await import('./client/data/version.mjs');
+  const val={id:'f',file:new File([new Uint8Array(1024*1024+7)],'large.bin')};
+  const hash=(await prepareValue(val)).hash, same='a'.repeat(64);
+  const path='chat/a/files/f',samePath='agents/a',unknown='chat/b/messages/m';
+  const index=new Map([[path,hash],[samePath,same]]);
+  let generation=5, commits=[],prepared=false;
+  const local={async flush(){},async inspect(){return {generation,pending:0,writing:0};},async folderIndex(){return index;},async readRecord(key){assert.equal(key,path);return {hash,value:val};}};
+  const cloud={
+    async page(){return {generation:9,items:[{path:samePath},{path:unknown}],nextCursor:null};},
+    async head(p){assert.ok(p.includes('/.parts/'));return {head:null};},
+    async prepareForce(dev,gen,entries){
+      assert.equal(dev,'dev-a');assert.equal(gen,9);assert.deepEqual(entries,Object.fromEntries(index));prepared=true;
+      return {state:'preview',plan:'plan-a',branches:1,entries:{[path]:{hash,expected:null,same:false},[samePath]:{hash:same,expected:'old',same:true}}};
+    },
+    async commit(p,bytes,opts){assert.equal(opts.forcePlan,'plan-a');commits.push({p,bytes,opts});return {state:'staged'};},
+    async commitForce(dev,plan){assert.equal(dev,'dev-a');assert.equal(plan,'plan-a');assert.equal(commits.length,3);return {state:'committed'};}
+  };
+  const plan=await previewForceSync(local,cloud,{deviceId:'dev-a'});
+  assert.ok(prepared);assert.equal(plan.unloaded,1);assert.equal(plan.same,1);assert.equal(commits.length,0);
+  await confirmForceSync(local,cloud,plan,{deviceId:'dev-a'});
+  assert.ok(commits[0].p.includes('/.parts/'));assert.ok(commits[1].p.includes('/.parts/'));assert.equal(commits[2].p,'virtual path/'+path);
+  assert.equal(commits[2].opts.contentHash,hash);
+  generation++;await assert.rejects(confirmForceSync(local,cloud,plan,{deviceId:'dev-a'}),{code:'STALE_FORCE_PLAN'});
+  assert.equal(commits.length,3);
+});
+
+test('force confirmation refuses to publish when IndexedDB changes during staging',async()=>{
+  const {confirmForceSync}=await import('./client/model/force-sync-plan.mjs');
+  const {prepareValue}=await import('./client/data/version.mjs');
+  const value={text:'before'},hash=(await prepareValue(value)).hash,path='chat/a/messages/m';
+  let generation=2,published=false;
+  const local={async flush(){},async inspect(){return {generation,pending:0,writing:0};},async folderIndex(){return new Map([[path,hash]]);},async readRecord(){return {hash,value};}};
+  const cloud={async commit(){generation++;return {state:'staged'};},async commitForce(){published=true;}};
+  await assert.rejects(confirmForceSync(local,cloud,{canCommit:true,serverPlan:'p',localGeneration:2,entries:{[path]:{hash,expected:null,same:false}}},{deviceId:'dev-a'}),{code:'STALE_FORCE_PLAN'});
+  assert.equal(published,false);
+});
+
+test('force source settlement never ACKs a locally changed record',async()=>{
+  const {settleForceSync}=await import('./client/model/force-sync-plan.mjs');
+  const a='agents/a',b='agents/b',hash='a'.repeat(64);
+  const local={async recordOutbox(){return [{path:'virtual path/'+a,hash,token:'a'}];},
+    async settleSyncedRecord(path,entry,opts){assert.equal(opts.expectedHash,hash);if(path===b)throw Error('STALE_FORCE_PLAN');assert.equal(entry.token,'a');}};
+  let acks=[];
+  const cloud={async ackPointerOps(_,rows){acks.push(...rows);}};
+  const result=await settleForceSync(local,cloud,{entries:{[a]:{hash},[b]:{hash}}},{state:'committed',pointers:{[a]:{revision:'r1',generation:4,opId:'o1'},[b]:{revision:'r2',generation:5,opId:'o2'}}},'dev-a');
+  assert.equal(result.localPending,true);assert.deepEqual(acks.map(a=>a.opId),['o1']);
+});

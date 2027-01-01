@@ -118,6 +118,10 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,de
     revokeDevice:(deviceId,{accountId=null,signal}={})=>json('device/revoke',{deviceId,...(accountId?{accountId}:{})},signal),
     listDevices:({accountId=null,signal}={})=>json('device/list',{...(accountId?{accountId}:{})},signal),
 
+    prepareForce:(deviceId,generation,entries,{signal}={})=>json('force/prepare',{deviceId,generation,entries},signal,{deviceId}),
+    commitForce:(deviceId,plan,{signal}={})=>json('force/commit',{deviceId,plan},signal,{deviceId}),
+    abortForce:(deviceId,plan,{signal}={})=>json('force/abort',{deviceId,plan},signal,{deviceId}),
+
     listBranches:(path,{includeArchived=false,accountId=null,signal}={})=>{
       storagePath(path,{allowTimestamp:true});
       return json('file/branches',{path,includeArchived,...(accountId?{accountId}:{})},signal);
@@ -162,7 +166,7 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,de
     jobList:(limit=20,{signal}={})=>json('jobs?limit='+encodeURIComponent(String(limit)),undefined,signal),
     jobCancel:(id,{signal}={})=>json('jobs/cancel',{id},signal),
 
-    async commit(path,bytes,{expected=null,id=crypto.randomUUID(),recordOrder=null,branchId=null,deviceId=null,tombstone=false,contentHash=null,dependencyRefs=null,crudOp=null,signal}={}){
+    async commit(path,bytes,{expected=null,id=crypto.randomUUID(),recordOrder=null,branchId=null,deviceId=null,tombstone=false,contentHash=null,dependencyRefs=null,crudOp=null,forcePlan=null,signal}={}){
       storagePath(path);
       if(!(bytes instanceof Uint8Array)||bytes.byteLength>storageProtocol.blockBytes||!bytes.byteLength){
         throw Error('Invalid block');
@@ -182,7 +186,8 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId,de
         ...(tombstone?{'X-CC-Tombstone':'1'}:{}),
         ...(contentHash?{'X-CC-Content-Hash':contentHash}:{}),
         ...(dependencyRefs?.length?{'X-CC-Dependencies':JSON.stringify(dependencyRefs)}:{}),
-        ...(crudOp?{'X-CC-Crud-Op':crudOp}:{})
+        ...(crudOp?{'X-CC-Crud-Op':crudOp}:{}),
+        ...(forcePlan?{'X-CC-Force-Plan':forcePlan}:{})
       };
       return request('block',{
         method:'POST',credentials:'same-origin',cache:'no-store',headers,body:bytes,signal
