@@ -1,5 +1,6 @@
 // Relational adapter boundary. No arbitrary endpoint, SQL, hidden write retry,
 // or global fanout. Placement and health algorithms are composed by the host.
+import {admissionUntil,edgeAdmissionLeaseMs} from '../../contracts/admission.mjs';
 import {fail} from '../../contracts/primitives.mjs';
 import {ADMIN_ID,uuid} from '../../contracts/public/diagnosis-policy.mjs';
 const controlOps=['policy','configure','runtimeGet','runtimeConfigure','taskClaim','taskSave','taskStatus'];
@@ -13,7 +14,7 @@ function locator(op,a){
  const owner=a.owner??a.principalId??a.user??(op==='visitor'&&a.create?a.id:null)??null,admin=a.role==='admin'||a.principalType==='admin'||owner===ADMIN_ID;
  return {operation:op,owner,admin,hash:a.hash??null,oldHash:a.oldHash??null,stateHash:a.stateHash??null,issuer:a.issuer??null,subject:a.subject??null,id:a.id??null,kind:a.kind??null,create:a.create??false};
 }
-export function createIdentityRouter({placement,routing,directory,global,policy,now=Date.now}){
+export function createIdentityRouter({placement,routing,directory,global,policy,now=Date.now,edge=false}){
  const groups=placement.groups(),multi=groups.length>1;
  // A multi-authority profile must inject durable, versioned credential lookup
  // and global maintenance/aggregation. No production multi-shard toggle exists.
@@ -21,25 +22,37 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
  if(groups.some(g=>all.some(op=>typeof g.primary.store[op]!=='function')))fail('INVALID_ADAPTER','Identity primary is missing a required operation.');
  for(const g of groups)for(const n of g.replicas)if(!n.verified||[...readOps].some(op=>typeof n.store[op]!=='function'))fail('REPLICA_UNVERIFIED','Replica must be verified against its group primary.');
  const replicas=new Map(groups.flatMap(g=>g.replicas.map(n=>[n.id,n])));
- const adapter={},halfOpen=new Set();
+ const adapter={},halfOpen=new Map();
+ const reject=(cause,message)=>{throw Object.assign(Error(message),{code:'BACKPRESSURE',admissionCause:cause});};
+ function recovery(id){const r=halfOpen.get(id);if(r&&r.until<=now()){halfOpen.delete(id);return null;}return r;}
  function activePolicy(p){routing.configure({...routing.config(),maxActive:p.identityNodeMaxActive,healthMaxAge:p.identityReplicaHealthMs,maxFailures:p.identityBreakerFailures,breakerMs:p.identityBreakerCooldownMs});}
  activePolicy(policy());
  async function run(n,op,args,ctx){
   if(ctx.signal?.aborted)fail('CANCELLED','Request cancelled before database operation.');
   const state=routing.state(n.id);
-  if(state.active>=policy().identityNodeMaxActive||state.until>now()||halfOpen.has(n.id))fail('BACKPRESSURE','Identity node saturated or circuit open.');
+  if(state.until>now())reject('IDENTITY_CIRCUIT_OPEN','Identity node circuit open.');
+  if(recovery(n.id))reject('IDENTITY_HALF_OPEN','Identity recovery probe already active.');
+  if(state.active>=policy().identityNodeMaxActive)reject('IDENTITY_NODE_LIMIT','Identity node saturated.');
   if(typeof n.store[op]!=='function')fail('CAPABILITY_UNAVAILABLE','Identity provider operation unavailable.');
   const recovering=state.until>0;
-  if(recovering){if(state.active>0)fail('BACKPRESSURE','Waiting for earlier database operations before recovery.');halfOpen.add(n.id);}
+  let probe=null;
+  if(recovering){if(state.active>0)reject('IDENTITY_RECOVERY_DRAIN','Waiting for earlier database operations before recovery.');probe={until:edge?admissionUntil(now,edgeAdmissionLeaseMs,ctx.deadlineAt):Infinity};halfOpen.set(n.id,probe);}
   const expected=new Set(['INVALID_REQUEST','INVALID_VALUE','PERMISSION_DENIED','INVALID_IDENTITY','REVISION_CONFLICT','BACKPRESSURE','CANCELLED','UNKNOWN_TASK','UNKNOWN_SHARD','STALE_RESET_PLAN','UNKNOWN_RESET_JOB']);
   try{
-   const result=await routing.run(n,async()=>{try{return {value:await n.store[op](args,ctx)};}catch(error){if(ctx.signal?.aborted||expected.has(error.code))return {error};throw error;}},{neutral:r=>ctx.signal?.aborted||['BACKPRESSURE','CANCELLED'].includes(r.error?.code)});
+   const result=await routing.run(n,async()=>{
+    // A fresh, read-only authority probe proves recovery before an edge
+    // mutation. Never replay the old mutation or fail over to another authority.
+    if(edge&&recovering)await n.store.policy({},ctx);
+    if(ctx.signal?.aborted||Number.isFinite(ctx.deadlineAt)&&now()>=ctx.deadlineAt)fail('CANCELLED','Identity deadline reached before execution.');
+    try{return {value:await n.store[op](args,ctx)};}catch(error){if(ctx.signal?.aborted||expected.has(error.code))return {error};throw error;}
+   },{neutral:r=>ctx.signal?.aborted||['BACKPRESSURE','CANCELLED'].includes(r.error?.code),
+      neutralError:error=>!(edge&&recovering)&&(edge&&ctx.admissionLane==='normal'||/^(22|23|42)[0-9A-Z]{3}$|^(40001|40P01|55P03)$/.test(error.code??'')),ctx,limit:policy().identityNodeMaxActive});
    // Domain outcomes prove the transport answered; a cancelled invocation does
    // not prove recovery. A late success cannot close a circuit opened later.
    if(!ctx.signal?.aborted&&(!result.error||!['BACKPRESSURE','CANCELLED'].includes(result.error.code))&&(recovering||routing.state(n.id).until===0)){if(n.role==='primary')routing.health(n.id,{});else if(recovering)routing.recovered(n.id);}
    if(result.error)throw result.error;
    return result.value;
-  }finally{if(recovering)halfOpen.delete(n.id);}
+  }finally{if(probe&&halfOpen.get(n.id)===probe)halfOpen.delete(n.id);}
  }
  function globalRead(op,a){return readOps.has(op)&&!a.user;}
  async function choose(op,a,ctx){
@@ -78,7 +91,7 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
   return run(group.primary,op,op==='login'&&multi?{...args,id:group.principalId,expectedPrincipalId:group.principalId}:args,ctx);
  };
  adapter.setRuntimePolicy=p=>{activePolicy(p);for(const g of groups)for(const n of [g.primary,...g.replicas])n.store.setRuntimePolicy?.(p);};
- adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',writeFailover:'external-fenced-promotion-required',singlePointsOfFailure:groups.map(g=>g.primary.id),observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id),circuit:halfOpen.has(n.id)?'half-open':routing.state(n.id).until>now()?'open':routing.state(n.id).until>0?'recovery-ready':'closed'})))});
+ adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',writeFailover:'external-fenced-promotion-required',singlePointsOfFailure:groups.map(g=>g.primary.id),observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id),circuit:recovery(n.id)?'half-open':routing.state(n.id).until>now()?'open':routing.state(n.id).until>0?'recovery-ready':'closed'})))});
  adapter.identityPlan=args=>placement.plan(args);
  // Host-only provider observations (never caller assertions). Unknown/stale lag
  // cannot admit a replica. Primary remains pinned even if saturated/unavailable.

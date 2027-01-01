@@ -1,14 +1,17 @@
 import {randomUUID} from 'node:crypto';
 import {fail} from '../contracts/primitives.mjs';
+import {edgeAdmissionLeaseMs,createAdmission,reservedAdmission} from '../contracts/admission.mjs';
 
 // One routing fabric per runtime; per-owner admission and failure counters.
 // Registry authorizes and supplies the exact registered handler, never callers.
-export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}){
+export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={},edge=false}){
   const ports=new Map(),stats=new Map();
   let auditErrors=0;
   let policy={...limits};
+  const chain=Symbol('fabric admission');
+  const admission=createAdmission({now,leaseMs:edge?edgeAdmissionLeaseMs:0,onExpire:owner=>{state(owner).expired++;emit({event:'fabric.permit.expired',owner,outcome:'cancelled',code:'ADMISSION_EXPIRED'});}});
   const emit=e=>{try{audit(e);}catch{auditErrors++;}};
-  function state(owner){if(!stats.has(owner))stats.set(owner,{active:0,accepted:0,completed:0,failed:0,rejected:0});return stats.get(owner);}
+  function state(owner){if(!stats.has(owner))stats.set(owner,{accepted:0,completed:0,failed:0,rejected:0,expired:0});return stats.get(owner);}
   function mount(id){
     const children=new Map(tree.children(id).map(child=>[child,mount(child)]));
     const port=(packet,index,handler,args,context)=>{
@@ -20,16 +23,24 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
       }
       const s=state(id),limit=policy[id]||Infinity;
       const principal=context.actor??context.principal;const tags=principal?.id?{principalId:principal.id,principalType:principal.role??principal.kind}:{};
-      const reject=(code,message)=>{s.rejected++;emit({...tags,event:'fabric.rejected',api:packet.id,owner:id,traceId:packet.traceId,outcome:'rejected',code});fail(code,message);};
+      const reject=(code,message)=>{s.rejected++;emit({...tags,event:'fabric.rejected',api:packet.id,owner:id,traceId:packet.traceId,outcome:'rejected',code,cause:'FABRIC_PORT_LIMIT',active:admission.active(id),limit});fail(code,message);};
       if(context.signal?.aborted)reject('CANCELLED','Request cancelled before execution.');
-      if(s.active>=limit)reject('BACKPRESSURE','Module port is saturated.');
-      s.active++;s.accepted++;
+      // Only the private, live permit of this call chain can be inherited.
+      // An independent call (even with the same Trace ID) still needs a slot.
+      const parent=context[chain]?.get(id);
+      if(parent&&!parent.permit.live())reject('CANCELLED','Parent permit expired.');
+      const critical=context.admissionLane==='identity'||['storage.job.list','storage.job.status','storage.account.usage','storage.file.delete'].includes(packet.id);
+      const borrowed=Boolean(parent&&!parent.borrowed);
+      const permit=borrowed?parent.permit:admission.acquire(id,limit,{critical,reserve:edge&&['iam','database','storage'].includes(id)?reservedAdmission(limit):0,deadlineAt:context.deadlineAt});
+      if(!permit)reject('BACKPRESSURE','Module port is saturated.');
+      if(borrowed)parent.borrowed=true;
+      const nested=new Map(context[chain]);nested.set(id,{permit,borrowed:false});s.accepted++;
       const start=now();
-      const finish=(outcome,error)=>{s.active--;s[outcome==='ok'?'completed':'failed']++;emit({...tags,event:'fabric.result',ts:new Date(now()).toISOString(),api:packet.id,owner:id,traceId:packet.traceId,outcome,durationMs:Math.max(0,now()-start),...(error?{code:error.code??'ERROR'}:{})});};
+      let finished=false;const finish=(outcome,error)=>{if(finished)return;finished=true;if(borrowed)parent.borrowed=false;else permit.release();s[outcome==='ok'?'completed':'failed']++;emit({...tags,event:'fabric.result',ts:new Date(now()).toISOString(),api:packet.id,owner:id,traceId:packet.traceId,outcome,durationMs:Math.max(0,now()-start),...(error?{code:error.code??'ERROR',cause:error.admissionCause}:{})});};
       emit({...tags,event:'fabric.request',ts:new Date(start).toISOString(),api:packet.id,owner:id,traceId:packet.traceId});
       try{
-        const result=handler(args,{...context,traceId:packet.traceId});
-        if(result&&typeof result.then==='function')return Promise.resolve(result).then(value=>{finish('ok');return value;},error=>{finish('failed',error);throw error;});
+        const result=handler(args,{...context,traceId:packet.traceId,[chain]:nested});
+        if(result&&typeof result.then==='function')return Promise.resolve(result).then(value=>{if(!permit.live()){const error=Object.assign(Error('Admission expired; reconcile operation outcome'),{code:'OUTCOME_UNKNOWN'});finish('failed',error);throw error;}finish('ok');return value;},error=>{finish('failed',error);throw error;});
         finish('ok');return result;
       }catch(error){finish('failed',error);throw error;}
     };
@@ -54,6 +65,6 @@ export function createFabric({tree,resolver,audit=()=>{},now=Date.now,limits={}}
     limits:()=>({...policy}),
     describe:()=>({topology:tree.describe(),ports:ports.size}),
     resolve:id=>resolver.resolve(id),
-    stats:()=>({ports:[...stats].map(([owner,s])=>({owner,...s,limit:policy[owner]||null})),auditErrors})
+    stats:()=>({ports:[...stats].map(([owner,s])=>({owner,...s,active:admission.active(owner),limit:policy[owner]||null})),auditErrors})
   });
 }

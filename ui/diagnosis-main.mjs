@@ -10,4 +10,4 @@ import {createVersionCLI,isLocalCommand} from '../client/model/version-cli.mjs';
 const source=document.querySelector('meta[name="cc-auth-enabled"]')?createDiagnosisClient():null;
 const config=createPublicConfig({enabled:!!source});config.start();
 const logger=createLogger();if(source)logger.setSink(createTelemetrySink());
-mountDiagnosis({source,localExecute:createVersionCLI(()=>source?source.localScope():'static-preview',{deviceId:storageDeviceId(),cloudAllowed:owner=>source?.localCloudAllowed(owner)??false,policy:()=>config.snapshot(),pickBackup,saveBackup:downloadLocal,onEvent:(event,details)=>logger.emit(event,{},details)}),isLocalCommand});
+mountDiagnosis({source,localExecute:createVersionCLI(opts=>source?source.localScope(opts):'static-preview',{deviceId:storageDeviceId(),cloudAllowed:owner=>source?.localCloudAllowed(owner)??false,policy:()=>config.snapshot(),pickBackup,saveBackup:downloadLocal,onEvent:(event,details)=>logger.emit(event,{},details)}),isLocalCommand});

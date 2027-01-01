@@ -22,11 +22,11 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
   const cloud=createCloudStorageClient({identityId:owner,fetcher});
   const sync=await createBlockSync(owner,{policy,onEvent,fetcher,openTrans,deviceId});
   const controller=new AbortController(),signal=controller.signal;
-  let active=null,timer=null,closed=false,delay=0,quotaPaused=false,reconciling=null;
+  let active=null,timer=null,closed=false,delay=0,quotaPaused=false,reconciling=null,failures=0,blockedUntil=0;
   const roomCursors=new Map();
   function schedule(ms=0){
     if(closed||timer||active)return;
-    timer=setTimeout(()=>{timer=null;void flush().catch(()=>{});},ms);
+    timer=setTimeout(()=>{timer=null;void flush().catch(()=>{});},Math.max(ms,blockedUntil-Date.now(),0));
   }
   async function storeChunks(path,blob,hash){
     const entries=[];
@@ -81,8 +81,12 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
     })().finally(()=>{reconciling=null;});
     return reconciling;
   }
-  async function flush(){
+  async function flush({manual=false}={}){
     if(active)return active;if(closed||globalThis.navigator?.onLine===false)return;
+    const cfg={...runtimePolicyDefaults,...policy()};
+    if(manual){failures=0;clearTimeout(timer);timer=null;}
+    if(Date.now()<blockedUntil){schedule(blockedUntil-Date.now());return {paused:'BACKPRESSURE'};}
+    if(failures>=cfg.storageOutboxMaxRetries&&!manual)return {paused:'RETRY_LIMIT'};
     active=(async()=>{
       const started=Date.now();
       onSyncStatus({state:'running',done:0,total:null});
@@ -90,27 +94,43 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
         await reconcile();
         if(quotaPaused){
           const usage=await cloud.usage({signal});
-          if(!usage.lruEnabled&&usage.usedBytes+usage.reservedBytes>=usage.totalBytes){delay=30000;onSyncStatus({state:'paused',code:'QUOTA_EXCEEDED'});return {paused:'QUOTA_EXCEEDED'};}
+          if(!usage.lruEnabled&&usage.usedBytes+usage.reservedBytes>=usage.totalBytes){delay=30000;failures++;onSyncStatus({state:'paused',code:'QUOTA_EXCEEDED'});return {paused:'QUOTA_EXCEEDED'};}
           quotaPaused=false;
         }
         const entries=await local.recordOutbox();
         let failed=0,done=0,lastCode=null;
-        const batch=entries.slice(0,storageProtocol.maxPage);
+        const eligible=entries.filter(e=>manual||e.state!=='terminal'&&(e.nextRunAt??0)<=Date.now());
+        const batch=eligible.slice(0,storageProtocol.maxPage);
         onSyncStatus({state:'running',done,total:entries.length});
         // Leave conflicted/unsynced journal entries durable; no false ACK.
         for(const entry of batch){
           signal.throwIfAborted();
-          try{await publish(entry);done++;onSyncStatus({state:'running',done,total:entries.length});}catch(e){failed++;lastCode=e.code??'STORAGE_UNAVAILABLE';if(e.code==='QUOTA_EXCEEDED')quotaPaused=true;onEvent('storage.outbox.flush',{outcome:'failed',durationMs:0});if(['QUOTA_EXCEEDED','CAPABILITY_UNAVAILABLE','STORAGE_UNAVAILABLE','BACKPRESSURE','PATH_ERASED'].includes(e.code))break;}
+          try{await publish(entry);done++;onSyncStatus({state:'running',done,total:entries.length});}
+          catch(e){
+            failed++;lastCode=e.code??'STORAGE_UNAVAILABLE';
+            if(e.code==='QUOTA_EXCEEDED')quotaPaused=true;
+            const attempts=(manual?0:entry.attempts??0)+1;
+            const retryable=['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','OUTCOME_UNKNOWN','TIMEOUT','QUOTA_EXCEEDED'].includes(lastCode);
+            const ms=Math.min(60000,Math.max(e.retryAfterMs??0,cfg.storageOutboxBaseMs*2**Math.min(attempts-1,6))+Math.floor(Math.random()*250));
+            await local.deferRecord?.(entry,{attempts,state:retryable&&attempts<cfg.storageOutboxMaxRetries?'retry':'terminal',lastError:lastCode,nextRunAt:Date.now()+ms});
+            if(lastCode==='BACKPRESSURE')blockedUntil=Date.now()+ms;
+            onEvent('storage.outbox.flush',{outcome:'failed',durationMs:0});
+            if(retryable||['CAPABILITY_UNAVAILABLE','PATH_ERASED'].includes(lastCode))break;
+          }
         }
-        delay=failed?Math.min(30000,Math.max(policy().storageOutboxBaseMs??1000,delay*2)):0;
+        delay=failed?Math.min(60000,Math.max(cfg.storageOutboxBaseMs,delay*2)):0;failures=0;
         onEvent('storage.outbox.flush',{outcome:failed?'failed':'ok',durationMs:Date.now()-started});
-        const pending=(await local.recordOutbox()).length;onSyncStatus(failed?{state:'paused',code:lastCode}:{state:pending?'queued':'idle',done,total:entries.length});
+        const remaining=await local.recordOutbox(),pending=remaining.length;const terminal=remaining.find(e=>e.state==='terminal');
+        onSyncStatus(failed||terminal?{state:'paused',code:lastCode??terminal.lastError??'RETRY_LIMIT'}:{state:pending?'queued':'idle',done,total:entries.length});
         return {pending,failed};
-      }catch(e){onSyncStatus({state:'paused',code:e.code??'STORAGE_UNAVAILABLE'});delay=Math.min(30000,Math.max(policy().storageOutboxBaseMs??1000,delay*2));throw e;}
+      }catch(e){failures++;onSyncStatus({state:'paused',code:e.code??'STORAGE_UNAVAILABLE'});delay=Math.min(60000,Math.max(cfg.storageOutboxBaseMs,e.retryAfterMs??0,delay*2));blockedUntil=Date.now()+delay;throw e;}
     })();
     try{return await active;}finally{
       active=null;
-      if(!closed&&(await local.recordOutbox()).length)schedule(delay||1000);
+      if(!closed&&failures<cfg.storageOutboxMaxRetries){
+        const pending=(await local.recordOutbox()).filter(e=>e.state!=='terminal');
+        if(pending.length){const earliest=pending.reduce((min,e)=>Math.min(min,e.nextRunAt??0),Infinity);schedule(Math.max(delay||1000,earliest-Date.now()));}
+      }
     }
   }
   async function readParts(path,parts){
@@ -178,7 +198,7 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
     roomCursors.set(root,{after:page.nextCursor??null});
     return {hasMore:Boolean(page.nextCursor)};
   }
-  const online=()=>schedule(0);
+  const online=()=>{failures=0;schedule(0);};
   globalThis.addEventListener?.('online',online);
   schedule(0);
   return {schedule,flush,directory,window,async close(){

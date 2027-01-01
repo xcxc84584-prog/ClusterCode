@@ -7,7 +7,7 @@ export function createStorageJobRunner({
   call,
   policy=()=>defaults,
   audit=()=>{},
-  leaseSeconds=defaults.cleanupLeaseSeconds
+  leaseSeconds=defaults.cleanupLeaseSeconds,batchSize=200
 }={}){
   return async ({maxJobs=4}={},ctx={})=>{
     const results=[];
@@ -36,7 +36,7 @@ export function createStorageJobRunner({
       };
 
       try{
-        const cp={...(job.checkpoint??{}),attempts:(job.checkpoint?.attempts??0)+1};
+        const cp={...(job.checkpoint??{}),attempts:(job.checkpoint?.attempts??0)+1};delete cp.retryAt;
         if(ctx.signal?.aborted){
           await save('paused',cp,null,'CANCELLED');
           results.push({id:job.id,kind:job.kind,state:'paused'});
@@ -60,15 +60,15 @@ export function createStorageJobRunner({
           outcome=await call('storage.lru.reclaim',{neededBytes:cp.neededBytes??0},{...ctx,actor:{id:job.principalId,type:'user'}});
         }else if(job.kind==='bulk_delete'){
           const keys=cp.deleteKeys??[];
-          const batch=keys.slice(0,200);
+          const batch=keys.slice(0,Math.max(1,Math.min(200,batchSize)));
           outcome=await call('storage.job.delete.objects',{owner:job.principalId,keys:batch},ctx);
           if(keys.length>batch.length){
             await save('paused',{...cp,deleteKeys:keys.slice(batch.length)},outcome);
             results.push({id:job.id,kind:job.kind,state:'paused'});continue;
           }
           if(cp.pendingDevices?.length){
-            await save('pending_devices',{...cp,deleteKeys:[]},outcome);
-            results.push({id:job.id,kind:job.kind,state:'pending_devices'});continue;
+            const saved=await save('pending_devices',{...cp,deleteKeys:[]},outcome);
+            results.push({id:job.id,kind:job.kind,state:saved.state});continue;
           }
         }else if(job.kind==='bulk_recover'){
           fail('UNSUPPORTED_JOB','Recovery requires verified backup material');
@@ -84,11 +84,17 @@ export function createStorageJobRunner({
           results.push({id:job.id,kind:job.kind,state:'lease_lost'});
           continue;
         }
+        let savedState='pending_verification';
         try{
-          await save(job.kind==='bulk_delete'&&code==='STORAGE_UNAVAILABLE'?'paused':'failed',job.checkpoint??{},null,code);
+          const transient=['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','OUTCOME_UNKNOWN','CANCELLED','TIMEOUT'].includes(code);
+          const attempts=(job.checkpoint?.attempts??0)+1;
+          const cp={...job.checkpoint,attempts};
+          if(transient)cp.retryAt=Date.now()+Math.min(900000,Math.max(5000,policy().storageOutboxBaseMs??1000)*2**Math.min(attempts-1,8));
+          savedState=(await save(transient?'paused':'failed',cp,null,code)).state;
         }catch{}
         try{audit({event:'storage.job.failed',outcome:'failed',kind:job.kind,jobId:job.id,code});}catch{}
-        results.push({id:job.id,kind:job.kind,state:'failed',errorCode:code});
+        results.push({id:job.id,kind:job.kind,state:savedState,errorCode:code});
+        if(['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','OUTCOME_UNKNOWN','CANCELLED','TIMEOUT'].includes(code))break;
       }
     }
     return {processed:results.length,results};

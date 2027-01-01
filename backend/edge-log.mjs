@@ -9,7 +9,7 @@ export function safeErrorEvent(event){
     const v=event[key];if(typeof v==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(v))out[key]=v;
   }
   if(/^[0-9a-f-]{36}$/i.test(event.traceId??''))out.traceId=event.traceId;
-  for(const key of ['durationMs','status'])if(Number.isFinite(event[key])&&event[key]>=0)out[key]=event[key];
+  for(const key of ['durationMs','status','active','limit'])if(Number.isFinite(event[key])&&event[key]>=0)out[key]=event[key];
   return out;
 }
 export function safeLogEvent(event){

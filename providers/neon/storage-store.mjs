@@ -2,12 +2,19 @@ import {neon} from '@neondatabase/serverless';
 import {runtimePolicyDefaults as defaults} from '../../contracts/public/iam-policy.mjs';
 
 function makeTimeoutSignal(ctx){
-  const timeout=AbortSignal.timeout(defaults.identityQueryTimeoutMs);
+  if(ctx?.signal?.aborted)throw Object.assign(Error('Storage operation cancelled'),{code:'CANCELLED'});
+  const remaining=Math.min(defaults.identityQueryTimeoutMs,ctx?.deadlineAt===undefined?Infinity:ctx.deadlineAt-Date.now());
+  if(remaining<=0)throw Object.assign(Error('Storage deadline elapsed'),{code:'CANCELLED'});
+  const timeout=AbortSignal.timeout(remaining);
   return ctx?.signal?AbortSignal.any([ctx.signal,timeout]):timeout;
 }
 
 export function createNeonStorageStore({url,sql:injectedSql}={}){
-  const sqlFor=ctx=>injectedSql??neon(url,{fetchOptions:{signal:makeTimeoutSignal(ctx)}});
+  const sqlFor=ctx=>async(...args)=>{
+    const signal=makeTimeoutSignal(ctx);
+    try{return await (injectedSql??neon(url,{fetchOptions:{signal}}))(...args);}
+    catch(error){if(signal.aborted)throw Object.assign(Error('Storage SQL outcome unknown; reconcile operation state'),{code:'OUTCOME_UNKNOWN'});throw error;}
+  };
   const first=rows=>rows[0]??null;
   const status=rows=>first(rows)?.state;
 
@@ -360,7 +367,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
             lease_until=now()+${leaseSeconds}*interval '1 second',updated_at=now()
         WHERE id=(
           SELECT id FROM cc_storage_job
-          WHERE state IN ('queued','paused') OR (state='running' AND lease_until<=now())
+          WHERE state='queued' OR (state='paused' AND CASE WHEN jsonb_typeof(checkpoint->'retryAt')='number' THEN (checkpoint->>'retryAt')::numeric<=extract(epoch FROM now())*1000 ELSE true END) OR (state='running' AND lease_until<=now())
           ORDER BY created_at ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED
@@ -373,7 +380,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       const sql=sqlFor(ctx);
       return first(await sql`
         UPDATE cc_storage_job
-        SET state=${state},revision=revision+1,
+        SET state=CASE WHEN ${state}='pending_devices' AND kind='bulk_delete' AND NOT EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.principal_id=cc_storage_job.principal_id AND t.job_id=cc_storage_job.id AND t.state='pending_devices') THEN 'completed' ELSE ${state} END,revision=revision+1,
             checkpoint=COALESCE(${checkpoint===undefined?null:JSON.stringify(checkpoint)}::jsonb,checkpoint),
             result=COALESCE(${result===undefined?null:JSON.stringify(result)}::jsonb,result),
             error_code=${errorCode??null},
@@ -388,7 +395,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
     async jobStatus(owner,id,ctx){
       const sql=sqlFor(ctx);
       return first(await sql`
-        SELECT id,kind,state,revision,checkpoint,result,error_code AS "errorCode",created_at AS "createdAt",updated_at AS "updatedAt"
+        SELECT id,kind,CASE WHEN state='pending_devices' AND kind='bulk_delete' AND NOT EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.job_id=cc_storage_job.id AND t.principal_id=cc_storage_job.principal_id AND t.state='pending_devices') THEN 'completed' ELSE state END AS state,revision,checkpoint,result,error_code AS "errorCode",created_at AS "createdAt",updated_at AS "updatedAt"
         FROM cc_storage_job
         WHERE id=${id}::uuid AND (${owner??null}::uuid IS NULL OR principal_id=${owner}::uuid)
       `);
@@ -397,7 +404,7 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
     async jobList(owner,limit,ctx){
       const sql=sqlFor(ctx);
       return sql`
-        SELECT id,kind,state,revision,checkpoint,result,error_code AS "errorCode",created_at AS "createdAt",updated_at AS "updatedAt"
+        SELECT id,kind,CASE WHEN state='pending_devices' AND kind='bulk_delete' AND NOT EXISTS(SELECT 1 FROM cc_storage_tombstone t WHERE t.job_id=cc_storage_job.id AND t.principal_id=cc_storage_job.principal_id AND t.state='pending_devices') THEN 'completed' ELSE state END AS state,revision,checkpoint,result,error_code AS "errorCode",created_at AS "createdAt",updated_at AS "updatedAt"
         FROM cc_storage_job
         WHERE principal_id=${owner}::uuid
         ORDER BY created_at DESC

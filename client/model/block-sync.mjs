@@ -10,7 +10,7 @@ import {createCloudStorageClient} from './cloud-storage.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 const initial=()=>({generation:0,local:null,baseline:null,pending:null});
 const terminal=new Set(['REVISION_CONFLICT','QUOTA_EXCEEDED','OPERATION_EXPIRED','PATH_ERASED']);
-const retryable=new Set(['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','TIMEOUT']);
+const retryable=new Set(['BACKPRESSURE','STORAGE_UNAVAILABLE','SERVICE_UNAVAILABLE','TIMEOUT','OUTCOME_UNKNOWN']);
 
 function isRetryableError(err){
   if(!err?.code)return true; // Network/lost response failures are retryable.
@@ -238,12 +238,12 @@ export async function createBlockSync(identityId,{
 
   async function resumeOutbox({signal,onProgress,concurrency,now=Date.now,wait=ms=>new Promise(r=>setTimeout(r,ms))}={}){
     const start=Date.now();
-    await reconcileErasures({signal}).catch(()=>{});
+    await reconcileErasures({signal});
     const items=(await listOutbox({signal})).filter(e=>e.kind!=='record').sort((a,b)=>a.createdAt-b.createdAt);
     const cfg={...runtimePolicyDefaults,...policy()};
     const maxRetries=cfg.storageOutboxMaxRetries;
     const baseMs=cfg.storageOutboxBaseMs;
-    const width=Math.max(1,concurrency??cfg.storageConcurrency);
+    const width=Math.max(1,Math.min(cfg.storageConcurrency,concurrency??cfg.storageConcurrency));
     let done=0,succeeded=0,failed=0,paused=0,conflicts=0;
 
     async function processEntry(entry){
@@ -284,7 +284,7 @@ export async function createBlockSync(identityId,{
           await it.outboxPut?.({...entry,attempts,state:'terminal',lastError:e.code??'NETWORK_ERROR'});
           return;
         }
-        const delay=backoffDelay(attempts,baseMs);
+        const delay=Math.max(backoffDelay(attempts,baseMs),e.retryAfterMs??0);
         await it.outboxPut?.({...entry,attempts,state:'retry',nextRunAt:now()+delay,lastError:e.code??'NETWORK_ERROR'});
         if(wait&&delay<=50&&!signal?.aborted)await wait(delay);
         paused++;

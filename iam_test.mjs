@@ -171,8 +171,8 @@ test('browser identity rejects malformed success and recovers if POST response w
 test('identity failure clears authority, preserves blacklist fence, and recovers by GET without replay',async()=>{
  const {createAuthClient}=await import('./ui/auth-client.mjs');
  const trace='12345678-1234-1234-1234-123456789abc',calls=[],changes=[];
- let response=()=>Response.json({identity:{id:'a',type:'member',memberLevel:1}});
- const client=createAuthClient({enabled:true,locks:null,onChange:(a,b)=>changes.push([a.type,b?.type??null,a.id,b?.id??null]),fetcher:async(path,options)=>{calls.push([path,options.method]);return response();}});
+ let time=1000,response=()=>Response.json({identity:{id:'a',type:'member',memberLevel:1}});
+ const client=createAuthClient({enabled:true,locks:null,now:()=>time,onChange:(a,b)=>changes.push([a.type,b?.type??null,a.id,b?.id??null]),fetcher:async(path,options)=>{calls.push([path,options.method]);return response();}});
  await client.ensure();assert.equal(client.state().phase,'verified');
  response=()=>Response.json({code:'SERVICE_UNAVAILABLE'},{status:503,headers:{'X-CC-Trace-ID':trace}});
  await client.ensure({refreshOnly:true});assert.deepEqual(client.snapshot(),{identity:null,error:true});
@@ -183,7 +183,9 @@ test('identity failure clears authority, preserves blacklist fence, and recovers
  assert.deepEqual(changes,[['member','blacklist','a','a']]);
  response=()=>Response.json({code:'BACKPRESSURE'},{status:429});
  const before=calls.length;await client.ensure();assert.equal(calls.length,before+1);
- assert.equal(client.state().blocked,true);assert.equal(client.snapshot().identity,null);
+ assert.equal(client.state().blocked,true);assert.equal(client.snapshot().identity,null);assert.equal(client.localReadIdentity(),null);
+ await client.ensure({refreshOnly:true});assert.equal(calls.length,before+1,'Do not hammer an overloaded identity service');
+ time+=5001;
  response=()=>Response.json({identity:null});
  await client.ensure({refreshOnly:true});assert.equal(client.state().phase,'unavailable');assert.equal(client.snapshot().identity,null);
  assert.equal(client.state().blocked,true);
@@ -263,4 +265,19 @@ test('device identity hint is never authority; confirmed expiry recovers as a fr
  offline=true;await client.ensure({refreshOnly:true});assert.equal(posts,0);assert.equal(JSON.parse(memory.get(identityRecordKey)).id,'real');
  offline=false;server=null;await client.ensure({refreshOnly:true});assert.equal(posts,1);assert.equal(client.snapshot().identity.id,'visitor-1');assert.deepEqual(invalidations,[['real',undefined]]);
  server=null;await client.ensure({refreshOnly:true});assert.equal(client.snapshot().identity.id,'visitor-2');assert.equal(JSON.parse(memory.get(identityRecordKey)).id,'visitor-2');
+});
+
+test('P0: transient backpressure preserves current document local-only read scope, never cloud identity or guest bootstrap',async()=>{
+ const {createAuthClient}=await import('./ui/auth-client.mjs');
+ let time=1000,calls=0,blocked=false;
+ const client=createAuthClient({enabled:true,locks:null,now:()=>time,fetcher:async(_p,req)=>{
+   calls++;assert.equal(req.method,'GET');
+   return blocked?Response.json({code:'BACKPRESSURE'},{status:429,headers:{'Retry-After':'5'}}):Response.json({identity:{id:'a',type:'user'}});
+ }});
+ await client.ensure({refreshOnly:true});assert.equal(client.snapshot().identity.id,'a');
+ blocked=true;await client.ensure({refreshOnly:true});
+ assert.equal(client.snapshot().identity,null);assert.equal(client.localReadIdentity().id,'a');
+ await client.ensure({refreshOnly:true});assert.equal(calls,2);
+ time+=5001;blocked=false;await client.ensure({refreshOnly:true});assert.equal(client.snapshot().identity.id,'a');
+ client.dispose();
 });

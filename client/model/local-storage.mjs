@@ -312,6 +312,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   stage,stageDeletes,flush,readAll,readIndex,readPage,
   recordOutbox:async()=>((await it.outboxList?.())??[]).filter(e=>e.kind==='record'),
   acknowledgeRecord:entry=>it.recordAcknowledge?.(entry),
+  deferRecord:(entry,patch)=>it.recordDefer?.(entry,patch),
   readRecord:async key=>{const {refs}=await it.state({keys:[key]});const hash=refs.get(key);return hash?{hash,value:await readValue(hash)}:{hash:null,value:null};},
   async importRecord(key,value,{expectedHash=null}={}){
     // Materialization only updates the exact local revision observed before

@@ -137,7 +137,7 @@ export function mountDiagnosis({source=null,dataDefinitions,localExecute,isLocal
           const result=await core.execute(line,{signal:controller.signal,readPassword:promptPassword});
           if(controller.signal.aborted){if(result?.committed===true)append(result);break;}
           if(result?.mode&&result?.identity){clear();core.resetChart();history=[];historyIndex=0;draft='';root.querySelector('.diag-prompt').textContent='['+result.mode.toUpperCase()+':'+result.identity.role.toUpperCase()+'] >';append(result);}else if(result?.clear)clear();else if(result!=null)append(result);
-        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:labels('diagCommandFailed')),'diag-error');}finally{job.update(++done);if(verifying){verifying=false;if(done<lines.length&&!controller.signal.aborted)startProgress(t[5]);}}
+        }catch(error){if(!controller.signal.aborted)append((error?.code||'ERROR')+': '+(error?.code?error.message:labels('diagCommandFailed'))+(/^[a-f0-9-]{36}$/i.test(error?.trace??'')?' · Trace '+error.trace:''),'diag-error');}finally{job.update(++done);if(verifying){verifying=false;if(done<lines.length&&!controller.signal.aborted)startProgress(t[5]);}}
       }
       if(controller.signal.aborted)append(t[10]);
     }finally{job.finish();batch=null;prompt.removeAttribute('aria-busy');if(!disposed)focusInput();}

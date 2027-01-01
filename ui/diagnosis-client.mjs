@@ -20,7 +20,7 @@ export function createDiagnosisClient({fetcher=globalThis.fetch}={}){
  }
  return {
   remote:true,ready,mode:()=>mode,
-  async localScope(){if(mode!=='user')throw Error('User identity required');if(globalThis.navigator?.onLine!==false||!browser.snapshot().identity)await browser.ensure({refreshOnly:true});const identity=browser.snapshot().identity;if(!identity||identity.type==='blacklist')throw Error('Verified user identity required');return identity.id;},
+  async localScope({readOnly=false}={}){if(mode!=='user')throw Error('User identity required');if(globalThis.navigator?.onLine!==false||!browser.snapshot().identity)await browser.ensure({refreshOnly:true});const identity=browser.snapshot().identity??(readOnly?browser.localReadIdentity():null);if(!identity||identity.type==='blacklist'){const code=browser.state().code??'INVALID_IDENTITY';throw Object.assign(Error(code),{code,trace:browser.state().trace});}return identity.id;},
   localCloudAllowed(owner){const identity=browser.snapshot().identity;return identity?.id===owner&&['user','member'].includes(identity.type);},
   complete(line){return catalog.complete(line);},
   login:async(password,{signal}={})=>{

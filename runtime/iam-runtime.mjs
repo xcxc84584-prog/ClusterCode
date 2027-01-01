@@ -1,3 +1,4 @@
+import {edgeAdmissionLeaseMs,edgeMaintenanceBatch,createAdmission} from '../contracts/admission.mjs';
 import {storageContracts} from '../contracts/public/storage-apis.mjs';
 import {createStorageService} from '../modules/storage/service.mjs';
 import {observationRow,observationLimit} from '../contracts/public/observations.mjs';
@@ -30,8 +31,9 @@ export function createIamRuntime({
   limits={iam:defaults.iamConcurrency,net:defaults.netConcurrency,database:defaults.databaseConcurrency,services:defaults.mcpConcurrency},
   policy=defaults
 }){
-  const {fabric,api:registry}=createRuntimeCore({limits:{storage:policy.storageConcurrency??defaults.storageConcurrency,...limits},audit,now}),invoke=registry.invokeInternal;
-  let effective={...defaults,...policy},revision=-1,refresh=null,refreshAt=0,refreshEpoch=0,verifiedAt=null,writeActive=0;
+  const {fabric,api:registry}=createRuntimeCore({limits:{storage:policy.storageConcurrency??defaults.storageConcurrency,...limits},audit,now,edge}),invoke=registry.invokeInternal;
+  let effective={...defaults,...policy},revision=-1,refresh=null,refreshAt=0,refreshEpoch=0,verifiedAt=null;
+  const observationAdmission=createAdmission({now,leaseMs:edge?edgeAdmissionLeaseMs:0});
   const network=createNetwork({fetcher,maxResponseBytes:()=>effective.networkResponseBytes});if(google)for(const route of googleRoutes)network.register(...route);
   const googleProviders=google?[createGoogleProvider({...google,redirectUri:origin+'/api/auth/google/callback',request:(args,ctx)=>invoke('net.request.execute',args,ctx),now,shareInflight:!edge,jwksCacheMs:()=>effective.jwksCacheMs})]:[];
   // Trusted deployment-only adapter registration; no network-facing API can
@@ -69,8 +71,12 @@ export function createIamRuntime({
   const sharedControl=typeof store.controlGet==='function';
   const readControl=ctx=>invoke('database.control.get',{},ctx);
   const enabled=async(id,ctx)=>!sharedControl||!(await readControl(ctx)).disabled[id+'.oauth'];
-  const isStorageDisabled=async(cap,ctx)=>sharedControl&&Boolean((await readControl(ctx)).disabled[cap]);
-  const selectStorageProvider=async(cap,ctx)=>sharedControl?((await readControl(ctx)).selected?.[cap]??null):null;
+  // One control snapshot per storage operation, including parallel object work.
+  // No cross-invocation I/O promise and no stale global authorization cache.
+  const storageControl=Symbol('storage control snapshot');
+  const storageSnapshot=ctx=>{const memo=ctx[storageControl];return memo?(memo.pending??=readControl(ctx)):readControl(ctx);};
+  const isStorageDisabled=async(cap,ctx)=>sharedControl&&Boolean((await storageSnapshot(ctx)).disabled[cap]);
+  const selectStorageProvider=async(cap,ctx)=>sharedControl?((await storageSnapshot(ctx)).selected?.[cap]??null):null;
   async function selectVerifier(ctx){
     const snap=sharedControl?await readControl(ctx):{disabled:{}},id=snap.selected?.['password.verify']??'cloudflare';
     if(snap.disabled['password.verify.'+id])return null;
@@ -85,12 +91,12 @@ export function createIamRuntime({
     isDisabled:isStorageDisabled,
     selectProvider:selectStorageProvider,
     edge,
-    observe:(cap,work,ctx)=>providerManifest.observe(cap,work,ctx),
+    observe:(cap,work,ctx,id)=>providerManifest.observe(cap,work,ctx,undefined,id),
     policy:()=>effective
   });
-  for(const c of storageContracts)registry.register(c,cloudStorage.handlers[c.id]);
+  for(const c of storageContracts)registry.register(c,cloudStorage.handlers[c.id]&&((args,ctx)=>cloudStorage.handlers[c.id](args,{...ctx,[storageControl]:{}})));
   const observationAvailable=typeof store.controlObservationappend==='function';
-  const appendObservation=(batch,ctx={})=>{const timeout=effective.observationWriteTimeoutMs,signal=AbortSignal.timeout(timeout);return invoke('database.control.observationappend',batch,{...ctx,signal:ctx.signal?AbortSignal.any([ctx.signal,signal]):signal,deadlineAt:Math.min(ctx.deadlineAt??Infinity,Date.now()+timeout)});};
+  const appendObservation=(batch,ctx={})=>{const timeout=effective.observationWriteTimeoutMs,signal=AbortSignal.timeout(timeout);return invoke('database.control.observationappend',batch,{...ctx,admissionLane:'normal',signal:ctx.signal?AbortSignal.any([ctx.signal,signal]):signal,deadlineAt:Math.min(ctx.deadlineAt??Infinity,Date.now()+timeout)});};
   const handlers={'iam.telemetry.accept':createTelemetryHandler({resolveIdentity:iam.ensure,audit,persist:observationAvailable?appendObservation:undefined}),'iam.visitor.ensure':iam.ensure,'iam.oauth.begin':iam.begin,'iam.oauth.complete':iam.complete,'iam.session.revoke':iam.logout,'iam.provider.list':iam.providers,'net.provider.list':network.list,'net.request.execute':(args,ctx)=>providerManifest.observe('google.oauth',()=>network.request(args,ctx),ctx)};
   // Coalesce the read-mostly IAM policy across concurrent requests. A failed
   // refresh is not treated as verified policy; the next call may retry.
@@ -118,8 +124,8 @@ export function createIamRuntime({
     if(c.id==='database.iam.configure'&&handler){const write=handler;handler=async(args,ctx)=>{const value=await write(args,ctx);iamEpoch++;iamCached=null;iamRefresh=null;iamExpires=0;return value;};}
     registry.register(c.id==='iam.provider.list'?{...c,allowedIdentities:['sapi','mapi'],defaultIdentity:'mapi'}:c,handler);
   }
-  const cleanup=(args,ctx)=>createCleanupTask({call:invoke,rounds:effective.cleanupRounds,batch:effective.cleanupBatch,leaseSeconds:effective.cleanupLeaseSeconds})(args,ctx);
-  const runStorageJobs=(args,ctx)=>createStorageJobRunner({call:invoke,policy:()=>effective,audit,leaseSeconds:effective.cleanupLeaseSeconds})(args,ctx);
+  const cleanup=(args,ctx)=>createCleanupTask({call:invoke,rounds:edge?1:effective.cleanupRounds,batch:effective.cleanupBatch,leaseSeconds:effective.cleanupLeaseSeconds})(args,ctx);
+  const runStorageJobs=(args,ctx)=>createStorageJobRunner({call:invoke,policy:()=>effective,audit,leaseSeconds:effective.cleanupLeaseSeconds,batchSize:edge?edgeMaintenanceBatch:200})(args,ctx);
   for(const c of taskContracts){
     const handler=c.id.startsWith('database.task.')
       ?dbObserved(c.id)
@@ -171,7 +177,7 @@ export function createIamRuntime({
     if(!store.runtimeGet||!force&&now()<refreshAt)return;
     const epoch=refreshEpoch;
     async function read(){
-      try{applyPolicy(await invoke('database.runtime.get',{},ctx));}
+      try{applyPolicy(await invoke('database.runtime.get',{},{...ctx,admissionLane:'normal'}));}
       catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}
       finally{if(epoch===refreshEpoch)refreshAt=now()+effective.policyCacheMs;}
     }
@@ -207,22 +213,24 @@ export function createIamRuntime({
   const engineHandlers={'diagnosis.execute':engine.execute,'diagnosis.catalog':engine.catalog,'diagnosis.complete':engine.complete,...engine.handlers};
   for(const c of engineContracts)registry.register(c,available(c.id)?engineHandlers[c.id]:undefined);
   registry.register(diagnosisContract('mcp.dispatch','Dispatch authenticated stateless MCP Diagnosis JSON-RPC.',{message:'JSON-RPC request',version:'MCP version?'},{status:'HTTP status',body:'JSON-RPC reply or null'},{message:{jsonrpc:'2.0',id:1,method:'tools/list'}},{status:200,body:{jsonrpc:'2.0',id:1,result:{tools:[]}}},['diagnosis.execute','diagnosis.complete']),createMcpDispatcher(invoke));
-  const diagnosisGateway=createDiagnosisGateway({origin,invoke,policy:()=>effective,prepare:ctx=>refreshPolicy(ctx,true)});
+  const diagnosisGateway=createDiagnosisGateway({origin,invoke,policy:()=>effective,prepare:ctx=>refreshPolicy(ctx,ctx.admissionLane==='identity'),edge,now});
   const gateway=createGateway({origin,invoke,audit,prepare:refreshPolicy});
   // Request-local collection: no unresolved cross-invocation promise or shared
   // pending queue. Successful samples are probabilistic; failures always qualify.
   async function flushObservations(traceId,rows){
     if(!rows.length)return;
-    if(writeActive>=effective.observationWriteConcurrency){try{audit?.({event:'observation.write.dropped',outcome:'rejected',code:'BACKPRESSURE',traceId});}catch{}return;}
-    writeActive++;
+    const permit=observationAdmission.acquire('observations',effective.observationWriteConcurrency);
+    if(!permit){try{audit?.({event:'observation.write.dropped',outcome:'rejected',code:'BACKPRESSURE',traceId});}catch{}return;}
     try{const timeout=effective.observationWriteTimeoutMs;await appendObservation({traceId,kind:'provider',rows},{traceId,signal:AbortSignal.timeout(timeout),deadlineAt:Date.now()+timeout});}
     catch{try{audit?.({event:'observation.write.failed',outcome:'failed',code:'OBSERVATION_UNAVAILABLE',traceId});}catch{}}
-    finally{writeActive--;}
+    finally{permit.release();}
   }
   return {async handle(request,{waitUntil}={}){
     const path=new URL(request.url).pathname,traceId=crypto.randomUUID(),rows=[];let sealed=false;
     const rate=effective.observationSamplePermille,sampled=parseInt(traceId.slice(0,8),16)/0x100000000*1000<rate;
-    const ctx={traceId,signal:request.signal,...(observationAvailable?{recordObservation:event=>{
+    const lifetime=edge?Math.max(60000,effective.diagnosisTimeoutMs,effective.identityQueryTimeoutMs*2):null;
+    const signal=lifetime?AbortSignal.any([request.signal,AbortSignal.timeout(lifetime)]):request.signal;
+    const ctx={traceId,signal,...(lifetime?{deadlineAt:Date.now()+lifetime}:{}),admissionLane:path.startsWith('/api/auth/')&&path!=='/api/auth/telemetry'&&path!=='/api/auth/config'?'identity':'normal',...(observationAvailable?{recordObservation:event=>{
       if(sealed||!sampled&&!['failed','cancelled'].includes(event.outcome))return;
       if(rows.length>=observationLimit){if(event.outcome!=='failed')return;const index=rows.findIndex(r=>r.outcome!=='failed');if(index<0)return;rows.splice(index,1);}
       rows.push(observationRow(event,'provider',event.outcome==='failed'||event.outcome==='cancelled'?1000:rate));
@@ -247,11 +255,13 @@ export function createIamRuntime({
       return registry.invokeExtension(principal,id,args,{...ctx,actor:ctx.actor??principal});
     },
     async runScheduled(ctx={}){
+      ctx={...ctx,admissionLane:'normal'};
+      if(edge){const budget=effective.cleanupLeaseSeconds*1000,timeout=AbortSignal.timeout(budget);ctx={...ctx,deadlineAt:Math.min(ctx.deadlineAt??Infinity,Date.now()+budget),signal:ctx.signal?AbortSignal.any([ctx.signal,timeout]):timeout};}
       await refreshPolicy(ctx);
       const result=await invoke('task.cleanup.run',{},ctx);
       if(cloudStorage.configured){
         await invoke('storage.cleanup.staging',{},ctx);
-        if(typeof primaryMeta?.jobClaim==='function')await invoke('task.storage.run',{maxJobs:4},ctx);
+        if(typeof primaryMeta?.jobClaim==='function')await invoke('task.storage.run',{maxJobs:edge?1:4},ctx);
       }
       return result;
     },
