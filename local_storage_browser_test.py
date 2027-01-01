@@ -82,7 +82,7 @@ with sync_playwright() as pw:
       const raw=await openIndexTrans(splitScope),full=await raw.state({metadataOnly:true,includeSnapshot:true});
       if(full.meta.full.refs||full.meta.full.files!==1||full.snapshot.refs.length!==1)throw Error('snapshot is not separated');
       // Simulate the previous persisted format, without changing DB schema/version.
-      const oldDB=await new Promise((yes,no)=>{const r=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(splitScope),1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error);});
+      const oldDB=await new Promise((yes,no)=>{const r=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(splitScope));r.onsuccess=()=>yes(r.result);r.onerror=()=>no(r.error);});
       await new Promise((yes,no)=>{const tx=oldDB.transaction('metadata','readwrite'),s=tx.objectStore('metadata');s.put({...full.meta,full:full.snapshot},'state');s.delete('full');tx.oncomplete=yes;tx.onabort=()=>no(tx.error);});oldDB.close();
       const legacy=await raw.state({metadataOnly:true,includeSnapshot:true});if(legacy.snapshot.refs.length!==1)throw Error('legacy snapshot read failed');
       split.stage('b',{blob:new Blob(['same'])});await split.flush();
