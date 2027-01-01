@@ -1,13 +1,13 @@
-import {prepareBlockTree,readBlockTree,pieces,verifyBlockTree} from './block-tree.mjs';
+import {prepareBlockTree,readBlockTree,pieces,verifyBlockTree,patchBlockTree} from './block-tree.mjs';
 // One private browser database per verified application principal. No network.
-const stores=['objects','values','blobs','versions','metadata','blockData'];
+const stores=['objects','values','blobs','versions','metadata','blockData','managedFiles','memberVersions','memberWork'];
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
 const completed=tx=>new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error??Error('Transaction aborted'));tx.onerror=()=>{};});
 const snapshotDescriptor=s=>({hash:s.hash,treeHash:s.treeHash,files:s.refs.length,size:new TextEncoder().encode(JSON.stringify(s)).length});
 const initial=()=>({generation:0,head:null,main:'main',branches:{main:{head:null,state:'MAIN'}},full:null,depth:0});
 export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  if(typeof scope!=='string'||!scope||scope.length>256||!indexedDB)throw Error('Local persistence unavailable');
- const opening=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(scope),2);
+ const opening=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(scope),3);
  opening.onupgradeneeded=()=>{const db=opening.result;for(const name of stores)if(!db.objectStoreNames.contains(name)){const store=db.createObjectStore(name);if(name==='versions')store.createIndex('time','time');}};
  return new Promise((resolve,reject)=>{
  opening.onerror=()=>reject(opening.error);opening.onblocked=()=>reject(Error('Local database upgrade blocked'));
@@ -27,9 +27,12 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  resolve({
   close:()=>db.close(),
   getMount:()=>get('metadata','local-folder'),
+  async localDevice(){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata');let id=await request(os.get('local-device'));if(!id){id=crypto.randomUUID();os.add(id,'local-device');}return id;});},
+  async managedPins(){return transact(['memberVersions','memberWork'],'readonly',async s=>{const versions=await request(s('memberVersions').getAll()),work=await request(s('memberWork').getAll());return [...new Set([...versions,...work].map(v=>v.value))];});},
   async claimMountPrompt(id){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if(current?.id!==id||current.prompted)return false;os.put({...current,prompted:true},'local-folder');return true;});},
   async clearMountPrompt(id){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if(current?.id===id&&current.prompted)os.put({...current,prompted:false},'local-folder');});},
   async setMount(expected,record){return transact(['metadata'],'readwrite',async s=>{const os=s('metadata'),current=await request(os.get('local-folder'));if((current?.id??null)!==expected)throw Object.assign(Error('MOUNT_CONFLICT'),{code:'MOUNT_CONFLICT'});os.put(record,'local-folder');});},
+  has:(store,key)=>transact([store],'readonly',async s=>await request(s(store).getKey(key))!==undefined),
   get:async(store,key)=>['values','blobs'].includes(store)?decode(store,await get(store,key)):get(store,key),readBlobRange:readBlob,entries,getMany,keys:store=>transact([store],'readonly',s=>request(s(store).getAllKeys())),
   async state({keys,prefix,signal,metadataOnly=false,includeSnapshot=false}={}){
    signal?.throwIfAborted();return transact(['objects','metadata'],'readonly',async s=>{
@@ -57,15 +60,34 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
    if(!Number.isInteger(limit)||limit<1||limit>200)throw RangeError('Invalid limit');
    return transact(['versions'],'readonly',s=>new Promise((ok,no)=>{signal?.throwIfAborted();const items=[],cursor=typeof before==='object'&&before!==null?before:null,r=s('versions').index('time').openCursor(cursor?IDBKeyRange.upperBound(cursor.time):Number.isFinite(before)?IDBKeyRange.upperBound(before,true):null,'prev');r.onerror=()=>no(r.error);r.onsuccess=()=>{if(signal?.aborted){no(signal.reason);return;}const c=r.result;if(!c||items.length>=limit){ok(items);return;}if(!cursor||c.key<cursor.time||c.primaryKey<cursor.hash)items.push(c.value);c.continue();};}));
   },
-  async apply(expected,{meta,snapshot,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[]}){
+  async apply(expected,{meta,snapshot,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],managed}){
    // Hash and split outside the IndexedDB write transaction. Deduplication
    // is rechecked inside the actual atomic commit below.
-   const prepared=[],retired=[];
-   for(const [name,items] of [['values',values],['blobs',blobs]])for(const [key,value] of items)if(await get(name,key)===undefined){const blob=name==='values'?new Blob([JSON.stringify(value)],{type:'application/json'}):value;prepared.push([name,key,await prepareBlockTree(blob)]);}
-   for(const [name,keys] of [['values',removeValues],['blobs',removeBlobs]])for(const key of keys){const old=await get(name,key);if(isTree(old)){await verifyBlockTree(old);for(const piece of pieces(old.root))retired.push(piece.head.key);}}
+   const prepared=[],retired=new Set();
+   for(const [name,items] of [['values',values],['blobs',blobs]])for(const [key,value] of items)if(await get(name,key)===undefined){const blob=name==='values'?new Blob([JSON.stringify(value)],{type:'application/json'}):value;let result;
+    if(name==='blobs'&&managed?.patchBase?.next===key){const old=await get('blobs',managed.patchBase.previous);if(isTree(old))result=await patchBlockTree(old,await storeTree(old),blob);}
+    prepared.push([name,key,result??await prepareBlockTree(blob)]);}
+   for(const [name,keys] of [['values',removeValues],['blobs',removeBlobs]])for(const key of keys){const old=await get(name,key);if(isTree(old)){await verifyBlockTree(old);for(const piece of pieces(old.root))retired.add(piece.head.key);}}
+   if(retired.size){
+    for(const [name,removed] of [['values',removeValues],['blobs',removeBlobs]]){
+     const omit=new Set(removed),rows=await transact([name],'readonly',async s=>{const store=s(name),keys=await request(store.getAllKeys()),values=await request(store.getAll());return keys.map((key,i)=>[key,values[i]]);});
+     for(const [key,value] of rows)if(!omit.has(key)&&isTree(value)){await verifyBlockTree(value);for(const p of pieces(value.root))retired.delete(p.head.key);}
+    }
+    for(const [, ,{manifest}] of prepared)for(const p of pieces(manifest.root))retired.delete(p.head.key);
+   }
    return transact(stores,'readwrite',async s=>{
     const old=(await request(s('metadata').get('state')))??initial();
     if(old.generation!==expected)throw Object.assign(Error('Local version changed'),{code:'REVISION_CONFLICT'});
+    // Managed MAIN projections may not be altered by legacy stage/restore/
+    // branch operations. All member metadata shares this generation CAS.
+    for(const [key] of changes)if(await request(s('managedFiles').getKey(key))!==undefined&&managed?.path!==key)throw Object.assign(Error('MANAGED_FILE_IDENTITY_REQUIRED'),{code:'MANAGED_FILE_IDENTITY_REQUIRED'});
+    if(managed){
+     const {path,file,versions:memberVersions=[],putWork=[],removeWork=[]}=managed;
+     for(const v of memberVersions)s('memberVersions').add(v,v.id);
+     for(const [key,row] of putWork)s('memberWork').put(row,key);
+     for(const key of removeWork)s('memberWork').delete(key);
+     s('managedFiles').put(file,path);
+    }
     // Immutable content-addressed records: do not clone/write existing payloads.
     for(const [name,key,{manifest,blocks}] of prepared)if(await request(s(name).getKey(key))===undefined){for(const [id,data] of blocks)s('blockData').add(data,id);s(name).add(manifest,key);}
     for(const [key,value] of changes)value===null?s('objects').delete(key):s('objects').put(value,key);
@@ -74,6 +96,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     for(const key of removeValues)s('values').delete(key);
     for(const key of removeBlobs)s('blobs').delete(key);
     for(const key of retired)s('blockData').delete(key);
+    if(managed){const {path,file}=managed,main=file.members.find(m=>m.id===file.main),version=main&&await request(s('memberVersions').get(main.head)),value=await request(s('objects').get(path));if(!version||version.member!==main.id||typeof value!=='string'||version.value!==value||await request(s('values').getKey(value))===undefined)throw Object.assign(Error('INVALID_MAIN_PROJECTION'),{code:'INVALID_MAIN_PROJECTION'});}
     const next={...meta,generation:expected+1};
     const full=snapshot??(Array.isArray(old.full?.refs)?old.full:undefined);
     if(full){s('metadata').put(full,'full');next.full=snapshotDescriptor(full);}

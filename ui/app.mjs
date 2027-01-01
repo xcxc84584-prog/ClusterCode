@@ -1,3 +1,4 @@
+import {mountLocalEditor} from './local-editor.mjs';
 import {createPreferenceStore} from './preference-store.mjs';
 import { $, esc, icon, UI } from './components.mjs';
 import { translations, locales } from './locale.mjs';
@@ -286,7 +287,9 @@ export function mountApp({
       layout.hide();
     }
   }
+  let disposeLocalEditor;
   function render() {
+    disposeLocalEditor?.();disposeLocalEditor=null;
     UI.localize(t);
     storageNotice();
     renderToolbar();
@@ -299,6 +302,7 @@ export function mountApp({
       destroyLibrary();
       messageList = null;
       $('#workspace').innerHTML = '';
+      if(work==='editor'&&localStorageModel)disposeLocalEditor=mountLocalEditor($('#workspace'),localStorageModel.documents,{t,toast});
       sky();
     }
     layout.updateSideVisibility();
@@ -1112,7 +1116,7 @@ export function mountApp({
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{resumeSession:true,policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
