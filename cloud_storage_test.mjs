@@ -70,7 +70,7 @@ function fixture(options={}){
     },
     async expired(limit){return [...rows.values()].filter(r=>['reserved','deleting'].includes(r.state)).slice(0,limit);},
     async reserve(owner,b){
-      if([...tombstones.values()].some(t=>t.owner===owner&&t.state==='pending_devices'&&pathMatches(t.path,b.path)&&b.expected===null))return 'PATH_ERASED';
+      if([...tombstones.values()].some(t=>t.owner===owner&&pathMatches(t.path,b.path)&&b.expected===null))return 'PATH_ERASED';
       const old=rows.get(ownerKey(owner,b.id));
       if(old)return old.state==='committed'?'committed':'OPERATION_PENDING';
       if((heads.get(ownerKey(owner,b.path))??null)!==b.expected)return 'REVISION_CONFLICT';
@@ -90,7 +90,7 @@ function fixture(options={}){
     async cancel(owner,id){const r=rows.get(ownerKey(owner,id));if(!r||r.state==='committed'||r.state==='aborted')return false;r.state='deleting';return true;},
     async release(owner,id){const r=rows.get(ownerKey(owner,id));if(r?.state!=='deleting')return false;r.state='aborted';return true;},
     async publishManifest(owner,row){
-      if([...tombstones.values()].some(t=>t.owner===owner&&t.state==='pending_devices'&&pathMatches(t.path,row.path)&&row.parent===null))return {state:'PATH_ERASED'};
+      if([...tombstones.values()].some(t=>t.owner===owner&&pathMatches(t.path,row.path)&&row.parent===null))return {state:'PATH_ERASED'};
       const u=await this.usage(owner);
       if(u.totalBytes===null||u.usedBytes+u.reservedBytes>u.totalBytes)return {state:'QUOTA_EXCEEDED'};
       const head=manifestHeads.get(ownerKey(owner,row.path))??null;
@@ -638,4 +638,56 @@ test('P0: record outbox retry cap keeps durable unsent edits and does not hammer
    await sync.flush();assert.equal(calls,1);assert.equal(ack,0);
    assert.equal(entry.token,'one');
  }finally{await sync.close();}
+});
+
+test('PATH_ERASED: completed fences retire absent descriptors, preserve live data and drain unrelated records',async()=>{
+  const f=fixture(),origin='https://cluster.example';
+  const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:user}:f.handlers[id](args,ctx)});
+  const attempts=[];
+  const fetcher=(url,init)=>{
+    if(url.endsWith('/block')&&init.method==='POST')attempts.push(decodeURIComponent(init.headers['X-CC-Path']));
+    return gateway(new Request(origin+url,{...init,headers:{...init.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+  };
+  const cloud=createCloudStorageClient({identityId:user.id,fetcher});
+  const paths=['virtual path/agents/old','virtual path/agents/deleted','virtual path/agents/edited'];
+  const plan=await cloud.previewDelete(paths,{deviceId:'dev-a'});
+  await cloud.confirmDelete(paths,{plan:plan.plan,deviceId:'dev-a'});
+  const pending=await cloud.ackDelete('dev-a');
+  await cloud.ackDelete('dev-a',pending.pendingPaths);
+  assert.deepEqual((await cloud.ackDelete('dev-a')).pendingPaths,[]);
+  const records=new Map(),journal=new Map(),ledger=new Map(),statuses=[];
+  const add=async(key,value,terminal=false)=>{
+    const hash=value===null?null:(await prepareValue(value)).hash,id='record:'+key;
+    if(hash)records.set(key,{hash,value});
+    journal.set(id,{id,kind:'record',path:'virtual path/'+key,hash,token:crypto.randomUUID(),
+      state:terminal?'terminal':'queued',...(terminal?{lastError:'PATH_ERASED'}:{})});
+  };
+  await add('agents/old',null,true);
+  await add('agents/deleted',null);
+  await add('agents/edited',{id:'edited',name:'Unsent local edit'});
+  await add('agents/keep',{id:'keep',name:'Healthy'});
+  const local={
+    async readRecord(key){return records.get(key)??{hash:null,value:null};},
+    async recordOutbox(){return [...journal.values()];},
+    async acknowledgeRecord(e){if(journal.get(e.id)?.token===e.token)journal.delete(e.id);},
+    async deferRecord(e,patch){if(journal.get(e.id)?.token===e.token)journal.set(e.id,{...e,...patch});},
+    async retireErasedRecord(e){if(e.hash!==null||journal.get(e.id)?.token!==e.token||records.has(e.id.slice(7)))return false;journal.delete(e.id);ledger.delete(e.path);return true;},
+    async permanentErase(){throw Error('Must not erase a live record for a completed fence');}
+  };
+  const openTrans=async()=>({close(){},async syncGet(k){return structuredClone(ledger.get(k));},
+    async syncCAS(k,g,row){assert.equal(ledger.get(k)?.generation??0,g);ledger.set(k,{...structuredClone(row),generation:g+1});}});
+  const sync=await createRecordSync(user.id,local,{deviceId:'dev-a',openTrans,fetcher,onSyncStatus:s=>statuses.push(s)});
+  try{
+    const result=await sync.flush();assert.equal(result.failed,0);assert.equal(result.pending,1);
+    assert.deepEqual([...journal.keys()],['record:agents/edited']);
+    assert.equal(journal.get('record:agents/edited').lastError,'PATH_ERASED');
+    assert.equal(records.get('agents/edited').value.name,'Unsent local edit');
+    assert.equal(statuses.at(-1).state,'partial');
+    assert.equal(statuses.at(-1).count,1);
+    assert.ok((await cloud.head('virtual path/agents/keep')).head);
+    for(const p of paths)assert.equal((await cloud.head(p)).head,null);
+    assert.ok(!attempts.includes(paths[0]));
+    const n=attempts.length;
+    await sync.flush({manual:true});assert.equal(attempts.length,n);
+  }finally{await sync.close();}
 });

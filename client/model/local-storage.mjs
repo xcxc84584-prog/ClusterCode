@@ -3,6 +3,7 @@ import {openIndexTrans} from '../data/index-trans.mjs';
 import {prepareValue,decodeValue,blobRefs,difference,revision,reconstruct,applyChanges,treeHash,verifyRevision,fileChanges,validateValue} from '../data/version.mjs';
 import {sha256} from '../data/stream.mjs';
 import {localStorageDefaults as defaults} from '../../contracts/public/local-storage-apis.mjs';
+import {storagePath} from '../../contracts/public/storage-apis.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
 const error=code=>Object.assign(Error(code),{code});
 const safeBranch=()=> 'branch-'+crypto.randomUUID();
@@ -195,7 +196,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  // (blobs still referenced by unrelated records are strictly preserved).
  async function permanentErase(selectors,{signal,authorize}={}){
   const start=Date.now();await flush();signal?.throwIfAborted();
-  const normalized=selectors.map(p=>p.startsWith('virtual path/')?p.slice(13):p);
+  const normalized=selectors.map(p=>{const full=p.startsWith('virtual path/')?p:'virtual path/'+p;return storagePath(full)+(full.endsWith('/')?'/':'');});
   const matches=key=>selectBackupPath(normalized,key);
   const {meta,refs}=await it.state({signal});
   const nextRefs=new Map();
@@ -255,7 +256,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
    versions:keepVersions,
    removeVersions,
    removeValues,
-   removeBlobs,eraseRecords:[...refs.keys()].filter(matches)
+   removeBlobs,eraseRecordSelectors:normalized
   });
   base=nextMeta.head;
   announce(nextMeta);
@@ -313,6 +314,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   recordOutbox:async()=>((await it.outboxList?.())??[]).filter(e=>e.kind==='record'),
   acknowledgeRecord:entry=>it.recordAcknowledge?.(entry),
   deferRecord:(entry,patch)=>it.recordDefer?.(entry,patch),
+  retireErasedRecord:entry=>it.recordRetireErased?.(entry),
   readRecord:async key=>{const {refs}=await it.state({keys:[key]});const hash=refs.get(key);return hash?{hash,value:await readValue(hash)}:{hash:null,value:null};},
   async importRecord(key,value,{expectedHash=null}={}){
     // Materialization only updates the exact local revision observed before

@@ -331,6 +331,17 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           });
         },
 
+        // A rejected deletion descriptor is not a new cloud write. Retire
+        // precisely that journal token only if the local record is still absent.
+        async recordRetireErased(entry){
+          if(entry.kind!=='record'||entry.hash!==null||!entry.path.startsWith('virtual path/')||entry.id!=='record:'+entry.path.slice(13))return false;
+          return transact(['metadata','objects'],'readwrite',async s=>{
+            const store=s('metadata'),key='outbox:'+entry.id,old=await request(store.get(key));
+            if(old?.token!==entry.token||old.hash!==null||await request(s('objects').getKey(entry.path.slice(13)))!==undefined)return false;
+            store.delete(key);store.delete('sync:'+entry.path);return true;
+          });
+        },
+
         async measure({signal}={}){
           signal?.throwIfAborted();
           return transact(['blobs','values','metadata'],'readonly',async s=>{
@@ -399,7 +410,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
 
-        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[]}){
+        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[]}){
           return transact(stores,'readwrite',async s=>{
             const old=(await request(s('metadata').get('state')))??initial();
             if(old.generation!==expected){
@@ -441,6 +452,17 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
               metaStore.put({id,kind:'record',path:'virtual path/'+key,hash,token:crypto.randomUUID(),state:'queued',createdAt:Date.now()},'outbox:'+id);
             }
             for(const key of eraseRecords)metaStore.delete('outbox:record:'+key);
+            // Tombstones also cover already-absent records (hash=null in the
+            // journal). Delete by the authorized key range in this same transaction.
+            for(const selector of eraseRecordSelectors){
+              const prefix='outbox:record:'+selector;
+              if(!selector.endsWith('/'))metaStore.delete(prefix);
+              else await new Promise((ok,no)=>{
+                const r=metaStore.openKeyCursor(IDBKeyRange.lowerBound(prefix));
+                r.onerror=()=>no(r.error);
+                r.onsuccess=()=>{const c=r.result;if(!c||!String(c.key).startsWith(prefix)){ok();return;}metaStore.delete(c.key);c.continue();};
+              });
+            }
             for(const node of versions)s('versions').put(node,node.hash);
             for(const key of removeVersions)s('versions').delete(key);
             for(const key of removeValues)s('values').delete(key);

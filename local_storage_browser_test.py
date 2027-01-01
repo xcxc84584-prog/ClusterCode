@@ -135,6 +135,31 @@ with sync_playwright() as pw:
       const afterDelete=await lazy.hydrateIndex();if(afterDelete.roomIndex.has('b')||afterDelete.agents.length!==2||afterDelete.roomIndex.get('a').messages!==1)throw Error('room deletion scope');
       if(blobReads!==oldReads)throw Error('deletion payload reads');
       await cli.close();await lazy.close();
+      // A permanently erased file can already be absent from the live refs,
+      // with only its durable delete descriptor remaining in IndexedDB.
+      const eraseScope=scope+'-erase-records';
+      const eraseModel=await createLocalStorageModel(eraseScope,{policy,cloudEnabled:true});
+      eraseModel.stage('chat/erased/a',{text:'old'});eraseModel.stage('chat/erased/b',{text:'also old'});
+      eraseModel.stage('chat/erased-neighbor/a',{text:'keep'});await eraseModel.flush();
+      eraseModel.stageDeletes(['chat/erased/a']);await eraseModel.flush();
+      const eraseTx=await openIndexTrans(eraseScope);
+      if(!(await eraseModel.recordOutbox()).some(e=>e.path==='virtual path/chat/erased/a'&&e.hash===null))throw Error('missing fixture deletion');
+      await eraseModel.permanentErase(['virtual path/chat/erased/']);
+      if((await eraseModel.recordOutbox()).some(e=>e.path.startsWith('virtual path/chat/erased/')))throw Error('erased outbox survived');
+      if((await eraseModel.recordOutbox()).length!==1||!(await eraseModel.readRecord('chat/erased-neighbor/a')).value)throw Error('unrelated journal erased');
+      eraseModel.stage('agents/old',{text:'before'});await eraseModel.flush();
+      eraseModel.stageDeletes(['agents/old']);await eraseModel.flush();
+      const old=(await eraseModel.recordOutbox()).find(e=>e.path==='virtual path/agents/old');
+      await eraseModel.deferRecord(old,{state:'terminal',lastError:'PATH_ERASED'});
+      eraseModel.stage('agents/old',{text:'new local edit'});await eraseModel.flush();
+      if(await eraseModel.retireErasedRecord(old))throw Error('retired a newer edit');
+      if((await eraseModel.readRecord('agents/old')).value.text!=='new local edit')throw Error('new local data lost');
+      eraseModel.stageDeletes(['agents/old']);await eraseModel.flush();
+      const removed=(await eraseModel.recordOutbox()).find(e=>e.path==='virtual path/agents/old');
+      if(!await eraseModel.retireErasedRecord(removed))throw Error('absent record not retired');
+      if((await eraseModel.recordOutbox()).some(e=>e.path==='virtual path/agents/old'))throw Error('stale descriptor remained');
+      if((await eraseModel.verify()).integrity!=='PASS')throw Error('local tree damaged by retirement');
+      eraseTx.close();await eraseModel.close();
       const backupSource=await createChatStorage(scope+'-backup-source',{policy});
       backupSource.agent('r',{id:'r',name:'Room'});
       backupSource.room('r','m',{id:'m',text:'first',persistOrder:0,files:[{id:'f',file:new File(['abc'],'a.txt')}]});

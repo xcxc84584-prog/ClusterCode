@@ -125,20 +125,21 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     if(!visible)return;
     const host=el('account-sync'),notice=el('account-sync-notice');
     const current=identity(),status=['user','member'].includes(current?.type)?readSyncStatus():null;
-    const measured=status&&count(status.done)&&count(status.total)&&status.total>0&&status.state!=='queued'&&status.state!=='paused';
+    const warning=status?.state==='paused'||status?.state==='partial';
+    const measured=status&&count(status.done)&&count(status.total)&&status.total>0&&status.state!=='queued'&&!warning;
     const ratio=measured?Math.min(1,status.done/status.total):null;
     const show=Boolean(status&&(status.state!=='idle'||measured));
     const label=status?.state==='paused'
       ?status.code==='QUOTA_EXCEEDED'?t('syncPausedQuota'):status.code==='REVISION_CONFLICT'?t('syncConflictNotice'):t('accountSyncPaused')+(status.code?' · '+status.code:'')
-      :status?.state==='idle'?t('accountSyncComplete'):status?.state==='queued'?t('accountSyncQueued'):t('accountSync');
+      :status?.state==='partial'?t('accountSyncPartial').replace('{n}',number(status.count??0)):status?.state==='idle'?t('accountSyncComplete'):status?.state==='queued'?t('accountSyncQueued'):t('accountSync');
     host.hidden=!show;
-    notice.hidden=status?.state!=='paused';
+    notice.hidden=!warning;
     notice.textContent=notice.hidden?'':label;
     if(!show){host.replaceChildren();return;}
     const value=ratio===null?'—':new Intl.NumberFormat(locale(),{style:'percent',maximumFractionDigits:0}).format(ratio);
     const detail=measured?label+' · '+number(status.done)+'/'+number(status.total):label;
     host.setAttribute('title',detail);
-    host.innerHTML=icon('sync')+(status.state==='paused'?'':('<progress class="account-sync-track" max="100"'+(ratio===null?'':' value="'+ratio*100+'"')+' aria-label="'+esc(t('accountSync'))+'" aria-valuetext="'+esc(detail)+'"></progress>'))+'<span class="account-sync-value">'+esc(status.state==='paused'?'!':value)+'</span>';
+    host.innerHTML=icon('sync')+(warning?'':('<progress class="account-sync-track" max="100"'+(ratio===null?'':' value="'+ratio*100+'"')+' aria-label="'+esc(t('accountSync'))+'" aria-valuetext="'+esc(detail)+'"></progress>'))+'<span class="account-sync-value">'+esc(warning?'!':value)+'</span>';
     host.setAttribute('aria-label',detail);
   }
   function syncChanged({usageChanged=false}={}){

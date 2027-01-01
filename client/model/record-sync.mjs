@@ -75,9 +75,12 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
     reconciling=(async()=>{
       const {pendingPaths}=await cloud.ackDelete(deviceId,[],{signal});
       if(!pendingPaths?.length)return;
-      await local.permanentErase(pendingPaths,{signal});
-      await sync.eraseLedger(pendingPaths,{signal});
-      await cloud.ackDelete(deviceId,pendingPaths,{signal});
+      for(let i=0;i<pendingPaths.length;i+=storageProtocol.maxBulkPaths){
+        const batch=pendingPaths.slice(i,i+storageProtocol.maxBulkPaths);
+        await local.permanentErase(batch,{signal});
+        await sync.eraseLedger(batch,{signal});
+        await cloud.ackDelete(deviceId,batch,{signal});
+      }
     })().finally(()=>{reconciling=null;});
     return reconciling;
   }
@@ -99,7 +102,15 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
         }
         const entries=await local.recordOutbox();
         let failed=0,done=0,lastCode=null;
-        const eligible=entries.filter(e=>manual||e.state!=='terminal'&&(e.nextRunAt??0)<=Date.now());
+        // Recover old terminal delete descriptors too, without resending them.
+        // Live data rejected by an already-acknowledged fence remains local.
+        for(const entry of entries){
+          if(entry.lastError==='PATH_ERASED'&&entry.hash===null){
+            if(await local.retireErasedRecord?.(entry))done++;
+          }
+        }
+        const refreshed=done?await local.recordOutbox():entries;
+        const eligible=refreshed.filter(e=>e.lastError!=='PATH_ERASED'&&(manual||e.state!=='terminal'&&(e.nextRunAt??0)<=Date.now()));
         const batch=eligible.slice(0,storageProtocol.maxPage);
         onSyncStatus({state:'running',done,total:entries.length});
         // Leave conflicted/unsynced journal entries durable; no false ACK.
@@ -107,6 +118,20 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
           signal.throwIfAborted();
           try{await publish(entry);done++;onSyncStatus({state:'running',done,total:entries.length});}
           catch(e){
+            if(e.code==='PATH_ERASED'){
+              // A delete may commit between reconcile() and publish(). Follow
+              // the authoritative pending paths, not a guessed wider selector.
+              await reconcile();
+              const remaining=(await local.recordOutbox()).find(current=>current.id===entry.id&&current.token===entry.token);
+              if(!remaining||entry.hash===null&&await local.retireErasedRecord?.(entry)){
+                done++;onSyncStatus({state:'running',done,total:entries.length});continue;
+              }
+              // The server may retain a completed fence (or a chunk-only
+              // fence). Never delete a live record just because a write failed.
+              await local.deferRecord?.(entry,{state:'terminal',lastError:'PATH_ERASED'});
+              onEvent('storage.outbox.flush',{outcome:'PATH_ERASED',durationMs:0});
+              continue;
+            }
             failed++;lastCode=e.code??'STORAGE_UNAVAILABLE';
             if(e.code==='QUOTA_EXCEEDED')quotaPaused=true;
             const attempts=(manual?0:entry.attempts??0)+1;
@@ -115,20 +140,24 @@ export async function createRecordSync(owner,local,{policy=()=>runtimePolicyDefa
             await local.deferRecord?.(entry,{attempts,state:retryable&&attempts<cfg.storageOutboxMaxRetries?'retry':'terminal',lastError:lastCode,nextRunAt:Date.now()+ms});
             if(lastCode==='BACKPRESSURE')blockedUntil=Date.now()+ms;
             onEvent('storage.outbox.flush',{outcome:'failed',durationMs:0});
-            if(retryable||['CAPABILITY_UNAVAILABLE','PATH_ERASED'].includes(lastCode))break;
+            if(retryable||lastCode==='CAPABILITY_UNAVAILABLE')break;
           }
         }
         delay=failed?Math.min(60000,Math.max(cfg.storageOutboxBaseMs,delay*2)):0;failures=0;
         onEvent('storage.outbox.flush',{outcome:failed?'failed':'ok',durationMs:Date.now()-started});
-        const remaining=await local.recordOutbox(),pending=remaining.length;const terminal=remaining.find(e=>e.state==='terminal');
-        onSyncStatus(failed||terminal?{state:'paused',code:lastCode??terminal.lastError??'RETRY_LIMIT'}:{state:pending?'queued':'idle',done,total:entries.length});
+        const remaining=await local.recordOutbox(),pending=remaining.length;const terminal=remaining.find(e=>e.state==='terminal'&&e.lastError!=='PATH_ERASED');
+        const fenced=remaining.filter(e=>e.lastError==='PATH_ERASED').length;
+        onSyncStatus(failed||terminal?{state:'paused',code:lastCode??terminal.lastError??'RETRY_LIMIT'}
+          :remaining.some(e=>e.lastError!=='PATH_ERASED')?{state:'queued',done,total:entries.length}
+          :fenced?{state:'partial',code:'PATH_ERASED',count:fenced,done,total:entries.length}
+          :{state:'idle',done,total:entries.length});
         return {pending,failed};
       }catch(e){failures++;onSyncStatus({state:'paused',code:e.code??'STORAGE_UNAVAILABLE'});delay=Math.min(60000,Math.max(cfg.storageOutboxBaseMs,e.retryAfterMs??0,delay*2));blockedUntil=Date.now()+delay;throw e;}
     })();
     try{return await active;}finally{
       active=null;
       if(!closed&&failures<cfg.storageOutboxMaxRetries){
-        const pending=(await local.recordOutbox()).filter(e=>e.state!=='terminal');
+        const pending=(await local.recordOutbox()).filter(e=>e.state!=='terminal'&&e.lastError!=='PATH_ERASED');
         if(pending.length){const earliest=pending.reduce((min,e)=>Math.min(min,e.nextRunAt??0),Infinity);schedule(Math.max(delay||1000,earliest-Date.now()));}
       }
     }
