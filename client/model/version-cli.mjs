@@ -4,7 +4,7 @@ import {createRecordSync} from './record-sync.mjs';
 import {createBlockSync} from './block-sync.mjs';
 import {tokenize} from '../../contracts/public/command-parser.mjs';
 import {runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
-import {storagePath,storageProtocol,externalBackupsNotice} from '../../contracts/public/storage-apis.mjs';
+import {storagePath,canonicalVirtualPath,storageProtocol,externalBackupsNotice} from '../../contracts/public/storage-apis.mjs';
 
 const usage=[
   'version list [limit] [-Before HASH]',
@@ -12,12 +12,18 @@ const usage=[
   'version files TIME|HASH <value>',
   'version restore TIME|HASH <path|*> <value> [-Confirm]',
   'version verify',
-  'version branch list|select|archive|recover <id> [-Confirm]',
+  'version branch list [<vp>] [-Archived]',
+  'version branch select <vp> <branchId> [-Device|-Account] [-Plan <id>] [-Revision <hash>] [-Confirm]',
+  'version branch archive|recover|merge [<vp>] <branchId> [-Confirm]',
+  'version pointer <vp> [-Device|-Account]',
+  'version pointer reset <vp> [-Device|-Account] [-Plan <id>] [-Confirm]',
+  'version pointer status|cancel <opId>',
   'storage status|usage|verify',
   'storage page <virtual path> [cursor]',
   'storage sync <virtual path>|flush',
   'storage outbox',
   'storage lru [on|off|plan|reclaim]',
+  'storage device list|revoke <deviceId> [-Confirm]',
   'storage download <virtual path> [...] [-Scope local|full]',
   'storage uploadrecover [-Scope local|full] [-Confirm]',
   'storage delete <virtual path> [...] [-Plan <id>] [-Confirm]',
@@ -69,16 +75,36 @@ function parseFlags(tokens){
   const flags={};
   for(let i=0;i<tokens.length;i++){
     const tok=tokens[i];
-    if(tok==='-Confirm'){flags.confirm=true;continue;}
-    if(tok==='-Scope'&&i+1<tokens.length){flags.scope=tokens[++i].toLowerCase();continue;}
-    if(tok==='-Plan'&&i+1<tokens.length){flags.plan=tokens[++i];continue;}
+    const low=tok.toLowerCase();
+    if(low==='-confirm'){flags.confirm=true;continue;}
+    if(low==='-device'){flags.device=true;continue;}
+    if(low==='-account'){flags.account=true;continue;}
+    if(low==='-archived'){flags.archived=true;continue;}
+    if(low==='-scope'&&i+1<tokens.length){flags.scope=tokens[++i].toLowerCase();continue;}
+    if(low==='-plan'&&i+1<tokens.length){flags.plan=tokens[++i];continue;}
+    if(low==='-branch'&&i+1<tokens.length){flags.branch=tokens[++i];continue;}
+    if(low==='-revision'&&i+1<tokens.length){flags.revision=tokens[++i];continue;}
     positional.push(tok);
   }
+  if(flags.device&&flags.account)throw Error('Choose either -Device or -Account');
   return {positional,flags};
 }
 
+function pointerScope(flags){
+  if(flags.account)return 'account';
+  return 'device';
+}
+
+function fileScopeError(){
+  return Object.assign(Error('FILE_SCOPE_REQUIRED: specify a virtual path (vp/... or virtual path/...)'),{code:'FILE_SCOPE_REQUIRED'});
+}
+
+function normCliPath(vp){
+  return canonicalVirtualPath(vp,{allowTimestamp:true});
+}
+
 export function createVersionCLI(scope,options={}){
-  let preview,recovery,recoveryTimer,deletePlan;
+  let preview,recovery,recoveryTimer,deletePlan,pointerPlan;
   const clearRecovery=()=>{clearTimeout(recoveryTimer);recovery=null;};
 
   return async(line,{signal}={})=>{
@@ -89,17 +115,34 @@ export function createVersionCLI(scope,options={}){
     const [group,operation,mode,...args]=words;
     const op=operation?.toLowerCase();
     const kind=group?.toLowerCase();
+    const m=mode?.toLowerCase();
     if(!operation)return usage;
-    const readOnly=kind==='storage'&&['outbox','status','verify','page'].includes(op)||kind==='version'&&['list','show','files','verify'].includes(op);
+    const readOnly=kind==='storage'&&(['outbox','status','verify','page'].includes(op)||op==='device'&&m==='list')
+      ||kind==='version'&&(['list','show','files','verify'].includes(op)||op==='branch'&&m==='list'||op==='pointer'&&!['reset','cancel'].includes(m));
     const owner=await waitForScope(scope,signal,readOnly);
     signal?.throwIfAborted();
     if(preview?.owner!==owner)preview=null;
     if(deletePlan?.owner!==owner)deletePlan=null;
+    if(pointerPlan?.owner!==owner)pointerPlan=null;
     if(recovery?.owner!==owner||kind!=='storage'||op!=='uploadrecover')clearRecovery();
 
     const cloudClient=()=>createCloudStorageClient({identityId:owner,fetcher:options.fetcher});
     const cloudAllowed=options.cloudAllowed?.(owner)??owner!=='static-preview';
     const requireVerified=()=>{if(!cloudAllowed)throw Error('Verified user identity required');};
+
+    if(kind==='storage'&&op==='device'){
+      requireVerified();
+      const cloud=cloudClient();
+      const {positional,flags}=parseFlags(args);
+      if(m==='list'&&!positional.length)return cloud.listDevices({signal});
+      if(m==='revoke'&&positional.length===1){
+        if(!flags.confirm){
+          return {confirmRequired:true,deviceId:positional[0],scope:'device-revoke',next:'storage device revoke "'+positional[0]+'" -Confirm'};
+        }
+        return cloud.revokeDevice(positional[0],{signal});
+      }
+      throw Error('Usage: storage device list|revoke <deviceId> [-Confirm]');
+    }
 
     if(kind==='storage'&&op==='lru'){
       if(args.length||mode!==undefined&&!['on','off','plan','reclaim'].includes(mode)){
@@ -310,9 +353,132 @@ export function createVersionCLI(scope,options={}){
           preview={...result,owner,key};
           return result;
         }
-        if(op==='branch'&&mode==='list'&&!args.length)return await local.branch('list',undefined,{signal});
-        if(op==='branch'&&['select','archive','recover'].includes(mode)&&args.length===2&&args[1]==='-Confirm'){
-          return await local.branch(mode,args[0],{confirm:true,signal});
+        if(op==='branch'){
+          const {positional,flags}=parseFlags(args);
+          if(m==='list'){
+            if(!positional.length)return await local.branch('list',undefined,{signal});
+            if(positional.length!==1)throw Error('Usage: version branch list [<vp>] [-Archived]');
+            const vp=normCliPath(positional[0]);
+            const localInfo=await local.fileBranches(vp,{includeArchived:Boolean(flags.archived),signal});
+            if(!cloudAllowed)return {...localInfo,source:'local'};
+            try{
+              const cloudInfo=await cloudClient().listBranches(vp,{includeArchived:Boolean(flags.archived),signal});
+              const byId=new Map((localInfo.branches??[]).map(b=>[b.branchId,{...b,locations:['local']}]));
+              for(const cb of cloudInfo.items??[]){
+                const prev=byId.get(cb.branchId);
+                if(prev)byId.set(cb.branchId,{...prev,cloudHead:cb.headRevision,state:cb.state??prev.state,locations:['local','cloud']});
+                else byId.set(cb.branchId,{...cb,selected:localInfo.pointer?.branchId===cb.branchId,locations:['cloud']});
+              }
+              return {path:localInfo.path,pointer:localInfo.pointer,branches:[...byId.values()],source:'merged'};
+            }catch(e){
+              if(e.code==='DEVICE_REVOKED')throw e;
+              return {...localInfo,source:'local',cloudError:e.code??'STORAGE_UNAVAILABLE'};
+            }
+          }
+          if(m==='select'){
+            if(positional.length===1)throw fileScopeError();
+            if(positional.length!==2)throw Error('Usage: version branch select <vp> <branchId> [-Device|-Account] [-Plan <id>] [-Revision <hash>] [-Confirm]');
+            const vp=normCliPath(positional[0]),branchId=positional[1],targetScope=pointerScope(flags);
+            if(targetScope==='account'){
+              requireVerified();
+              const cloud=cloudClient();
+              const key=JSON.stringify(['select',vp,branchId,flags.revision??null]);
+              if(!flags.confirm){
+                const res=await cloud.selectPointer({path:vp,branchId,revision:flags.revision??null,scope:'account',confirm:false,signal});
+                pointerPlan={owner,key,planId:res.planId,expires:Date.parse(res.expiresAt),idempotencyKey:crypto.randomUUID()};
+                return {...res,next:'version branch select "'+positional[0]+'" '+branchId+' -Account -Plan '+res.planId+' -Confirm'};
+              }
+              const saved=pointerPlan?.owner===owner&&pointerPlan.key===key?pointerPlan:null;
+              const planId=flags.plan??saved?.planId;
+              if(!planId||saved&&saved.expires<Date.now())throw Error('CONFIRM_REQUIRED: preview the account pointer select command first');
+              const idemKey=saved?.idempotencyKey??crypto.randomUUID();
+              pointerPlan=null;
+              return await cloud.selectPointer({path:vp,branchId,revision:flags.revision??null,scope:'account',plan:planId,confirm:true,idempotencyKey:idemKey,signal});
+            }
+            const localRes=await local.selectFileBranch(vp,branchId,{
+              confirm:true,deviceId:options.deviceId??null,preserveUncommitted:true,pinned:true,signal
+            });
+            let cloudRes=null;
+            if(cloudAllowed&&options.deviceId){
+              cloudRes=await cloudClient().selectPointer({
+                path:vp,branchId,revision:flags.revision??localRes.revision??null,
+                scope:'device',deviceId:options.deviceId,plan:flags.plan??null,confirm:true,
+                idempotencyKey:crypto.randomUUID(),signal
+              });
+            }
+            return {scope:'device',local:localRes,cloud:cloudRes};
+          }
+          if(['archive','recover','merge'].includes(m)){
+            if(positional.length===1){
+              if(m==='merge'||!flags.confirm)throw Error('Usage: version branch '+m+' [<vp>] <branchId> -Confirm');
+              return await local.branch(m,positional[0],{confirm:true,signal});
+            }
+            if(positional.length!==2||!flags.confirm)throw Error('Usage: version branch '+m+' <vp> <branchId> -Confirm');
+            const vp=normCliPath(positional[0]),branchId=positional[1];
+            if(m==='archive')return await local.archiveFileBranch(vp,branchId,{confirm:true,signal});
+            if(m==='recover')return await local.recoverFileBranch(vp,branchId,{confirm:true,signal});
+            return await local.mergeFileBranch(vp,branchId,{confirm:true,signal});
+          }
+        }
+        if(op==='pointer'){
+          if(m==='status'&&args.length===1){
+            requireVerified();
+            return await cloudClient().pointerOpStatus(args[0],{signal});
+          }
+          if(m==='cancel'&&args.length===1){
+            requireVerified();
+            return await cloudClient().pointerOpCancel(args[0],{signal});
+          }
+          if(m==='reset'){
+            const {positional,flags}=parseFlags(args);
+            if(positional.length!==1)throw Error('Usage: version pointer reset <vp> [-Device|-Account] [-Plan <id>] [-Confirm]');
+            const vp=normCliPath(positional[0]),targetScope=pointerScope(flags);
+            if(targetScope==='account'){
+              requireVerified();
+              const cloud=cloudClient();
+              const key=JSON.stringify(['reset',vp]);
+              if(!flags.confirm){
+                const res=await cloud.resetPointer({path:vp,scope:'account',confirm:false,signal});
+                pointerPlan={owner,key,planId:res.planId,expires:Date.parse(res.expiresAt),idempotencyKey:crypto.randomUUID()};
+                return {...res,next:'version pointer reset "'+positional[0]+'" -Account -Plan '+res.planId+' -Confirm'};
+              }
+              const saved=pointerPlan?.owner===owner&&pointerPlan.key===key?pointerPlan:null;
+              const planId=flags.plan??saved?.planId;
+              if(!planId||saved&&saved.expires<Date.now())throw Error('CONFIRM_REQUIRED: preview the account pointer reset command first');
+              const idemKey=saved?.idempotencyKey??crypto.randomUUID();
+              pointerPlan=null;
+              return await cloud.resetPointer({path:vp,scope:'account',plan:planId,confirm:true,idempotencyKey:idemKey,signal});
+            }
+            let cloudRes=null;
+            if(cloudAllowed&&options.deviceId){
+              cloudRes=await cloudClient().resetPointer({
+                path:vp,scope:'device',deviceId:options.deviceId,plan:flags.plan??null,
+                confirm:true,idempotencyKey:crypto.randomUUID(),signal
+              });
+            }
+            const targetBranch=cloudRes?.branchId??'main';
+            const dagInfo=await local.fileBranches(vp,{signal});
+            const localRes=dagInfo.branches.some(b=>b.branchId===targetBranch)
+              ?await local.selectFileBranch(vp,targetBranch,{confirm:true,deviceId:options.deviceId??null,preserveUncommitted:true,pinned:false,signal})
+              :await local.setFilePointer(vp,{deviceId:options.deviceId??null,branchId:targetBranch,headRevision:cloudRes?.revision??null,baselineRevision:cloudRes?.revision??null,pinned:false});
+            return {scope:'device',local:localRes,cloud:cloudRes};
+          }
+          const {positional,flags}=parseFlags([mode,...args].filter(Boolean));
+          if(positional.length!==1)throw Error('Usage: version pointer <vp> [-Device|-Account]');
+          const vp=normCliPath(positional[0]),targetScope=pointerScope(flags);
+          if(targetScope==='account'){
+            requireVerified();
+            return await cloudClient().getPointer(vp,{scope:'account',signal});
+          }
+          const localPtr=await local.filePointer(vp,{signal});
+          if(!cloudAllowed||!options.deviceId)return {scope:'device',path:storagePath(vp),local:localPtr,cloud:null};
+          try{
+            const cloudPtr=await cloudClient().getPointer(vp,{scope:'device',deviceId:options.deviceId,signal});
+            return {scope:'device',path:storagePath(vp),local:localPtr,cloud:cloudPtr};
+          }catch(e){
+            if(e.code==='DEVICE_REVOKED')throw e;
+            return {scope:'device',path:storagePath(vp),local:localPtr,cloud:null,cloudError:e.code??'STORAGE_UNAVAILABLE'};
+          }
         }
       }
       throw Error(usage);

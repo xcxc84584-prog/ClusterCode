@@ -207,3 +207,147 @@ test('stress: offline/reconnect outbox drain with injected drops, conflict 110, 
   const run=await runner({maxJobs:2});
   assert.equal(run.results[0].state,'lease_lost');
 });
+
+test('stress: T37 bounded parallel independent VPs keep sibling VPs & IAM unblocked during VP0 conflict/delay',async()=>{
+  const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+  const {createRecordSync}=await import('./client/model/record-sync.mjs');
+  const {prepareValue}=await import('./client/data/version.mjs');
+  const user={id:'11111111-1111-4111-8111-111111111111',type:'user',role:'user'};
+  const objects=new Map(),values=new Map(),blobs=new Map(),versions=new Map(),metaStore=new Map();
+  const syncMap=new Map(),outbox=new Map(),fileDag=new Map(),devPtr=new Map();
+  let meta={generation:0,head:null,main:'main',branches:{main:{head:null,state:'MAIN'}},full:null,depth:0};
+  const openTrans=async()=>({
+    close(){},
+    async state({keys,prefix,metadataOnly=false}={}){
+      const refs=new Map();
+      if(!metadataOnly){
+        if(keys){for(const k of keys)if(objects.has(k))refs.set(k,objects.get(k));}
+        else{for(const [k,v] of objects)if(prefix===undefined||k.startsWith(prefix))refs.set(k,v);}
+      }
+      return {meta:structuredClone(meta),refs};
+    },
+    async get(s,k){return s==='blobs'?blobs.get(k):s==='values'?values.get(k):s==='versions'?versions.get(k):metaStore.get(k);},
+    async getMany(s,ks){return ks.map(k=>(s==='values'?values:blobs).get(k));},
+    async put(s,k,v){if(s==='metadata')metaStore.set(k,structuredClone(v));},
+    async remove(s,k){if(s==='metadata')metaStore.delete(k);},
+    async keys(s){return s==='versions'?[...versions.keys()]:s==='values'?[...values.keys()]:s==='blobs'?[...blobs.keys()]:[...metaStore.keys()];},
+    async fileDagGet(p){return structuredClone(fileDag.get(p)??null);},
+    async fileDagList(){return [...fileDag.entries()].map(([k,v])=>[k,structuredClone(v)]);},
+    async devicePointerGet(p){return structuredClone(devPtr.get(p)??null);},
+    async devicePointerList(){return [...devPtr.entries()].map(([k,v])=>[k,structuredClone(v)]);},
+    async devicePointerPut(p,v){devPtr.set(p,structuredClone(v));},
+    async devicePointerDelete(p){devPtr.delete(p);},
+    async deviceIdentityGet(){return null;},
+    async deviceIdentityPut(){},
+    async syncGet(k){return structuredClone(syncMap.get(k));},
+    async syncCAS(k,g,row){
+      const cur=syncMap.get(k)?.generation??0;
+      if(cur!==g)throw Object.assign(Error('REVISION_CONFLICT'),{code:'REVISION_CONFLICT'});
+      const next={...structuredClone(row),generation:g+1};syncMap.set(k,next);return structuredClone(next);
+    },
+    async syncDelete(k){syncMap.delete(k);},
+    async outboxList(){return [...outbox.values()].map(v=>structuredClone(v));},
+    async outboxPut(e){outbox.set(e.id,structuredClone(e));},
+    async outboxDelete(id){outbox.delete(id);},
+    async recordAcknowledge(e){if(outbox.get(e.id)?.token===e.token)outbox.delete(e.id);},
+    async recordDefer(e,patch){const cur=outbox.get(e.id);if(cur&&cur.token===e.token)outbox.set(e.id,{...cur,...patch});},
+    async apply(expected,p){
+      if(meta.generation!==expected)throw Object.assign(Error('REVISION_CONFLICT'),{code:'REVISION_CONFLICT'});
+      for(const [k,v] of p.values??[])values.set(k,v);
+      for(const [k,v] of p.blobs??[])blobs.set(k,v);
+      for(const n of p.versions??[])versions.set(n.hash,n);
+      for(const [k,v] of p.changes??[]){if(v===null)objects.delete(k);else objects.set(k,v);}
+      for(const [k,v] of p.recordChanges??[])outbox.set('rec:'+k,{id:'rec:'+k,kind:'record',path:'virtual path/'+k,hash:v,token:crypto.randomUUID(),state:'pending',attempts:0,nextRunAt:0});
+      for(const [k,upd] of p.fileUpdates??[]){if(upd.dag)fileDag.set(k,structuredClone(upd.dag));if(upd.pointer)devPtr.set(k,structuredClone(upd.pointer));}
+      for(const k of p.eraseFileMeta??[]){fileDag.delete(k);devPtr.delete(k);}
+      meta={...structuredClone(p.meta),generation:expected+1};
+    }
+  });
+  const rows=new Map(),heads=new Map(),cloudObjects=new Map(),branches=new Map();
+  const metadata={
+    async usage(){return {totalBytes:5e9,usedBytes:0,reservedBytes:0,lruEnabled:true,generation:0};},
+    async find(owner,p,rev=null,_ctx=null,br=null){
+      if(rev)return rows.get(owner+':'+rev)??null;
+      const bHead=br?branches.get(owner+':'+p+':'+br):heads.get(owner+':'+p);
+      return bHead?rows.get(owner+':'+bHead)??null:null;
+    },
+    async reserve(owner,b){
+      if(rows.has(owner+':'+b.id))return rows.get(owner+':'+b.id).state==='committed'?'committed':'OPERATION_PENDING';
+      if((heads.get(owner+':'+b.path)??null)!==b.expected)return 'REVISION_CONFLICT';
+      const r={owner,operation:b.id,...b,branchId:'main',state:'reserved',committedAt:new Date().toISOString()};
+      rows.set(owner+':'+b.id,r);rows.set(owner+':'+b.revision,r);return 'reserved';
+    },
+    async commit(owner,id){const r=rows.get(owner+':'+id);r.state='committed';heads.set(owner+':'+r.path,r.revision);branches.set(owner+':'+r.path+':main',r.revision);return 'committed';},
+    async reserveBranch(owner,b){return metadata.reserve(owner,b);},
+    async commitBranch(owner,id){const st=await metadata.commit(owner,id);const r=rows.get(owner+':'+id);return {state:st,revision:r.revision,branchId:r.branchId,committedAt:r.committedAt,tombstone:false};},
+    async registerDevice(_o,devId){return {state:'active',deviceId:devId,registeredSeq:0};},
+    async ackDelete(){return {pendingPaths:[]};},
+    async ackPointerOps(){return {state:'ok',pendingOps:[]};},
+    async cancel(){return true;},
+    async release(){return true;}
+  };
+  const service=createStorageService({metadata,objects:{async put(k,v){cloudObjects.set(k,v);},async get(k){return cloudObjects.get(k)??null;},async delete(k){cloudObjects.delete(k);}}});
+  const origin='https://cluster.example';
+  const gateway=createGateway({origin,invoke:(id,args,ctx)=>id==='iam.visitor.ensure'?{identity:user}:service.handlers[id](args,ctx)});
+  // Seed a conflicting remote revision on vp-0 before client flush.
+  const prep=await prepareValue({id:'vp-0',text:'remote-vp-0'});
+  const remoteDesc=new TextEncoder().encode(JSON.stringify({version:1,recordHash:prep.hash,data:prep.data,blobs:[]}));
+  const remoteRev=await service.handlers['storage.block.commit']({path:'virtual path/chat/stress/messages/vp-0',id:crypto.randomUUID(),hash:await sha(remoteDesc),bytes:remoteDesc},{actor:user});
+  const inflight=new Set(),latencies=[],siblingStart=new Map();
+  let peakParallel=0,vp0Delayed=false;
+  const parallelCap=4,vpCount=24;
+  const fetcher=async(url,init)=>{
+    const isBlockPost=url.endsWith('/api/storage/block')&&init?.method==='POST';
+    const isHead=url.endsWith('/api/storage/head');
+    let vpTag=null;
+    if(isBlockPost){
+      vpTag=decodeURIComponent(init.headers?.['X-CC-Path']??'');
+      inflight.add(vpTag);
+      peakParallel=Math.max(peakParallel,inflight.size);
+      siblingStart.set(vpTag,performance.now());
+      await new Promise(r=>setTimeout(r,vpTag.endsWith('/vp-0')?55:12));
+    }else if(isHead){
+      try{
+        const body=JSON.parse(init.body??'{}');
+        if(body.path?.endsWith('/vp-0')){vp0Delayed=true;await new Promise(r=>setTimeout(r,55));}
+      }catch{}
+    }
+    try{
+      return await gateway(new Request(origin+url,{...init,headers:{...init?.headers,Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+    }finally{
+      if(vpTag){inflight.delete(vpTag);latencies.push(performance.now()-siblingStart.get(vpTag));}
+    }
+  };
+  const cfg=()=>({localFlushMs:10000,localSnapshotEvery:512,storageSyncMaxParallelVPs:parallelCap,storageOutboxBaseMs:1,storageOutboxMaxRetries:3});
+  const local=await createLocalStorageModel(user.id,{openTrans,cloudEnabled:true,policy:cfg});
+  let coordinator;
+  try{
+    for(let i=0;i<vpCount;i++)local.stage('chat/stress/messages/vp-'+i,{id:'vp-'+i,text:'local-'+i});
+    await local.flush();
+    coordinator=await createRecordSync(user.id,local,{openTrans,fetcher,policy:cfg,deviceId:'dev-stress'});
+    const tStart=performance.now();
+    const flushP=coordinator.flush({manual:true});
+    const iamStart=performance.now();
+    const iamRes=await gateway(new Request(origin+'/api/storage/usage',{method:'GET',headers:{Origin:origin,Cookie:'__Host-cc_user='+'a'.repeat(43)}}));
+    const iamMs=performance.now()-iamStart;
+    await flushP;
+    const elapsedMs=Math.max(1,performance.now()-tStart);
+    assert.equal(iamRes.status,200);
+    assert.ok(iamMs<200,`expected IAM/usage <200ms, got ${iamMs.toFixed(1)}ms`);
+    assert.equal(vp0Delayed,true);
+    assert.ok(peakParallel>=2&&peakParallel<=parallelCap,`expected 2 <= peakParallel <= ${parallelCap}, got ${peakParallel}`);
+    // vp-0 conflict branch is preserved without overwriting local Main or stalling siblings.
+    assert.ok((await local.fileBranches('chat/stress/messages/vp-0')).branches.some(b=>b.branchId==='cloud-'+remoteRev.revision));
+    assert.equal((await local.readRecord('chat/stress/messages/vp-0')).value.text,'local-0');
+    for(let i=1;i<vpCount;i++)assert.ok(heads.has(user.id+':chat/stress/messages/vp-'+i),`missing cloud commit for vp-${i}`);
+    const sorted=latencies.sort((a,b)=>a-b);
+    const throughput=((vpCount-1)/(elapsedMs/1000)).toFixed(1);
+    const rssMb=(process.memoryUsage().rss/1048576).toFixed(1);
+    console.info(`Synthetic parallel VP stress (local harness, real createRecordSync, ${vpCount} VPs, cap=${parallelCap}, peakParallel=${peakParallel}, iamMs=${iamMs.toFixed(1)}ms): p50=${percentile(sorted,0.5).toFixed(2)}ms p95=${percentile(sorted,0.95).toFixed(2)}ms p99=${percentile(sorted,0.99).toFixed(2)}ms throughput=${throughput}ops/s peakRss=${rssMb}MB`);
+  }finally{
+    await coordinator?.close();
+    await local.close();
+  }
+});
+
+

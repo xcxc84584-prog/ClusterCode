@@ -51,7 +51,8 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
           if(op==='block'&&req.method==='GET'){
             const result=await invoke('storage.block.read',{
               path:url.searchParams.get('path'),
-              revision:url.searchParams.get('revision')
+              revision:url.searchParams.get('revision'),
+              branchId:url.searchParams.get('branch')||null
             },sc);
             return new Response(result.bytes,{headers:{
               'Content-Type':'application/octet-stream',
@@ -65,6 +66,9 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
             let path;
             try{path=decodeURIComponent(req.headers.get('X-CC-Path')??'');}
             catch{throw storageError('INVALID_PATH');}
+            let dependencyRefs=[];
+            const rawDeps=req.headers.get('X-CC-Dependencies');
+            if(rawDeps){try{dependencyRefs=JSON.parse(rawDeps);}catch{throw storageError('INVALID_REQUEST');}}
             const bytes=await boundedBody(req,storageProtocol.blockBytes,ctx.signal);
             return response(200,await invoke('storage.block.commit',{
               path,
@@ -72,6 +76,12 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
               expected:req.headers.get('X-CC-Expected')||null,
               hash:req.headers.get('X-CC-Hash'),
               recordOrder:req.headers.has('X-CC-Order')?Number(req.headers.get('X-CC-Order')):null,
+              branchId:req.headers.get('X-CC-Branch')||null,
+              deviceId:req.headers.get('X-CC-Device')||null,
+              tombstone:req.headers.get('X-CC-Tombstone')==='1',
+              contentHash:req.headers.get('X-CC-Content-Hash')||null,
+              dependencyRefs,
+              crudOp:req.headers.get('X-CC-Crud-Op')||null,
               bytes
             },sc));
           }
@@ -80,6 +90,13 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
             const id=url.searchParams.get('id');
             if(id)return response(200,await invoke('storage.job.status',{id},sc));
             return response(200,await invoke('storage.job.list',{limit:limit?Number(limit):20},sc));
+          }
+          if(op==='pointer/op'&&req.method==='GET'){
+            const id=url.searchParams.get('id');
+            return response(200,await invoke('storage.pointer.op.status',{id},sc));
+          }
+          if(op==='device/list'&&req.method==='GET'){
+            return response(200,await invoke('storage.device.list',{},sc));
           }
           if(req.method==='POST'){
             const jsonRoutes={
@@ -92,6 +109,18 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
               'manifest/read':['storage.manifest.read',8192],
               'direct/authorize':['storage.direct.authorize',8192],
               'direct/finalize':['storage.direct.finalize',8192],
+              'device/register':['storage.device.register',4096],
+              'device/revoke':['storage.device.revoke',4096],
+              'device/list':['storage.device.list',4096],
+              'file/branches':['storage.file.branches',8192],
+              'file/branch/archive':['storage.file.branch.archive',8192],
+              'file/latest':['storage.file.latest',8192],
+              'pointer/get':['storage.pointer.get',8192],
+              'pointer/select':['storage.pointer.select',8192],
+              'pointer/reset':['storage.pointer.reset',8192],
+              'pointer/ack':['storage.pointer.ack',32768],
+              'pointer/op':['storage.pointer.op.status',4096],
+              'pointer/op/cancel':['storage.pointer.op.cancel',4096],
               'file/download':['storage.file.download',32768],
               'file/delete':['storage.file.delete',32768],
               'file/delete/ack':['storage.delete.ack',32768],
@@ -107,11 +136,13 @@ export function createGateway({origin,invoke,audit=()=>{},prepare=async()=>{}}){
           return response(404,{code:'NOT_FOUND'});
         }catch(e){
           const codes={
-            INVALID_REQUEST:400,INVALID_PATH:400,INVALID_MANIFEST:400,INVALID_BACKUP:400,BACKUP_LIMIT:413,
-            BODY_LIMIT:413,PERMISSION_DENIED:403,QUOTA_UNAVAILABLE:403,
-            QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,
+            INVALID_REQUEST:400,INVALID_PATH:400,INVALID_BRANCH:400,FILE_SCOPE_REQUIRED:400,
+            INVALID_MANIFEST:400,INVALID_BACKUP:400,INVALID_REVISION:400,BACKUP_LIMIT:413,
+            BODY_LIMIT:413,PERMISSION_DENIED:403,QUOTA_UNAVAILABLE:403,DEVICE_REVOKED:403,
+            QUOTA_EXCEEDED:409,REVISION_CONFLICT:409,OPERATION_CONFLICT:409,ALREADY_EXISTS:409,
             OPERATION_PENDING:409,OPERATION_EXPIRED:409,INDEX_SNAPSHOT_EXPIRED:409,
-            STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,UNKNOWN_DELETE_PLAN:404,
+            STALE_RESTORE_PLAN:409,STALE_DELETE_PLAN:409,STALE_POINTER_PLAN:409,
+            UNKNOWN_DELETE_PLAN:404,UNKNOWN_POINTER_PLAN:404,NOT_CANCELLABLE:409,
             AMBIGUOUS_PATH:409,MISSING_BLOCK:409,REFERENCED_BLOCK:409,PATH_ERASED:410,
             NOT_FOUND:404,BACKPRESSURE:429,CAPABILITY_UNAVAILABLE:503,OUTCOME_UNKNOWN:409,TIMEOUT:408,CANCELLED:408,
             DIRECT_UPLOAD_UNCONFIGURED:503,DIRECT_VERIFICATION_UNAVAILABLE:503,DUPLICATE_BLOCK:409,CORRUPT_BLOCK:500

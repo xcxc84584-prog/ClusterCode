@@ -88,16 +88,23 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
       };
     },
 
-    async find(owner,path,revision,ctx){
+    async find(owner,path,revision,ctx,branchId=null){
       const sql=sqlFor(ctx);
       return first(await sql`
-        SELECT b.operation,b.revision,b.hash,b.size,b.record_order::text AS "recordOrder"
+        SELECT b.operation,b.revision,b.hash,b.size,b.record_order::text AS "recordOrder",
+               b.branch_id AS "branchId",b.tombstone,b.content_hash AS "contentHash",
+               b.dependency_refs AS "dependencyRefs",b.crud_op AS "crudOp",
+               b.committed_at AS "committedAt",b.deleted_at AS "deletedAt"
         FROM cc_storage_block b
         WHERE b.principal_id=${owner}::uuid
           AND b.path=${path}
           AND b.state='committed'
           AND b.revision=COALESCE(
             ${revision}::text,
+            CASE WHEN ${branchId}::text IS NOT NULL THEN
+              (SELECT fb.head_revision FROM cc_storage_file_branch fb
+                WHERE fb.principal_id=${owner}::uuid AND fb.path=${path} AND fb.branch_id=${branchId}::text AND fb.state='active')
+            ELSE NULL END,
             (SELECT h.revision FROM cc_storage_head h WHERE h.principal_id=${owner}::uuid AND h.path=${path})
           )
       `);
@@ -250,12 +257,128 @@ export function createNeonStorageStore({url,sql:injectedSql}={}){
 
     async registerDevice(owner,deviceId,ctx){
       const sql=sqlFor(ctx);
-      await sql`INSERT INTO cc_storage_account(principal_id) VALUES(${owner}::uuid) ON CONFLICT DO NOTHING`;
-      await sql`
-        INSERT INTO cc_storage_device(principal_id,device_id,last_seen_at)
-        VALUES(${owner}::uuid,${deviceId},now())
-        ON CONFLICT(principal_id,device_id) DO UPDATE SET last_seen_at=now()
+      return first(await sql`SELECT cc_storage_device_register(${owner}::uuid,${deviceId}) AS result`)?.result;
+    },
+
+    async revokeDevice(owner,deviceId,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_device_revoke(${owner}::uuid,${deviceId}) AS result`)?.result;
+    },
+
+    async listDevices(owner,ctx){
+      const sql=sqlFor(ctx);
+      return sql`
+        SELECT device_id AS "deviceId",registered_seq::text AS "registeredSeq",
+               generation::text AS generation,last_seen_at AS "lastSeenAt",revoked_at AS "revokedAt"
+        FROM cc_storage_device WHERE principal_id=${owner}::uuid
+        ORDER BY last_seen_at DESC,device_id ASC
       `;
+    },
+
+    async listBranches(owner,path,includeArchived=false,ctx){
+      const sql=sqlFor(ctx);
+      return sql`
+        SELECT branch_id AS "branchId",path,head_revision AS "headRevision",
+               base_revision AS "baseRevision",state,committed_at AS "committedAt",updated_at AS "updatedAt"
+        FROM cc_storage_file_branch
+        WHERE principal_id=${owner}::uuid AND path=${path}
+          AND (${Boolean(includeArchived)} OR state='active')
+        ORDER BY committed_at DESC,branch_id ASC
+      `;
+    },
+
+    async archiveBranch(owner,path,branchId,action,ctx){
+      const sql=sqlFor(ctx);
+      const nextState=action==='recover'?'active':'archived';
+      return first(await sql`
+        UPDATE cc_storage_file_branch
+        SET state=${nextState},updated_at=now()
+        WHERE principal_id=${owner}::uuid AND path=${path} AND branch_id=${branchId}
+          AND branch_id<>'main'
+        RETURNING branch_id AS "branchId",path,head_revision AS "headRevision",state,updated_at AS "updatedAt"
+      `);
+    },
+
+    async latestRevision(owner,path,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_latest_revision(${owner}::uuid,${path}) AS result`)?.result;
+    },
+
+    async reserveBranch(owner,b,ctx){
+      const sql=sqlFor(ctx);
+      return status(await sql`
+        SELECT cc_storage_reserve_branch(
+          ${owner}::uuid,${b.id}::uuid,${b.path},${b.branchId??'main'},${b.revision},${b.expected},
+          ${b.hash},${b.size},${b.recordOrder??null}::bigint,${Boolean(b.tombstone)},
+          ${b.contentHash??null},${JSON.stringify(b.dependencyRefs??[])}::jsonb,${b.crudOp??null}
+        ) AS state
+      `);
+    },
+
+    async commitBranch(owner,id,deviceId,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_commit_branch(${owner}::uuid,${id}::uuid,${deviceId??null}) AS result`)?.result;
+    },
+
+    async resolvePointer(owner,deviceId,path,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_pointer_resolve(${owner}::uuid,${deviceId??''},${path}) AS result`)?.result;
+    },
+
+    async readAccountIntent(owner,path,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`
+        SELECT path,target_branch AS "targetBranch",target_revision AS "targetRevision",
+               op_kind AS "opKind",intent_generation::text AS "intentGeneration",
+               op_id AS "opId",updated_at AS "updatedAt"
+        FROM cc_storage_account_pointer_intent
+        WHERE principal_id=${owner}::uuid AND path=${path}
+      `);
+    },
+
+    async planPointerOp(owner,plan,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`
+        SELECT cc_storage_pointer_plan(
+          ${owner}::uuid,${plan.id}::uuid,${plan.actorId}::uuid,${plan.actorRole},
+          ${plan.scope},${plan.deviceId??null},${plan.path},${plan.opKind},
+          ${plan.branchId??null},${plan.revision??null},${plan.idempotencyKey??null},${plan.ttlSeconds}
+        ) AS result
+      `)?.result;
+    },
+
+    async commitPointerOp(owner,planId,idempotencyKey,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_pointer_commit(${owner}::uuid,${planId}::uuid,${idempotencyKey??null}) AS result`)?.result;
+    },
+
+    async ackPointerOps(owner,deviceId,ops,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_pointer_ack(${owner}::uuid,${deviceId},${JSON.stringify(ops??[])}::jsonb) AS result`)?.result;
+    },
+
+    async pointerOpStatus(owner,id,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`
+        SELECT id,scope,device_id AS "deviceId",path,target_branch AS "targetBranch",
+               target_revision AS "targetRevision",op_kind AS "opKind",state,
+               intent_generation::text AS "intentGeneration",preview,
+               pending_devices AS "pendingDevices",confirmed_devices AS "confirmedDevices",
+               failed_devices AS "failedDevices",result,expires_at AS "expiresAt",
+               created_at AS "createdAt",committed_at AS "committedAt"
+        FROM cc_storage_pointer_op
+        WHERE principal_id=${owner}::uuid AND id=${id}::uuid
+      `);
+    },
+
+    async pointerOpCancel(owner,id,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_pointer_op_cancel(${owner}::uuid,${id}::uuid) AS result`)?.result;
+    },
+
+    async purgeExpiredDeleted(owner,retentionHours,limit=100,ctx){
+      const sql=sqlFor(ctx);
+      return first(await sql`SELECT cc_storage_purge_expired_deleted(${owner}::uuid,${retentionHours}::integer,${limit}::integer) AS result`)?.result;
     },
 
     async createDeletePlan(owner,plan,ctx){
@@ -471,7 +594,9 @@ export function createShardedStorageStore(shards){
   const ownerOps=[
     'usage','page','find','roomErased','lru','reserve','commit','cancel','release',
     'publishManifest','readManifest','listManifestHistory','listBlockHistory','findBackupMaterial','createRestorePlan','readRestorePlan','restoreArchive','touchLru','planLru','reclaimLru',
-    'registerDevice','createDeletePlan','commitDelete','ackDelete',
+    'registerDevice','revokeDevice','listDevices','listBranches','archiveBranch','latestRevision','reserveBranch','commitBranch',
+    'resolvePointer','readAccountIntent','planPointerOp','commitPointerOp','ackPointerOps','pointerOpStatus','pointerOpCancel','purgeExpiredDeleted',
+    'createDeletePlan','commitDelete','ackDelete',
     'authorizeDirect','getDirect','finalizeDirect','releaseDirectQuota',
     'jobCreate','jobStatus','jobList','jobCancel'
   ];

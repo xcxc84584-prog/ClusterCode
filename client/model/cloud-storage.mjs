@@ -15,7 +15,7 @@ function retryMs(response){
 export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={}){
   const identityHeaders=identityId?{'X-CC-Identity':identityId}:{};
   async function request(route,options,decode,{readOnly=false}={}){
-    const lane=/^(jobs(?:\?|$)|usage$|file\/delete$)/.test(route)?'control':'bulk';
+    const lane=/^(jobs(?:\?|$)|usage$|file\/delete$|device\/|pointer\/)/.test(route)?'control':'bulk';
     const key=(identityId??'anonymous')+':'+lane,time=Date.now();
     const blocked=cooldowns.get(key)??0;
     if(blocked>time)throw Object.assign(Error('BACKPRESSURE'),{code:'BACKPRESSURE',retryAfterMs:blocked-time});
@@ -52,7 +52,7 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
       method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',signal,
       headers:{...identityHeaders,...(body===undefined?{}:{'Content-Type':'application/json'})},
       ...(body===undefined?{}:{body:JSON.stringify(body)})
-    },response=>response.json(),{readOnly:body===undefined||['index','head','manifest/read','lru/plan','file/download'].includes(route)});
+    },response=>response.json(),{readOnly:body===undefined||['index','head','manifest/read','lru/plan','file/download','file/branches','file/latest','pointer/get','device/list','pointer/op'].includes(route)});
   }
 
   return {
@@ -63,9 +63,9 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
       return json('index',{prefix,after,limit,generation,chronological},signal);
     },
 
-    head:(path,{signal}={})=>{
+    head:(path,{branchId=null,deviceId=null,signal}={})=>{
       storagePath(path);
-      return json('head',{path},signal);
+      return json('head',{path,...(branchId?{branchId}:{}),...(deviceId?{deviceId}:{})},signal);
     },
 
     state:syncState,
@@ -90,6 +90,39 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
 
     finalizeDirect:(uploadId,{signal}={})=>json('direct/finalize',{uploadId},signal),
 
+    registerDevice:(deviceId,{signal}={})=>json('device/register',{deviceId},signal),
+    revokeDevice:(deviceId,{accountId=null,signal}={})=>json('device/revoke',{deviceId,...(accountId?{accountId}:{})},signal),
+    listDevices:({accountId=null,signal}={})=>json('device/list',{...(accountId?{accountId}:{})},signal),
+
+    listBranches:(path,{includeArchived=false,accountId=null,signal}={})=>{
+      storagePath(path,{allowTimestamp:true});
+      return json('file/branches',{path,includeArchived,...(accountId?{accountId}:{})},signal);
+    },
+    archiveBranch:(path,branchId,action='archive',{accountId=null,signal}={})=>{
+      storagePath(path,{allowTimestamp:true});
+      return json('file/branch/archive',{path,branchId,action,...(accountId?{accountId}:{})},signal);
+    },
+    latestRevision:(path,{accountId=null,signal}={})=>{
+      storagePath(path,{allowTimestamp:true});
+      return json('file/latest',{path,...(accountId?{accountId}:{})},signal);
+    },
+
+    getPointer:(path,{scope='device',deviceId=null,accountId=null,signal}={})=>{
+      storagePath(path,{allowTimestamp:true});
+      return json('pointer/get',{path,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{})},signal);
+    },
+    selectPointer:({path,branchId,revision=null,scope='device',deviceId=null,accountId=null,plan=null,confirm=false,idempotencyKey=null,signal})=>{
+      storagePath(path,{allowTimestamp:true});
+      return json('pointer/select',{path,branchId,revision,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{}),...(plan?{plan}:{}),confirm,...(idempotencyKey?{idempotencyKey}:{})},signal);
+    },
+    resetPointer:({path,scope='device',deviceId=null,accountId=null,plan=null,confirm=false,idempotencyKey=null,signal})=>{
+      storagePath(path,{allowTimestamp:true});
+      return json('pointer/reset',{path,scope,...(deviceId?{deviceId}:{}),...(accountId?{accountId}:{}),...(plan?{plan}:{}),confirm,...(idempotencyKey?{idempotencyKey}:{})},signal);
+    },
+    ackPointerOps:(deviceId,ops=[],{signal}={})=>json('pointer/ack',{deviceId,ops},signal),
+    pointerOpStatus:(id,{accountId=null,signal}={})=>json(accountId?'pointer/op':'pointer/op?id='+encodeURIComponent(id),accountId?{id,accountId}:undefined,signal),
+    pointerOpCancel:(id,{accountId=null,signal}={})=>json('pointer/op/cancel',{id,...(accountId?{accountId}:{})},signal),
+
     downloadBackup:(paths,{signal}={})=>json('file/download',{paths},signal),
 
     previewDelete:(paths,{deviceId=null,signal}={})=>json('file/delete',{paths,confirm:false,deviceId},signal),
@@ -105,7 +138,7 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
     jobList:(limit=20,{signal}={})=>json('jobs?limit='+encodeURIComponent(String(limit)),undefined,signal),
     jobCancel:(id,{signal}={})=>json('jobs/cancel',{id},signal),
 
-    async commit(path,bytes,{expected=null,id=crypto.randomUUID(),recordOrder=null,signal}={}){
+    async commit(path,bytes,{expected=null,id=crypto.randomUUID(),recordOrder=null,branchId=null,deviceId=null,tombstone=false,contentHash=null,dependencyRefs=null,crudOp=null,signal}={}){
       storagePath(path);
       if(!(bytes instanceof Uint8Array)||bytes.byteLength>storageProtocol.blockBytes||!bytes.byteLength){
         throw Error('Invalid block');
@@ -118,16 +151,22 @@ export function createCloudStorageClient({fetcher=globalThis.fetch,identityId}={
         'X-CC-Expected':expected??'',
         'X-CC-Operation':id,
         'X-CC-Hash':hash,
-        ...(recordOrder===null?{}:{'X-CC-Order':String(recordOrder)})
+        ...(recordOrder===null?{}:{'X-CC-Order':String(recordOrder)}),
+        ...(branchId?{'X-CC-Branch':branchId}:{}),
+        ...(deviceId?{'X-CC-Device':deviceId}:{}),
+        ...(tombstone?{'X-CC-Tombstone':'1'}:{}),
+        ...(contentHash?{'X-CC-Content-Hash':contentHash}:{}),
+        ...(dependencyRefs?.length?{'X-CC-Dependencies':JSON.stringify(dependencyRefs)}:{}),
+        ...(crudOp?{'X-CC-Crud-Op':crudOp}:{})
       };
       return request('block',{
         method:'POST',credentials:'same-origin',cache:'no-store',headers,body:bytes,signal
       },response=>response.json());
     },
 
-    async read(path,{revision,signal,onProgress}={}){
+    async read(path,{revision,branchId=null,signal,onProgress}={}){
       storagePath(path);
-      const query=new URLSearchParams({path,...(revision?{revision}:{})});
+      const query=new URLSearchParams({path,...(revision?{revision}:{}),...(branchId?{branch:branchId}:{})});
       return request('block?'+query,{credentials:'same-origin',cache:'no-store',headers:identityHeaders,signal},async response=>{
         const data=new Uint8Array(await response.arrayBuffer());
         if(typeof onProgress==='function')onProgress(data.byteLength,data.byteLength);

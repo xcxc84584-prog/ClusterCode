@@ -19,7 +19,15 @@ export const controlCommands=[
  command('supplier capability status','Inspect a capability without secrets.',[p('Capability','string',true)]),
  command('supplier capability switch','Select a configured registered provider.',[p('Capability','string',true),p('Provider','string',true),p('Revision','integer',true),p('Confirm','switch')],true),
  command('supplier capability disable','Disable a registered capability when permitted.',[p('Capability','string',true),p('Provider','string',true),p('Revision','integer',true),p('Confirm','switch')],true),
- command('supplier capability enable','Re-enable an existing configured capability.',[p('Capability','string',true),p('Provider','string',true),p('Revision','integer',true),p('Confirm','switch')],true)
+ command('supplier capability enable','Re-enable an existing configured capability.',[p('Capability','string',true),p('Provider','string',true),p('Revision','integer',true),p('Confirm','switch')],true),
+ {path:'diagnosis storage branch list',description:'List file-level branches for a virtual path.',params:[p('Path','string',true),p('Account'),p('Archived','switch')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.branch.list'},
+ {path:'diagnosis storage pointer get',description:'Inspect device or account pointer for a virtual path.',params:[p('Path','string',true),p('Scope'),p('Device'),p('Account')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.pointer.get'},
+ {path:'diagnosis storage pointer select',description:'Select a file-level branch or revision for device or account scope.',params:[p('Path','string',true),p('Branch','string',true),p('Revision'),p('Scope'),p('Device'),p('Account'),p('Plan'),p('Confirm','switch')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.pointer.select'},
+ {path:'diagnosis storage pointer reset',description:'Reset device or account pointer for a virtual path back to latest.',params:[p('Path','string',true),p('Scope'),p('Device'),p('Account'),p('Plan'),p('Confirm','switch')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.pointer.reset'},
+ {path:'diagnosis storage pointer status',description:'Inspect a durable pointer operation status.',params:[p('Id','string',true),p('Account')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.pointer.status'},
+ {path:'diagnosis storage pointer cancel',description:'Cancel a pending non-completed pointer operation.',params:[p('Id','string',true),p('Account')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.pointer.cancel'},
+ {path:'diagnosis storage device list',description:'List registered devices for the scoped account.',params:[p('Account')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.device.list'},
+ {path:'diagnosis storage device revoke',description:'Revoke a registered device and clear its sparse pointers.',params:[p('Device','string',true),p('Account'),p('Confirm','switch')],scope:'identity.read',admin:false,human:false,apiId:'diagnosis.storage.device.revoke'}
 ];
 const c=(op,description,request,response,example)=>apiContract('database.control.'+op,description,request,response,{request:example,response:{revision:0}});
 export const controlContracts=[

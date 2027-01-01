@@ -44,13 +44,41 @@ export function storageQuota(identity,policy={}){
   return null;
 }
 
-export function storagePath(path,{root=false}={}){
-  if(typeof path!=='string'||path.length>storageProtocol.maxPathLength||!path.startsWith('virtual path/')){
+const timestampSuffixPattern=/\(([^()/\\\x00-\x1f\x7f]{1,64})\)$/;
+function parsePrefix(path){
+  if(typeof path!=='string'||path.length>storageProtocol.maxPathLength){
     throw pathErr('INVALID_PATH');
   }
-  const relative=path.slice(13).replace(/\/$/,'');
+  if(path.startsWith('virtual path/'))return {prefix:'virtual path/',rest:path.slice(13)};
+  if(path.startsWith('vp/'))return {prefix:'vp/',rest:path.slice(3)};
+  throw pathErr('INVALID_PATH');
+}
+
+function validTimestamp(raw){
+  if(/^\d{1,15}$/.test(raw))return Number.isSafeInteger(Number(raw))?raw:null;
+  if(/^t\d{1,15}$/.test(raw))return raw;
+  if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(raw)&&Number.isFinite(Date.parse(raw))){
+    return new Date(raw).toISOString();
+  }
+  return null;
+}
+
+export function parseVirtualPath(path,{root=false,allowTimestamp=true}={}){
+  const {prefix,rest}=parsePrefix(path);
+  let body=rest,revisionTime=null;
+  if(allowTimestamp){
+    const match=timestampSuffixPattern.exec(body);
+    if(match){
+      const parsed=validTimestamp(match[1]);
+      if(parsed===null)throw pathErr('INVALID_PATH','Invalid virtual path timestamp annotation');
+      revisionTime=parsed;
+      body=body.slice(0,-match[0].length);
+    }
+  }
+  const trailing=body.endsWith('/')?'/':'';
+  const relative=body.replace(/\/$/,'');
   if(!relative){
-    if(root)return '';
+    if(root&&revisionTime===null)return {prefix,relative:'',revisionTime:null,trailing};
     throw pathErr('INVALID_PATH','Root is not a file');
   }
   const parts=relative.split('/');
@@ -59,8 +87,20 @@ export function storagePath(path,{root=false}={}){
       throw pathErr('INVALID_PATH','Invalid virtual path component');
     }
   }
-  return relative;
+  return {prefix,relative,revisionTime,trailing};
 }
+
+export function storagePath(path,{root=false,allowTimestamp=false}={}){
+  return parseVirtualPath(path,{root,allowTimestamp}).relative;
+}
+
+export function canonicalVirtualPath(path,{root=false,prefix='virtual path/',allowTimestamp=true}={}){
+  const parsed=parseVirtualPath(path,{root,allowTimestamp});
+  if(!parsed.relative)return prefix;
+  return prefix+parsed.relative+parsed.trailing;
+}
+
+export const vpCanonical=(path,opts={})=>canonicalVirtualPath(path,{...opts,prefix:'vp/'});
 
 function cleanDisplaySegment(value){
   const text=String(value??'').trim().replace(/[\\\x00-\x1f\x7f]/g,'').replaceAll('/','_');
@@ -68,8 +108,8 @@ function cleanDisplaySegment(value){
   return text.slice(0,120);
 }
 
-// Display paths map chat rooms to virtual path/chat/<displayName>/... while
-// keeping underlying storage keyed by stable internal room IDs so renames
+// Display paths map chat rooms to virtual path/chat/<displayName>/... or vp/chat/<displayName>/...
+// while keeping underlying storage keyed by stable internal room IDs so renames and (t) annotations
 // never move data blocks or create orphan copies.
 export function createVirtualPathResolver(entries=[]){
   const byId=new Map();
@@ -96,14 +136,14 @@ export function createVirtualPathResolver(entries=[]){
     list.push(entry);
     byDisplay.set(key,list);
   }
-  function resolve(input,{root=false}={}){
-    const rel=storagePath(input,{root});
-    if(!rel)return '';
-    const trailing=input.endsWith('/')?'/':'';
-    const parts=rel.split('/');
-    if(parts[0]!=='chat'||parts.length<2)return rel+trailing;
+  function resolve(input,{root=false,allowTimestamp=true}={}){
+    const parsed=parseVirtualPath(input,{root,allowTimestamp});
+    if(!parsed.relative)return '';
+    const trailing=parsed.trailing;
+    const parts=parsed.relative.split('/');
+    if(parts[0]!=='chat'||parts.length<2)return parsed.relative+trailing;
     const segment=parts[1];
-    if(segment==='~draft')return rel+trailing;
+    if(segment==='~draft')return parsed.relative+trailing;
     // 1. Exact stable ID
     const direct=byId.get('chat:'+segment);
     if(direct){
@@ -128,20 +168,21 @@ export function createVirtualPathResolver(entries=[]){
       parts[1]=matches[0].id;
       return parts.join('/')+trailing;
     }
-    return rel+trailing;
+    return parsed.relative+trailing;
   }
-  function display(internalPath){
-    const normalized=String(internalPath??'').startsWith('virtual path/')
-      ?storagePath(internalPath,{root:true})
-      :String(internalPath??'').replace(/^\/+/,'');
-    if(!normalized)return 'virtual path/';
-    const trailing=String(internalPath).endsWith('/')?'/':'';
+  function display(internalPath,{prefix='virtual path/'}={}){
+    const raw=String(internalPath??'');
+    const normalized=(raw.startsWith('virtual path/')||raw.startsWith('vp/'))
+      ?storagePath(raw,{root:true,allowTimestamp:true})
+      :raw.replace(/^\/+/,'');
+    if(!normalized)return prefix;
+    const trailing=raw.endsWith('/')?'/':'';
     const parts=normalized.split('/');
     if(parts[0]==='chat'&&parts.length>=2){
       const entry=byId.get('chat:'+parts[1]);
       if(entry)parts[1]=entry.displayName;
     }
-    return 'virtual path/'+parts.join('/').replace(/\/$/,'')+trailing;
+    return prefix+parts.join('/').replace(/\/$/,'')+trailing;
   }
   function listChatRooms(){
     return [...byId.values()].filter(e=>e.domain==='chat').map(e=>({
@@ -149,10 +190,11 @@ export function createVirtualPathResolver(entries=[]){
       name:e.name,
       displayName:e.displayName,
       virtualPath:'virtual path/chat/'+e.displayName+'/',
+      vp:'vp/chat/'+e.id+'/',
       internalPath:'chat/'+e.id+'/'
     }));
   }
-  return {resolve,display,listChatRooms};
+  return {resolve,display,listChatRooms,parse:parseVirtualPath};
 }
 
 export function validateManifest(manifest){
@@ -263,6 +305,187 @@ export function aggregateSyncState(childStates=[]){
   };
 }
 
+export const crudOps=Object.freeze({READ:'00',WRITE:'01',DELETE:'10',CREATE:'11'});
+
+export function evaluateFileLcs({
+  branchId='main',
+  localHead=null,
+  cloudHead=null,
+  baseLocalHead=null,
+  baseCloudHead=null,
+  baseKnown=false,
+  cloudKnown=false,
+  pending=false,
+  loaded=false,
+  localKnown=loaded||localHead!==null||baseLocalHead===null,
+  confirmedAbsent=false,
+  tombstone=false,
+  erasedFence=false,
+  online=true,
+  integrityOk=true,
+  sameCanonical=false,
+  ackConfirmed=false
+}={}){
+  const existence=erasedFence?'permanently_erased'
+    :tombstone?'logically_deleted'
+    :!online&&!localKnown?'offline_unknown'
+    :!loaded&&!localKnown?'unloaded'
+    :confirmedAbsent&&localHead===null&&cloudHead===null?'confirmed_absent'
+    :localHead!==null||cloudHead!==null?'present'
+    :'unloaded';
+  if(!integrityOk||erasedFence||(!online&&!cloudKnown)){
+    return {
+      code:'000',branchId,existence,pending:Boolean(pending),tombstone:Boolean(tombstone),
+      erasedFence:Boolean(erasedFence),localChanged:false,cloudChanged:false,synced:false,
+      baseKnown:Boolean(baseKnown),cloudKnown:Boolean(cloudKnown),localKnown:Boolean(localKnown),loaded:Boolean(loaded),
+      action:erasedFence?'enforce_fence':!integrityOk?'verify_integrity':'verify_metadata',
+      convergesTo:erasedFence?null:'verify'
+    };
+  }
+  const base=syncState({localHead,cloudHead,baseLocalHead,baseCloudHead,baseKnown,cloudKnown,pending,loaded,localKnown});
+  if(base.code==='110'&&sameCanonical){
+    return {
+      ...base,code:'111',branchId,existence,pending:Boolean(pending),tombstone:Boolean(tombstone),
+      erasedFence:false,action:'dedup_reset_baseline',convergesTo:'001'
+    };
+  }
+  if(base.code==='010'&&ackConfirmed&&localHead===cloudHead){
+    return {
+      ...base,code:'011',branchId,existence,pending:Boolean(pending),tombstone:Boolean(tombstone),
+      erasedFence:false,action:'verify_and_update_baseline',convergesTo:'001'
+    };
+  }
+  if(base.code==='100'&&ackConfirmed&&localHead===cloudHead){
+    return {
+      ...base,code:'101',branchId,existence,pending:Boolean(pending),tombstone:Boolean(tombstone),
+      erasedFence:false,action:'verify_ack_and_update_baseline',convergesTo:'001'
+    };
+  }
+  const action=base.code==='000'?'verify_metadata'
+    :base.code==='001'?'noop'
+    :base.code==='010'?'pull_delta'
+    :base.code==='100'?'push_cas'
+    :'resolve_conflict';
+  const convergesTo=base.code==='000'?'verify':base.code==='110'?'merge_or_branch':'001';
+  return {
+    ...base,branchId,existence,pending:Boolean(pending),tombstone:Boolean(tombstone),
+    erasedFence:false,action,convergesTo
+  };
+}
+
+export function convergeLcsState(state){
+  if(!state||typeof state!=='object')return {code:'000',persist:false,action:'verify_metadata'};
+  if(state.erasedFence)return {code:'000',persist:false,action:'enforce_fence',erasedFence:true};
+  switch(state.code){
+    case '000':return {code:'000',persist:true,action:'verify_metadata',baselineUpdated:false};
+    case '001':return {code:'001',persist:true,action:'noop',baselineUpdated:false};
+    case '010':return {code:'010',persist:true,action:'pull_delta',baselineUpdated:false};
+    case '011':return {code:'001',persist:false,action:'verify_and_update_baseline',baselineUpdated:true};
+    case '100':return {code:'100',persist:true,action:'push_cas',baselineUpdated:false};
+    case '101':return {code:'001',persist:false,action:'verify_ack_and_update_baseline',baselineUpdated:true};
+    case '110':return state.action==='dedup_reset_baseline'
+      ?{code:'001',persist:false,action:'dedup_reset_baseline',baselineUpdated:true}
+      :{code:'110',persist:true,action:'preserve_branch',baselineUpdated:false};
+    case '111':return {code:'001',persist:false,action:'dedup_reset_baseline',baselineUpdated:true};
+    default:throw pathErr('INVALID_REQUEST','Unknown LCS code: '+state.code);
+  }
+}
+
+export function validateCrudPrecondition({op,exists,erasedFence=false,permission=true,idempotentMatch=false,explicitRestore=false}={}){
+  if(!Object.values(crudOps).includes(op))return {ok:false,code:'INVALID_CRUD_OP'};
+  if(!permission)return {ok:false,code:'PERMISSION_DENIED'};
+  if(op===crudOps.READ){
+    if(erasedFence)return {ok:true,code:'PATH_ERASED_VISIBLE',existence:'permanently_erased'};
+    return {ok:true,code:exists?'OK':'NOT_FOUND',existence:exists?'present':'confirmed_absent'};
+  }
+  if(erasedFence)return {ok:false,code:'PATH_ERASED'};
+  if(op===crudOps.CREATE){
+    if(exists&&!idempotentMatch&&!explicitRestore)return {ok:false,code:'ALREADY_EXISTS'};
+    return {ok:true,code:idempotentMatch?'IDEMPOTENT_OK':'OK'};
+  }
+  if(op===crudOps.WRITE){
+    if(!exists)return {ok:false,code:'NOT_FOUND'};
+    return {ok:true,code:'OK'};
+  }
+  if(op===crudOps.DELETE){
+    if(!exists&&!idempotentMatch)return {ok:false,code:'NOT_FOUND'};
+    return {ok:true,code:idempotentMatch?'IDEMPOTENT_OK':'OK'};
+  }
+  return {ok:false,code:'INVALID_CRUD_OP'};
+}
+
+// Symmetric evaluation across all 16 A x B CRUD pairs (PRD-10 through PRD-14).
+export function evaluateCrudMatrix({
+  initialExists=true,
+  opA,
+  opB,
+  sameVP=true,
+  sameContent=false,
+  sameTombstone=false,
+  erasedFence=false,
+  explicitRestore=false,
+  idempotentA=false,
+  idempotentB=false,
+  order='concurrent'
+}={}){
+  if(erasedFence){
+    const resA=validateCrudPrecondition({op:opA,exists:false,erasedFence:true});
+    const resB=validateCrudPrecondition({op:opB,exists:false,erasedFence:true});
+    return {
+      pair:opA+':'+opB,sameVP,initialExists,erasedFence:true,
+      outcome:opA===crudOps.READ&&opB===crudOps.READ?'read_erased':'fence_rejected',
+      lcs:'000',branchCreated:false,resetRetention:false,
+      allowedA:resA.ok,allowedB:resB.ok,codeA:resA.code,codeB:resB.code
+    };
+  }
+  const preA=validateCrudPrecondition({op:opA,exists:initialExists,idempotentMatch:idempotentA,explicitRestore});
+  const preB=validateCrudPrecondition({op:opB,exists:initialExists,idempotentMatch:idempotentB,explicitRestore});
+  if(!sameVP){
+    return {
+      pair:opA+':'+opB,sameVP:false,initialExists,order,
+      outcome:preA.ok&&preB.ok?'independent_parallel':(!preA.ok&&!preB.ok?'both_rejected':'partial_rejected'),
+      lcs:'001',branchCreated:false,resetRetention:false,
+      allowedA:preA.ok,allowedB:preB.ok,codeA:preA.code,codeB:preB.code
+    };
+  }
+  if(!preA.ok&&!preB.ok){
+    return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'both_rejected',lcs:'000',branchCreated:false,resetRetention:false,allowedA:false,allowedB:false,codeA:preA.code,codeB:preB.code};
+  }
+  if(!preA.ok||!preB.ok){
+    const winner=preA.ok?'A':'B',winOp=preA.ok?opA:opB;
+    return {
+      pair:opA+':'+opB,sameVP,initialExists,order,
+      outcome:winOp===crudOps.READ?'read_and_rejected':'single_valid_other_rejected',
+      winner,lcs:winOp===crudOps.READ?'001':'001',branchCreated:false,resetRetention:false,
+      allowedA:preA.ok,allowedB:preB.ok,codeA:preA.code,codeB:preB.code
+    };
+  }
+  const ops=[opA,opB].sort().join(':');
+  if(ops==='00:00')return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'noop',lcs:'001',branchCreated:false,resetRetention:false,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+  if(opA===crudOps.READ||opB===crudOps.READ){
+    const writer=opA===crudOps.READ?'B':'A',wOp=opA===crudOps.READ?opB:opA;
+    const action=wOp===crudOps.DELETE?'delete_sync':wOp===crudOps.CREATE?'create_sync':'write_sync';
+    return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:action,writer,lcs:writer==='A'?'100':'010',convergesTo:'001',branchCreated:false,resetRetention:wOp===crudOps.DELETE,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+  }
+  if(ops==='01:01'){
+    if(sameContent)return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'dedup_write',lcs:'111',convergesTo:'001',branchCreated:false,resetRetention:false,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+    return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'branch_write_conflict',lcs:'110',convergesTo:'merge_or_branch',branchCreated:true,resetRetention:false,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+  }
+  if(ops==='10:10'){
+    return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'dedup_delete',lcs:sameTombstone?'111':'111',convergesTo:'001',branchCreated:false,resetRetention:false,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+  }
+  if(ops==='01:10'){
+    return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'branch_write_delete_conflict',lcs:'110',convergesTo:'merge_or_branch',branchCreated:true,resetRetention:false,requiresExplicitRestore:true,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+  }
+  if(ops==='11:11'){
+    if(sameContent)return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'dedup_create',lcs:'111',convergesTo:'001',branchCreated:false,resetRetention:false,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+    return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'branch_create_conflict',lcs:'110',convergesTo:'merge_or_branch',branchCreated:true,resetRetention:false,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+  }
+  // Remaining pairs involve 11 paired with 01 or 10 (only reachable with explicitRestore/idempotentMatch when initialExists=true).
+  if(sameContent&&ops==='01:11')return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:'dedup_create_write',lcs:'111',convergesTo:'001',branchCreated:false,resetRetention:false,allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+  return {pair:opA+':'+opB,sameVP,initialExists,order,outcome:ops==='10:11'?'explicit_restore_or_identity_check':'branch_create_write_conflict',lcs:'110',convergesTo:'merge_or_branch',branchCreated:true,resetRetention:false,requiresExplicitRestore:ops==='10:11',allowedA:true,allowedB:true,codeA:'OK',codeB:'OK'};
+}
+
 const c=(id,description,request,response,example,options={})=>
   apiContract(id,description,request,response,{request:example,response:null},options);
 
@@ -271,9 +494,9 @@ const sm={allowedIdentities:['sapi','mapi'],defaultIdentity:'sapi'};
 export const storageContracts=[
   c('storage.account.usage','Read authoritative account cloud quota and byte breakdown.',{},'usage',{},{transport:'http',...sm}),
   c('storage.index.page','Read a bounded cloud virtual path index page with snapshot generation.',{prefix:'virtual path/...',after:'string?',limit:'integer?',generation:'integer?',chronological:'boolean?'},{items:'head[]',nextCursor:'string|null',generation:'integer'},{prefix:'virtual path/chat/',limit:50},{transport:'http',...sm}),
-  c('storage.scope.head','Read a current cloud block head or an exact full chat erasure fence without reading payload.',{path:'virtual path/...'},{head:'revision|null',erased:'boolean for full chat folder'},{path:'virtual path/chat/id/block/1'},{transport:'http',...sm}),
-  c('storage.block.commit','Commit a verified bounded data block using expected cloud head.',{path:'virtual path/...',expected:'revision|null',id:'uuid',hash:'SHA256',bytes:'binary',recordOrder:'integer?'},{revision:'hash',state:'committed'},{path:'virtual path/chat/id/block/1',expected:null},{transport:'stream'}),
-  c('storage.block.read','Download a verified current or historical owned block.',{path:'virtual path/...',revision:'hash?'},'binary',{path:'virtual path/chat/id/block/1'},{transport:'stream'}),
+  c('storage.scope.head','Read a current cloud block head or an exact full chat erasure fence without reading payload.',{path:'virtual path/...',branchId:'string?',deviceId:'string?'},{head:'revision|null',erased:'boolean for full chat folder'},{path:'virtual path/chat/id/block/1'},{transport:'http',...sm}),
+  c('storage.block.commit','Commit a verified bounded data block using expected cloud head.',{path:'virtual path/...',expected:'revision|null',id:'uuid',hash:'SHA256',bytes:'binary',recordOrder:'integer?',branchId:'string?',deviceId:'string?',tombstone:'boolean?',contentHash:'SHA256?',dependencyRefs:'string[]?',crudOp:'string?'},{revision:'hash',state:'committed'},{path:'virtual path/chat/id/block/1',expected:null},{transport:'stream'}),
+  c('storage.block.read','Download a verified current or historical owned block.',{path:'virtual path/...',revision:'hash?',branchId:'string?'},'binary',{path:'virtual path/chat/id/block/1'},{transport:'stream'}),
   c('storage.manifest.publish','Atomically publish a domain manifest with CAS, blob refcounting, and quota checks.',{manifest:'manifest',id:'uuid',expected:'manifestId|null',pinned:'boolean?'},{manifestId:'hash',generation:'integer',state:'committed'},{id:'<uuid>',expected:null},{transport:'http'}),
   c('storage.manifest.read','Read a current or historical manifest without downloading block payloads.',{path:'virtual path/...',manifestId:'hash?'},'manifest',{path:'virtual path/chat/room/'},{transport:'http',...sm}),
   c('storage.sync.state','Derive three binary synchronization bits from observed versions.',{localHead:'hash|null',cloudHead:'hash|null',base:'hash|null?',baseLocalHead:'hash|null?',baseCloudHead:'hash|null?',baseKnown:'boolean',cloudKnown:'boolean',pending:'boolean',loaded:'boolean',localKnown:'boolean?'},'sync state',{baseKnown:false,cloudKnown:false},{runtime:'browser-instance',method:'syncState'}),
@@ -285,6 +508,19 @@ export const storageContracts=[
   c('storage.direct.finalize','Verify direct-uploaded object integrity and commit quota/blob metadata.',{uploadId:'uuid'},'commit result',{uploadId:'<uuid>'},{transport:'http'}),
   c('storage.cleanup.staging','Clean expired unpublished block/direct reservations and pruned aborted tombstones.',{},'cleanup counters',{}),
   c('storage.reconcile.orphans','Reconcile late-arriving or orphaned object keys past the grace horizon.',{prefix:'string?',cursor:'string?',limit:'integer?'},'reconcile counters',{}),
+  c('storage.retention.purge','Permanently purge logically deleted paths past retention horizon when auto-cleanup is enabled.',{accountId:'uuid?',retentionHours:'integer?'},'purge counters',{}),
+  c('storage.device.register','Register an authorized account-scoped device ID.',{deviceId:'string'},'device state',{deviceId:'dev-1'},{transport:'http'}),
+  c('storage.device.revoke','Revoke a device and delete its sparse pointers.',{deviceId:'string',accountId:'uuid?'},'revoke state',{deviceId:'dev-1'},{transport:'http'}),
+  c('storage.device.list','List registered devices for an account.',{accountId:'uuid?'},'device list',{},{transport:'http',...sm}),
+  c('storage.file.branches','List file-level branch heads for a virtual path without downloading payloads.',{path:'vp/...',includeArchived:'boolean?',accountId:'uuid?'},'branch list',{path:'vp/chat/room/file.md'},{transport:'http',...sm}),
+  c('storage.file.branch.archive','Archive or recover a file-level branch head.',{path:'vp/...',branchId:'string',action:'archive|recover',accountId:'uuid?'},'branch state',{path:'vp/chat/room/file.md',branchId:'branch-1',action:'archive'},{transport:'http'}),
+  c('storage.file.latest','Resolve the trusted latest valid cloud revision for a virtual path.',{path:'vp/...',accountId:'uuid?'},'latest pointer',{path:'vp/chat/room/file.md'},{transport:'http',...sm}),
+  c('storage.pointer.get','Inspect the sparse Device Pointer or Account pointer intent for a virtual path.',{path:'vp/...',scope:'device|account?',deviceId:'string?',accountId:'uuid?'},'pointer state',{path:'vp/chat/room/file.md',scope:'device'},{transport:'http',...sm}),
+  c('storage.pointer.select','Preview or confirm selecting a file-level branch/revision for device or account scope.',{path:'vp/...',branchId:'string',revision:'hash?',scope:'device|account?',deviceId:'string?',accountId:'uuid?',plan:'uuid?',confirm:'boolean?',idempotencyKey:'string?'},'pointer preview or committed op',{path:'vp/chat/room/file.md',branchId:'main',scope:'device'},{transport:'http'}),
+  c('storage.pointer.reset','Preview or confirm resetting a device or account pointer back to latest.',{path:'vp/...',scope:'device|account?',deviceId:'string?',accountId:'uuid?',plan:'uuid?',confirm:'boolean?',idempotencyKey:'string?'},'pointer preview or committed op',{path:'vp/chat/room/file.md',scope:'device'},{transport:'http'}),
+  c('storage.pointer.ack','Fetch pending account pointer intents and acknowledge applied device pointers.',{deviceId:'string',ops:'array?'},'pending and ack status',{deviceId:'dev-1'},{transport:'http'}),
+  c('storage.pointer.op.status','Read status of a durable pointer operation.',{id:'uuid',accountId:'uuid?'},'pointer op status',{id:'<uuid>'},{transport:'http',...sm}),
+  c('storage.pointer.op.cancel','Cancel a pending non-completed pointer operation.',{id:'uuid',accountId:'uuid?'},'pointer op status',{id:'<uuid>'},{transport:'http'}),
   c('storage.file.download','Backup selected virtual paths and all retained cloud version history.',{paths:'virtual path[]'},'backup manifest and blobs',{paths:['virtual path/chat/']},{transport:'stream',...sm}),
   c('storage.file.delete','Preview or permanently erase selected paths, history, shared refs, and tombstones.',{paths:'virtual path[]',plan:'string?',confirm:'boolean?',deviceId:'string?'},'deletion preview or job',{paths:['virtual path/chat/room/'],confirm:false},{transport:'http'}),
   c('storage.delete.ack','Acknowledge device erasure completion and fetch pending erasure directives.',{deviceId:'string',paths:'string[]?'},'pending and ack status',{deviceId:'dev-1'},{transport:'http'}),

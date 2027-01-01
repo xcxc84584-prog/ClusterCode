@@ -65,3 +65,60 @@ Status: **Draft PR #44 (`feature/cloud-storage-sync-foundation`)** — M0–M5 f
 - Railway uses the shared runtime, non-overlapping task ticks and readiness probes. Configure DATABASE_URL_2, R2_ENDPOINT (HTTPS S3 endpoint), R2_BUCKET, R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY on Railway. No credentials were configured or deployment performed by this change.
 - Direct uploads above 16 MiB fail closed until verified streaming checksums and immutable staging are supported; normal block chunk transfer remains available. No live provider signing configuration is implied.
 - New regressions verify exact delete plan binding, archive byte restoration, generation/target mismatch, checksum validation, internal job access and cold-device chronological window restoration with a >1 MiB attachment. PostgreSQL migrations, browser workflows and actual provider fault-injection require CI/live verification before merge.
+
+## File-Level Sync, Version Branches & Device Pointers (40PRD — Branch `feature/file-sync-device-pointer`)
+
+Status: **Draft PR in preparation from `origin/main` (post-PR #51)** — evolves existing PR #44/#51 modules in-place with zero duplicate syncers. **Not merged and not deployed.** M6 (PR merge, live DB02 migration `010`, live R2/Worker/Railway deployment, real cloud A/B/C verification) remains strictly gated on explicit user authorization.
+
+### PRD-01 Blank-Slate vs. Existing Module Review (Zero Duplicate Syncers)
+
+| Layer | Ideal Blank-Slate Component | Existing Repo Module | Action | Rationale |
+|---|---|---|---|---|
+| Contracts & LCS/CRUD | Unified VP parser, 8-code LCS, 16-CRUD matrix, API contracts | [contracts/public/storage-apis.mjs](contracts/public/storage-apis.mjs) | Refactored | Accepts both `vp/` and `virtual path/` with optional `(t)` annotations; independent `existence`/`pending`/`tombstone`/`erasedFence` fields |
+| Policy & Telemetry | Tunable pointer TTL & VP parallelism, event schemas | [contracts/public/iam-policy.mjs](contracts/public/iam-policy.mjs), [contracts/public/ui-telemetry.mjs](contracts/public/ui-telemetry.mjs), [ui/global-config.mjs](ui/global-config.mjs) | Refactored | Added `storagePointerPlanSeconds` (300, 60–1800) and `storageSyncMaxParallelVPs` (4, 1–32) plus pointer/branch/retention telemetry events |
+| DB02 Persistence | Immutable file versions, branch heads, sparse Device Pointers, Account intents, retention purge | [migrations/010-file-sync-device-pointers.sql](migrations/010-file-sync-device-pointers.sql), [providers/neon/storage-store.mjs](providers/neon/storage-store.mjs) | Added (additive) / Refactored | Preserves `008`/`009` and PR #51 `cc_storage_purge_due`; adds `cc_storage_file_branch`, `cc_storage_device_pointer`, `cc_storage_account_pointer_intent`, `cc_storage_pointer_op` |
+| Backend Service & Routing | File-scoped CAS, device/pointer APIs, bounded retention worker | [modules/storage/service.mjs](modules/storage/service.mjs), [modules/net/gateway.mjs](modules/net/gateway.mjs), [modules/task/storage-jobs.mjs](modules/task/storage-jobs.mjs) | Refactored | No second sync service; reuses existing fairness, sharding, gateway auth, and lease-protected job runner (`retention_purge`) |
+| Diagnosis & RBAC | User/Agent/Admin storage pointer/device/branch inspection & control | [contracts/public/control-apis.mjs](contracts/public/control-apis.mjs), [modules/diagnosis/engine.mjs](modules/diagnosis/engine.mjs), [modules/diagnosis/control.mjs](modules/diagnosis/control.mjs), [runtime/iam-runtime.mjs](runtime/iam-runtime.mjs) | Refactored | 8 `diagnosis storage ...` commands; Admin requires explicit `accountId`; agents checked for `storage.read`/`storage.write`; `password.verify` stays read-only |
+| Client IDB & Local Model | File-level DAG, sparse Device Pointer store, GC reachability | [client/data/index-trans.mjs](client/data/index-trans.mjs), [client/model/local-storage.mjs](client/model/local-storage.mjs) | Refactored | Keeps IDB schema v1 (5 stores); atomic `fileUpdates`/`eraseFileMeta`; global `branch('select')` rejects with `FILE_SCOPE_REQUIRED` |
+| Sync Engine | 8-code LCS convergence, conflict branch dedup, bounded parallel VP flush | [client/model/cloud-storage.mjs](client/model/cloud-storage.mjs), [client/model/block-sync.mjs](client/model/block-sync.mjs), [client/model/record-sync.mjs](client/model/record-sync.mjs) | Refactored | Evolved in-place; zero-GET revisit on `001`; 100× conflict replay dedup by full 64-hex `revisionId`; per-VP serialized / cross-VP bounded parallel |
+| CLI | Unified Section 5.1 commands with `-Device` default | [client/model/version-cli.mjs](client/model/version-cli.mjs) | Refactored | Accepts `vp/` and `virtual path/` with `(t)`; `-Account` requires preview + `-Confirm` |
+
+### Core Semantics (PRD-02..37)
+
+- **Dual VP Normalization**: `parseVirtualPath` and `canonicalVirtualPath` accept both `vp/...` and `virtual path/...` prefixes plus optional `(t)` version timestamp annotations (`unix`, `t<N>`, ISO-8601).
+- **8-Code LCS & 16-CRUD Matrix**: `evaluateFileLcs` & `convergeLcsState` cover `000`–`111` while keeping `existence` (`present`, `confirmed_absent`, `unloaded`, `offline_unknown`, `logically_deleted`, `permanently_erased`), `pending`, `tombstone`, and `erasedFence` independent. `111` deduplicates equal canonical content or duplicate tombstones without branching or resetting `deleted_at`; `011`/`101` converge to `001` only after verified ACK. `evaluateCrudMatrix` is symmetric across all 16 `A × B` combinations.
+- **File-Level Branches & Device Pointers**: Each device maintains its own sparse pointer per visited VP (`cc_storage_device_pointer`). Device A (`main`) and Device B (`cloud-b`) can both observe `001` on separate branches simultaneously; cold Device C initializes from the authoritative **Latest Pointer** (`committed_at DESC, revision DESC`), never altered by older Account ops. Permanent deletion fences (`PATH_ERASED`) always override branches and pointers.
+- **Account Scope Operations**: Preview (`confirm:false`) mutates zero pointers. Confirm (`confirm:true`) binds `planId`, `idempotencyKey`, CAS `expected_generation`, and monotonic `pointer_seq`: online/offline/failed devices are reported separately, unvisited VPs remain sparse (surfaced on first visit if `registered_seq < intent_generation` and op state is `committed`/`pending_devices`/`completed`), newer explicit Device selections win over older Account ops, and uncommitted offline edits are preserved into `local-<short>` branches before switching. Cancelling a pending Account op removes its matching `cc_storage_account_pointer_intent`.
+- **GC & Retention**: `cc_storage_lru_reclaim` protects active `cc_storage_file_branch` heads, non-revoked `cc_storage_device_pointer` heads/baselines, and `cc_storage_account_pointer_intent` targets. `cc_storage_purge_expired_deleted` enforces `storageDeletedRetentionHours` (default 24h) only when `lru_enabled=true`, skips recent/legally recovered records, preserves shared blobs, and writes permanent fences that atomically clear affected branches/pointers.
+
+### Section 5.1 CLI & Server Diagnosis Reference
+
+- Local/User CLI (`version-cli.mjs`, defaults to `-Device` when scope flag omitted):
+  - `version branch list [<vp>] [-Archived]`
+  - `version branch select <vp> <branchId> [-Device|-Account] [-Plan <id>] [-Revision <hash>] [-Confirm]`
+  - `version branch archive|recover|merge [<vp>] <branchId> [-Confirm]`
+  - `version pointer <vp> [-Device|-Account]`
+  - `version pointer reset <vp> [-Device|-Account] [-Plan <id>] [-Confirm]`
+  - `version pointer status|cancel <opId>`
+  - `storage device list|revoke <deviceId> [-Confirm]`
+- Server Diagnosis CLI (`diagnosis storage ...`):
+  - `diagnosis storage branch list`, `pointer get|select|reset|status|cancel`, `device list|revoke` (agents require `storage.read`/`storage.write`; admins must pass explicit `accountId`).
+- New tunable runtime parameters (module `'storage'`): `storagePointerPlanSeconds` (default `300`, range `60–1800`) and `storageSyncMaxParallelVPs` (default `4`, range `1–32`).
+
+### Local Synthetic Verification & Stress Metrics (Not Production Claims)
+
+- **`storage_stress_test.mjs` — T37 (local in-memory harness driving real `createRecordSync`, `24` independent VPs, `storageSyncMaxParallelVPs=4`, injected `vp-0` conflict & delay)**:
+  - Observed `peakParallel=4`, concurrent gateway `/api/storage/usage` latency `iamMs=1.1ms`, `p50=15.65ms`, `p95=18.78ms`, `p99=19.11ms`, `throughput=133.7ops/s`, `peakRss=55.7MB`.
+  - `300`-message chronological windowing: `p50=1.65ms`, `p95=4.47ms`, `p99=4.47ms`.
+  - Explicitly **local synthetic harness measurements** on Node.js v22, not live Neon/R2/Railway production capacity claims.
+- **Test Suites Added/Extended**:
+  - [tests/cloud-storage-v3-pointers.sql](tests/cloud-storage-v3-pointers.sql) (PostgreSQL 16 integration for migration `010`, T33 LRU reachability, T34 24h retention purge).
+  - [file_sync_pointer_test.mjs](file_sync_pointer_test.mjs) (T01–T36 & T39: 8-code LCS, 16-CRUD matrix + symmetry, dual VP prefixes, 100× conflict dedup, sibling isolation, zero-GET revisit, multi-device A/B/C `createRecordSync`, W/D & D/W conflicts, permanent fence, `retention_purge` job, Section 5.1 CLI, server Diagnosis & RBAC).
+  - [local_storage_browser_test.py](local_storage_browser_test.py) (updated file-level DAG conflict test + 3-profile isolated Chromium A/B/C test verifying independent `001` Mains, Cold Device C Latest Pointer, revisit `GET=0`, Account preview/confirm with offline edit preservation, and hidden `#workspaceProgress` on background sync).
+
+### Gated on Explicit User Authorization (M6 / Live Cloud)
+
+- Merging this Draft PR into `main`.
+- Applying `migrations/010-file-sync-device-pointers.sql` to live DB02.
+- Live Cloudflare R2 / Worker / Railway deployment and live cloud multi-device A/B/C fault-injection verification.
+

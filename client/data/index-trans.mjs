@@ -313,6 +313,46 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
         outboxPut:entry=>transact(['metadata'],'readwrite',s=>s('metadata').put(entry,'outbox:'+entry.id)),
+
+        // File-level immutable version DAG, sparse Device Pointer, and account-scoped Device ID.
+        fileDagGet:path=>get('metadata','filedag:'+path),
+        async fileDagList({prefix='',limit=200,signal}={}){
+          signal?.throwIfAborted();
+          const base='filedag:'+prefix;
+          return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
+            const items=[];
+            const r=s('metadata').openCursor(IDBKeyRange.bound(base,base+'\uffff'));
+            r.onerror=()=>no(r.error);
+            r.onsuccess=()=>{
+              if(signal?.aborted){no(signal.reason);return;}
+              const c=r.result;
+              if(!c||items.length>=limit){ok(items);return;}
+              items.push({path:c.key.slice(8),dag:c.value});
+              c.continue();
+            };
+          }));
+        },
+        devicePointerGet:path=>get('metadata','devptr:'+path),
+        async devicePointerList({prefix='',limit=200,signal}={}){
+          signal?.throwIfAborted();
+          const base='devptr:'+prefix;
+          return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
+            const items=[];
+            const r=s('metadata').openCursor(IDBKeyRange.bound(base,base+'\uffff'));
+            r.onerror=()=>no(r.error);
+            r.onsuccess=()=>{
+              if(signal?.aborted){no(signal.reason);return;}
+              const c=r.result;
+              if(!c||items.length>=limit){ok(items);return;}
+              items.push({path:c.key.slice(7),pointer:c.value});
+              c.continue();
+            };
+          }));
+        },
+        devicePointerPut:(path,pointer)=>transact(['metadata'],'readwrite',s=>s('metadata').put(pointer,'devptr:'+path)),
+        devicePointerDelete:path=>transact(['metadata'],'readwrite',s=>s('metadata').delete('devptr:'+path)),
+        deviceIdentityGet:()=>get('metadata','device:identity'),
+        deviceIdentityPut:info=>transact(['metadata'],'readwrite',s=>s('metadata').put(info,'device:identity')),
         outboxDelete:id=>transact(['metadata'],'readwrite',s=>s('metadata').delete('outbox:'+id)),
         // Attempt metadata is attached to the exact journal token. An old
         // retry cannot replace a newer edit or resurrect an erased record.
@@ -410,7 +450,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
           }));
         },
 
-        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[],erasedRooms=[]}){
+        async apply(expected,{meta,snapshot,clearFull=false,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],recordChanges=[],eraseRecords=[],eraseRecordSelectors=[],erasedRooms=[],fileUpdates=[],eraseFileMeta=[]}){
           return transact(stores,'readwrite',async s=>{
             const old=(await request(s('metadata').get('state')))??initial();
             if(old.generation!==expected){
@@ -467,6 +507,27 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
             for(const [key,hash] of recordChanges){
               const id='record:'+key;
               metaStore.put({id,kind:'record',path:'virtual path/'+key,hash,token:crypto.randomUUID(),state:'queued',createdAt:Date.now()},'outbox:'+id);
+            }
+            for(const [relPath,update] of fileUpdates){
+              if(update.dag!==undefined){
+                if(update.dag===null)metaStore.delete('filedag:'+relPath);
+                else metaStore.put(update.dag,'filedag:'+relPath);
+              }
+              if(update.pointer!==undefined){
+                if(update.pointer===null)metaStore.delete('devptr:'+relPath);
+                else metaStore.put(update.pointer,'devptr:'+relPath);
+              }
+            }
+            for(const selector of eraseFileMeta){
+              for(const pfx of ['filedag:','devptr:']){
+                const target=pfx+selector;
+                if(!selector.endsWith('/'))metaStore.delete(target);
+                else await new Promise((ok,no)=>{
+                  const r=metaStore.openKeyCursor(IDBKeyRange.lowerBound(target));
+                  r.onerror=()=>no(r.error);
+                  r.onsuccess=()=>{const c=r.result;if(!c||!String(c.key).startsWith(target)){ok();return;}metaStore.delete(c.key);c.continue();};
+                });
+              }
             }
             for(const key of eraseRecords)metaStore.delete('outbox:record:'+key);
             for(const room of erasedRooms)metaStore.put(true,'erased-room:'+room);

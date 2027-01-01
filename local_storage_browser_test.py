@@ -1,14 +1,307 @@
 """Real Chromium IndexedDB, version reconstruction, cross-tab CAS and production UI."""
 from http.server import ThreadingHTTPServer
-from threading import Thread
+from threading import Thread, Lock
 from pathlib import Path
-import os
+from urllib.parse import urlsplit, parse_qs, unquote
+from datetime import datetime, timezone, timedelta
+import hashlib, json, os, uuid
 from playwright.sync_api import sync_playwright, expect
 from serve import Handler, ROUTE
 
-server=ThreadingHTTPServer(("127.0.0.1",0),Handler)
-Thread(target=server.serve_forever,daemon=True).start()
-url=f"http://127.0.0.1:{server.server_port}{ROUTE}"
+
+def _norm_rel(path: str) -> str:
+    if path.startswith("virtual path/"):
+        return path[13:].rstrip("/")
+    if path.startswith("vp/"):
+        return path[3:].rstrip("/")
+    return path.lstrip("/").rstrip("/")
+
+
+def _make_storage_server():
+    lock = Lock()
+    state = {
+        "rows": {},        # rev -> dict
+        "heads": {},       # rel -> rev (main)
+        "branches": {},    # (rel, branchId) -> dict
+        "devices": {},     # devId -> {deviceId, registeredSeq, revokedAt}
+        "pointers": {},    # (devId, rel) -> dict
+        "intents": {},     # rel -> dict
+        "ops": {},         # opId -> dict
+        "pointer_seq": 0,
+        "get_counts": {},  # rel -> int
+        "total_gets": 0,
+        "tick": 0,
+    }
+
+    def _latest(rel):
+        cands = [r for r in state["rows"].values() if r["path"] == rel]
+        cands.sort(key=lambda r: (r["tick"], r["revision"]), reverse=True)
+        return cands[0] if cands else None
+
+    def _resolve(dev_id, rel):
+        ptr = state["pointers"].get((dev_id, rel))
+        lat = _latest(rel)
+        intent = state["intents"].get(rel)
+        dev = state["devices"].get(dev_id)
+        pending_op = state["ops"].get(intent["opId"]) if intent else None
+        apply_intent = bool(
+            intent and dev and dev["registeredSeq"] < intent["intentGeneration"]
+            and intent["intentGeneration"] > (ptr["generation"] if ptr else 0)
+            and pending_op and pending_op["state"] in ("committed", "pending_devices", "completed")
+        )
+        return {
+            "state": "ok" if ptr else ("pending_intent" if apply_intent else "uninitialized"),
+            "erased": False,
+            "pointer": ptr,
+            "latest": {k: lat[k] for k in ("revision", "branchId", "hash", "size", "tombstone", "committedAt")} if lat else None,
+            "pendingIntent": {
+                "opId": intent["opId"], "opKind": intent["opKind"],
+                "branchId": intent["targetBranch"], "revision": intent["targetRevision"],
+                "intentGeneration": intent["intentGeneration"],
+            } if apply_intent else None,
+        }
+
+    class StorageMockHandler(Handler):
+        def log_message(self, *args):
+            pass
+
+        def _send_json(self, obj, status=200):
+            data = json.dumps(obj).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            parsed = urlsplit(self.path)
+            if parsed.path in (ROUTE, ROUTE + "index.html"):
+                html = (Path(__file__).resolve().parent / "index.html").read_text("utf-8").replace("connect-src 'none'", "connect-src 'self'", 1).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(html)
+                return
+            if parsed.path == "/api/storage/usage":
+                self._send_json({"totalBytes": 5_000_000_000, "usedBytes": 0, "reservedBytes": 0, "lruEnabled": True, "generation": state["pointer_seq"]})
+                return
+            if parsed.path == "/api/storage/block":
+                qs = parse_qs(parsed.query)
+                rel = _norm_rel(qs.get("path", [""])[0])
+                rev = qs.get("revision", [None])[0]
+                br = qs.get("branch", [None])[0]
+                with lock:
+                    state["total_gets"] += 1
+                    state["get_counts"][rel] = state["get_counts"].get(rel, 0) + 1
+                    if rev:
+                        row = state["rows"].get(rev)
+                    elif br:
+                        b = state["branches"].get((rel, br))
+                        row = state["rows"].get(b["headRevision"]) if b else None
+                    else:
+                        h = state["heads"].get(rel)
+                        row = state["rows"].get(h) if h else None
+                if not row:
+                    self._send_json({"code": "NOT_FOUND"}, 404)
+                    return
+                raw = row["bytes"]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("X-CC-Hash", row["hash"])
+                self.send_header("X-CC-Revision", row["revision"])
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            super().do_GET()
+
+        def do_POST(self):
+            parsed = urlsplit(self.path)
+            if not parsed.path.startswith("/api/storage/"):
+                self.send_error(404)
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length else b""
+            route = parsed.path[len("/api/storage/"):]
+            if route == "block":
+                rel = _norm_rel(unquote(self.headers.get("X-CC-Path", "")))
+                exp_hdr = self.headers.get("X-CC-Expected", "")
+                expected = exp_hdr if exp_hdr else None
+                op_id = self.headers.get("X-CC-Operation", str(uuid.uuid4()))
+                h = self.headers.get("X-CC-Hash", "")
+                branch_id = self.headers.get("X-CC-Branch") or "main"
+                dev_id = self.headers.get("X-CC-Device") or None
+                tombstone = self.headers.get("X-CC-Tombstone") == "1"
+                if hashlib.sha256(raw).hexdigest() != h:
+                    self._send_json({"code": "INVALID_REQUEST"}, 400)
+                    return
+                rev = hashlib.sha256(json.dumps([rel, op_id, expected, h, len(raw)], separators=(",", ":")).encode("utf-8")).hexdigest()
+                with lock:
+                    br = state["branches"].get((rel, branch_id))
+                    br_head = br["headRevision"] if br else (state["heads"].get(rel) if branch_id == "main" else None)
+                    if br_head is None and branch_id != "main" and expected is not None:
+                        if expected not in state["rows"]:
+                            self._send_json({"code": "REVISION_CONFLICT"}, 409)
+                            return
+                    elif br_head != expected:
+                        self._send_json({"code": "REVISION_CONFLICT"}, 409)
+                        return
+                    state["tick"] += 1
+                    state["pointer_seq"] += 1
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    row = {
+                        "path": rel, "revision": rev, "parent": expected, "hash": h, "size": len(raw),
+                        "branchId": branch_id, "tombstone": tombstone, "committedAt": now_iso,
+                        "tick": state["tick"], "bytes": raw,
+                    }
+                    state["rows"][rev] = row
+                    state["branches"][(rel, branch_id)] = {"branchId": branch_id, "headRevision": rev, "baseRevision": expected, "state": "active", "committedAt": now_iso}
+                    if branch_id == "main":
+                        state["heads"][rel] = rev
+                    if dev_id:
+                        if dev_id not in state["devices"]:
+                            state["devices"][dev_id] = {"deviceId": dev_id, "registeredSeq": state["pointer_seq"] - 1, "revokedAt": None}
+                        state["pointers"][(dev_id, rel)] = {
+                            "deviceId": dev_id, "path": rel, "branchId": branch_id,
+                            "headRevision": rev, "baselineRevision": rev,
+                            "generation": state["pointer_seq"], "accountIntentGeneration": 0,
+                        }
+                self._send_json({"state": "committed", "revision": rev, "hash": h, "size": len(raw), "branchId": branch_id, "committedAt": now_iso, "tombstone": tombstone})
+                return
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+            with lock:
+                if route == "device/register":
+                    dev_id = body["deviceId"]
+                    dev = state["devices"].get(dev_id)
+                    if not dev:
+                        dev = {"deviceId": dev_id, "registeredSeq": state["pointer_seq"], "revokedAt": None}
+                        state["devices"][dev_id] = dev
+                    self._send_json({"state": "active", **dev})
+                    return
+                if route == "head":
+                    rel = _norm_rel(body["path"])
+                    br = body.get("branchId")
+                    dev_id = body.get("deviceId")
+                    if br:
+                        b = state["branches"].get((rel, br))
+                        row = state["rows"].get(b["headRevision"]) if b else None
+                    else:
+                        h = state["heads"].get(rel)
+                        row = state["rows"].get(h) if h else None
+                    head = {k: row[k] for k in ("revision", "hash", "size", "branchId", "tombstone", "committedAt")} if row else None
+                    out = {"head": head}
+                    if dev_id:
+                        out["pointer"] = _resolve(dev_id, rel)
+                    self._send_json(out)
+                    return
+                if route == "file/branches":
+                    rel = _norm_rel(body["path"])
+                    items = [v for (p, _), v in state["branches"].items() if p == rel]
+                    self._send_json({"path": rel, "items": items})
+                    return
+                if route == "pointer/get":
+                    rel = _norm_rel(body["path"])
+                    scope = body.get("scope", "device")
+                    if scope == "account":
+                        lat = _latest(rel)
+                        self._send_json({"scope": "account", "path": rel, "intent": state["intents"].get(rel), "latest": {k: lat[k] for k in ("revision", "branchId", "hash", "size")} if lat else None, "newDeviceRule": "latest"})
+                    else:
+                        res = _resolve(body["deviceId"], rel)
+                        if res["latest"]:
+                            res = {**res, "latest": {k: res["latest"][k] for k in ("revision", "branchId", "hash", "size", "tombstone", "committedAt")}}
+                        self._send_json({"scope": "device", "deviceId": body["deviceId"], "path": rel, **res})
+                    return
+                if route in ("pointer/select", "pointer/reset"):
+                    rel = _norm_rel(body["path"])
+                    scope = body.get("scope", "device")
+                    confirm = bool(body.get("confirm"))
+                    op_kind = "reset" if route.endswith("reset") else "select"
+                    if not confirm:
+                        lat = _latest(rel)
+                        br_id = lat["branchId"] if op_kind == "reset" else body["branchId"]
+                        rev_id = lat["revision"] if op_kind == "reset" else (body.get("revision") or state["branches"][(rel, br_id)]["headRevision"])
+                        plan_id = str(uuid.uuid4())
+                        exp = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+                        state["ops"][plan_id] = {
+                            "id": plan_id, "scope": scope, "opKind": op_kind, "path": rel,
+                            "deviceId": body.get("deviceId"), "targetBranch": br_id, "targetRevision": rev_id,
+                            "state": "preview", "pendingDevices": [], "confirmedDevices": [], "failedDevices": [],
+                        }
+                        self._send_json({"state": "preview", "planId": plan_id, "confirmRequired": True, "expiresAt": exp, "preview": {"scope": scope, "opKind": op_kind, "path": rel, "targetBranch": br_id, "targetRevision": rev_id}})
+                        return
+                    plan_id = body.get("plan")
+                    op = state["ops"].get(plan_id) if plan_id else None
+                    if not op and scope == "device":
+                        lat = _latest(rel)
+                        br_id = lat["branchId"] if op_kind == "reset" else body["branchId"]
+                        rev_id = lat["revision"] if op_kind == "reset" else (body.get("revision") or state["branches"][(rel, br_id)]["headRevision"])
+                        plan_id = str(uuid.uuid4())
+                        op = {"id": plan_id, "scope": "device", "opKind": op_kind, "path": rel, "deviceId": body["deviceId"], "targetBranch": br_id, "targetRevision": rev_id, "state": "preview", "pendingDevices": [], "confirmedDevices": [], "failedDevices": []}
+                        state["ops"][plan_id] = op
+                    if not op:
+                        self._send_json({"code": "UNKNOWN_POINTER_PLAN"}, 404)
+                        return
+                    state["pointer_seq"] += 1
+                    seq = state["pointer_seq"]
+                    if scope == "device":
+                        state["pointers"][(op["deviceId"], rel)] = {
+                            "deviceId": op["deviceId"], "path": rel, "branchId": op["targetBranch"],
+                            "headRevision": op["targetRevision"], "baselineRevision": op["targetRevision"],
+                            "generation": seq, "accountIntentGeneration": 0,
+                        }
+                        op["state"] = "completed"
+                        self._send_json({"opId": op["id"], "scope": "device", "branchId": op["targetBranch"], "revision": op["targetRevision"], "generation": seq, "state": "completed"})
+                        return
+                    pending = sorted(d["deviceId"] for d in state["devices"].values() if d["registeredSeq"] < seq)
+                    op["intentGeneration"] = seq
+                    op["pendingDevices"] = list(pending)
+                    op["state"] = "pending_devices" if pending else "completed"
+                    state["intents"][rel] = {"path": rel, "targetBranch": op["targetBranch"], "targetRevision": op["targetRevision"], "opKind": op["opKind"], "intentGeneration": seq, "opId": op["id"]}
+                    self._send_json({"opId": op["id"], "scope": "account", "branchId": op["targetBranch"], "revision": op["targetRevision"], "intentGeneration": seq, "pendingDevices": pending, "confirmedDevices": [], "failedDevices": [], "newDeviceRule": "latest", "state": op["state"]})
+                    return
+                if route == "pointer/ack":
+                    dev_id = body["deviceId"]
+                    for item in body.get("ops", []):
+                        op = state["ops"].get(item["opId"])
+                        if not op or dev_id not in op["pendingDevices"]:
+                            continue
+                        op["pendingDevices"].remove(dev_id)
+                        if item.get("failed"):
+                            if dev_id not in op["failedDevices"]:
+                                op["failedDevices"].append(dev_id)
+                        else:
+                            if dev_id not in op["confirmedDevices"]:
+                                op["confirmedDevices"].append(dev_id)
+                            ptr = state["pointers"].get((dev_id, op["path"]))
+                            if item.get("applied") and op["intentGeneration"] > (ptr["generation"] if ptr else 0):
+                                state["pointers"][(dev_id, op["path"])] = {
+                                    "deviceId": dev_id, "path": op["path"],
+                                    "branchId": item.get("branchId") or op["targetBranch"],
+                                    "headRevision": item.get("revision") or op["targetRevision"],
+                                    "baselineRevision": item.get("revision") or op["targetRevision"],
+                                    "generation": op["intentGeneration"],
+                                    "accountIntentGeneration": op["intentGeneration"],
+                                }
+                        if not op["pendingDevices"]:
+                            op["state"] = "completed"
+                    rem = [{"opId": o["id"], "path": o["path"], "opKind": o["opKind"], "branchId": o["targetBranch"], "revision": o["targetRevision"], "intentGeneration": o["intentGeneration"]} for o in state["ops"].values() if o["state"] == "pending_devices" and dev_id in o["pendingDevices"]]
+                    self._send_json({"state": "ok", "pendingOps": rem})
+                    return
+                if route == "file/delete/ack":
+                    self._send_json({"pendingPaths": []})
+                    return
+            self._send_json({"code": "NOT_FOUND"}, 404)
+
+    return ThreadingHTTPServer(("127.0.0.1", 0), StorageMockHandler), state, lock
+
+
+server, storage_state, storage_lock = _make_storage_server()
+Thread(target=server.serve_forever, daemon=True).start()
+url = f"http://127.0.0.1:{server.server_port}{ROUTE}"
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE"),args=["--no-sandbox"])
     page=browser.new_page()
@@ -311,19 +604,26 @@ with sync_playwright() as pw:
     expected_top=before["top"]+(after["h"]-before["h"])
     assert abs(after["top"]-expected_top)<=80, (before,after,expected_top)
     assert after["top"]>0, (before,after)
-    # Conflict versions are canonical IndexedDB branches, deduplicated across reopening.
+    # File-level conflict versions are canonical IndexedDB DAG branches, deduplicated across reopening.
     assert page.evaluate("""async()=>{
       const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
-      const id='branch-test-'+crypto.randomUUID(),key='chat/r/messages/m',revision='b'.repeat(64);
+      const id='branch-test-'+crypto.randomUUID(),key='chat/r/messages/m',sibling='chat/r/messages/sibling',revision='b'.repeat(64);
       let m=await createLocalStorageModel(id);
-      m.stage(key,{id:'m',text:'local'});await m.flush();
-      if(!await m.preserveRemoteBranch(revision,new Map([[key,{id:'m',text:'remote'}]])))throw Error('branch missing');
-      if(await m.preserveRemoteBranch(revision,new Map([[key,{id:'m',text:'remote'}]])))throw Error('duplicate branch');
+      m.stage(key,{id:'m',text:'local'});
+      m.stage(sibling,{id:'sibling',text:'keep'});
+      await m.flush();
+      if(!await m.preserveFileConflict(key,{revisionId:revision,value:{id:'m',text:'remote'}}))throw Error('branch missing');
+      if(await m.preserveFileConflict(key,{revisionId:revision,value:{id:'m',text:'remote'}}))throw Error('duplicate branch');
       if((await m.readRecord(key)).value.text!=='local')throw Error('main overwritten');
+      let globalErr=null;
+      try{await m.branch('select','cloud-'+revision,{confirm:true});}catch(e){globalErr=e.code;}
+      if(globalErr!=='FILE_SCOPE_REQUIRED')throw Error('expected FILE_SCOPE_REQUIRED, got '+globalErr);
       await m.close();m=await createLocalStorageModel(id);
-      if((await m.verify()).integrity!=='PASS'||Object.keys(await m.branch('list')).length!==2)throw Error('branch lost on reload');
-      await m.branch('select','cloud-'+revision,{confirm:true});
+      const fb=await m.fileBranches(key);
+      if((await m.verify()).integrity!=='PASS'||!fb.branches.some(b=>b.branchId==='cloud-'+revision))throw Error('branch lost on reload');
+      await m.selectFileBranch(key,'cloud-'+revision,{confirm:true});
       if((await m.readRecord(key)).value.text!=='remote')throw Error('branch not restorable');
+      if((await m.readRecord(sibling)).value.text!=='keep')throw Error('sibling VP was modified');
       await m.close();return true;
     }""")
     # Actual attachment viewer renders local Mermaid bundle with an isolated SVG image.
@@ -337,6 +637,140 @@ with sync_playwright() as pw:
     page.locator("#mdMode").click()
     expect(page.locator("#mdSource")).to_be_visible()
     assert "flowchart TD" in page.locator("#mdSource").input_value()
+
+    # Multi-profile Chromium A/B/C test against mock HTTP storage server (T27-T32, T38).
+    acct_id = "11111111-1111-4111-8111-111111111111"
+    ctx_a = browser.new_context()
+    ctx_b = browser.new_context()
+    ctx_c = browser.new_context()
+    pa, pb, pc = ctx_a.new_page(), ctx_b.new_page(), ctx_c.new_page()
+    for p in (pa, pb, pc):
+        p.goto(url)
+        expect(p.locator("#globalLoader")).not_to_be_visible()
+
+    rev_a = pa.evaluate("""async(acctId)=>{
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const {createRecordSync}=await import('./client/model/record-sync.mjs');
+      const {createCloudStorageClient}=await import('./client/model/cloud-storage.mjs');
+      const cloud=createCloudStorageClient({identityId:acctId});
+      await cloud.registerDevice('dev-a');
+      const local=await createLocalStorageModel(acctId,{cloudEnabled:true,policy:()=>({localFlushMs:10000,localSnapshotEvery:512,storageSyncMaxParallelVPs:4,storageOutboxBaseMs:1,storageOutboxMaxRetries:3})});
+      local.stage('chat/r1/messages/m1',{id:'m1',text:'from-A'});
+      local.stage('chat/r1/messages/m2',{id:'m2',text:'sibling-A'});
+      await local.flush();
+      const sync=await createRecordSync(acctId,local,{deviceId:'dev-a',policy:()=>({storageSyncMaxParallelVPs:4,storageOutboxBaseMs:1,storageOutboxMaxRetries:3})});
+      await sync.flush({manual:true});
+      const head=(await cloud.head('vp/chat/r1/messages/m1',{deviceId:'dev-a'})).head;
+      const ptr=(await cloud.getPointer('vp/chat/r1/messages/m1',{scope:'device',deviceId:'dev-a'})).pointer;
+      await sync.close();await local.close();
+      return {rev:head.revision,branchId:ptr.branchId};
+    }""", acct_id)
+    assert rev_a["branchId"] == "main", rev_a
+
+    # Profile B commits independent branch cloud-b on m1 ("from-B") and observes 001.
+    rev_b = pb.evaluate("""async({acctId,revA})=>{
+      const {createCloudStorageClient}=await import('./client/model/cloud-storage.mjs');
+      const {createBlockSync}=await import('./client/model/block-sync.mjs');
+      const {prepareValue}=await import('./client/data/version.mjs');
+      const cloud=createCloudStorageClient({identityId:acctId});
+      await cloud.registerDevice('dev-b');
+      const desc=new TextEncoder().encode(JSON.stringify({version:1,data:(await prepareValue({id:'m1',text:'from-B'})).data,blobs:[]}));
+      const sync=await createBlockSync(acctId,{deviceId:'dev-b'});
+      const res=await fetch('/api/storage/block',{
+        method:'POST',
+        headers:{
+          'Content-Type':'application/octet-stream',
+          'X-CC-Path':encodeURIComponent('vp/chat/r1/messages/m1'),
+          'X-CC-Expected':revA,
+          'X-CC-Operation':crypto.randomUUID(),
+          'X-CC-Hash':Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',desc)),v=>v.toString(16).padStart(2,'0')).join(''),
+          'X-CC-Branch':'cloud-b',
+          'X-CC-Device':'dev-b',
+          'X-CC-Crud-Op':'01'
+        },
+        body:desc
+      }).then(r=>r.json());
+      // Pull into dev-b block-sync ledger on cloud-b and verify 001.
+      const obs=await sync.pull('vp/chat/r1/messages/m1',{branchId:'cloud-b'});
+      await sync.close();
+      return {rev:res.revision,branchId:res.branchId,obsCode:obs.code};
+    }""", {"acctId": acct_id, "revA": rev_a["rev"]})
+    assert rev_b["branchId"] == "cloud-b" and rev_b["obsCode"] == "001", rev_b
+
+    # Verify Profile A still observes 001 on main while B is on cloud-b.
+    obs_a = pa.evaluate("""async(acctId)=>{
+      const {createBlockSync}=await import('./client/model/block-sync.mjs');
+      const sync=await createBlockSync(acctId,{deviceId:'dev-a'});
+      const obs=await sync.observe('vp/chat/r1/messages/m1',{branchId:'main'});
+      await sync.close();
+      return obs.code;
+    }""", acct_id)
+    assert obs_a == "001", obs_a
+
+    # Cold Profile C registers and initializes m1 from Latest Pointer (from-B on cloud-b); m2 stays sparse.
+    c_init = pc.evaluate("""async(acctId)=>{
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const {createCloudStorageClient}=await import('./client/model/cloud-storage.mjs');
+      const {createBlockSync}=await import('./client/model/block-sync.mjs');
+      const {decodeValue}=await import('./client/data/version.mjs');
+      const cloud=createCloudStorageClient({identityId:acctId});
+      await cloud.registerDevice('dev-c');
+      const resolved=await cloud.getPointer('vp/chat/r1/messages/m1',{scope:'device',deviceId:'dev-c'});
+      const local=await createLocalStorageModel(acctId,{cloudEnabled:false});
+      const sync=await createBlockSync(acctId,{deviceId:'dev-c'});
+      await sync.pull('vp/chat/r1/messages/m1',{branchId:resolved.latest.branchId,revision:resolved.latest.revision});
+      const desc=JSON.parse(new TextDecoder().decode(await sync.local('vp/chat/r1/messages/m1')));
+      const val=await decodeValue(desc.data,async()=>null);
+      local.stage('chat/r1/messages/m1',val);await local.flush();
+      await local.setFilePointer('chat/r1/messages/m1',{deviceId:'dev-c',branchId:resolved.latest.branchId,headRevision:resolved.latest.revision,baselineRevision:resolved.latest.revision});
+      const m2Ptr=await local.filePointer('chat/r1/messages/m2');
+      await sync.close();await local.close();
+      return {branchId:resolved.latest.branchId,rev:resolved.latest.revision,text:val.text,m2Sparse:m2Ptr===null};
+    }""", acct_id)
+    assert c_init["branchId"] == "cloud-b" and c_init["text"] == "from-B" and c_init["m2Sparse"], c_init
+
+    # Revisit m1 on Profile C -> zero GET /api/storage/block requests (T32).
+    with storage_lock:
+        gets_before = storage_state["get_counts"].get("chat/r1/messages/m1", 0)
+    revisit = pc.evaluate("""async({acctId,branchId,rev})=>{
+      const {createBlockSync}=await import('./client/model/block-sync.mjs');
+      const sync=await createBlockSync(acctId,{deviceId:'dev-c'});
+      const res=await sync.pull('vp/chat/r1/messages/m1',{branchId,revision:rev});
+      await sync.close();
+      return res;
+    }""", {"acctId": acct_id, "branchId": c_init["branchId"], "rev": c_init["rev"]})
+    with storage_lock:
+        gets_after = storage_state["get_counts"].get("chat/r1/messages/m1", 0)
+    assert revisit.get("unchanged") is True and gets_after == gets_before, (revisit, gets_before, gets_after)
+
+    # Profile A makes an uncommitted edit ("offline-A"); Account select preview does 0 mutations,
+    # confirm + reconcilePointerIntents preserves "offline-A" in local-* branch and switches m1 to from-B while m2 stays sibling-A.
+    acc_res = pa.evaluate("""async(acctId)=>{
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const {createCloudStorageClient}=await import('./client/model/cloud-storage.mjs');
+      const {createRecordSync}=await import('./client/model/record-sync.mjs');
+      const cloud=createCloudStorageClient({identityId:acctId});
+      const local=await createLocalStorageModel(acctId,{cloudEnabled:false,policy:()=>({localFlushMs:10000,localSnapshotEvery:512,storageSyncMaxParallelVPs:4,storageOutboxBaseMs:1,storageOutboxMaxRetries:3})});
+      local.stage('chat/r1/messages/m1',{id:'m1',text:'offline-A'});
+      await local.flush();
+      const prev=await cloud.selectPointer({path:'vp/chat/r1/messages/m1',branchId:'cloud-b',scope:'account',confirm:false});
+      const beforePtr=(await cloud.getPointer('vp/chat/r1/messages/m1',{scope:'device',deviceId:'dev-a'})).pointer;
+      if(beforePtr.branchId!=='main')throw Error('preview mutated dev-a pointer');
+      await cloud.selectPointer({path:'vp/chat/r1/messages/m1',branchId:'cloud-b',scope:'account',plan:prev.planId,confirm:true,idempotencyKey:'browser-acc-1'});
+      const sync=await createRecordSync(acctId,local,{deviceId:'dev-a',policy:()=>({storageSyncMaxParallelVPs:4,storageOutboxBaseMs:1,storageOutboxMaxRetries:3})});
+      await sync.reconcilePointerIntents();
+      const m1Text=(await local.readRecord('chat/r1/messages/m1')).value.text;
+      const m2Text=(await local.readRecord('chat/r1/messages/m2')).value.text;
+      const branches=(await local.fileBranches('chat/r1/messages/m1')).branches.map(b=>b.branchId);
+      await sync.close();await local.close();
+      return {m1Text,m2Text,hasLocalPreserved:branches.some(b=>b.startsWith('local-')),previewState:prev.state};
+    }""", acct_id)
+    assert acc_res["previewState"] == "preview" and acc_res["hasLocalPreserved"] and acc_res["m1Text"] == "from-B" and acc_res["m2Text"] == "sibling-A", acc_res
+    for p in (pa, pb, pc):
+        expect(p.locator("#workspaceProgress")).not_to_be_visible()
+    ctx_a.close()
+    ctx_b.close()
+    ctx_c.close()
     browser.close()
 server.shutdown()
 print("Local storage browser regression passed.")
