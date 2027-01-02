@@ -233,6 +233,17 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
   for(const kind of ['FULL','DIFF']){let group;try{group=await backups.getDirectoryHandle(kind.toLowerCase());}catch(e){if(e.name==='NotFoundError')continue;throw e;}for await(const handle of group.values())if(handle.kind==='directory'&&/^[a-f0-9-]{36}$/.test(handle.name))entries.push({kind,id:handle.name});}
   return entries;
  }
+ async function measureBackup(kind,id,mountId){
+  if(!['FULL','DIFF'].includes(kind)||!/^[a-f0-9-]{36}$/.test(id))throw fail('INVALID_BACKUP_ID');
+  const current=await it.getMount();if(!current||mountId&&mountId!==current.id)return {exists:false,bytes:0};
+  if(await current.handle.queryPermission(permission)!=='granted')return {exists:false,bytes:0};
+  const root=await validated(current);
+  let dir;try{dir=await (await (await root.getDirectoryHandle('backups')).getDirectoryHandle(kind.toLowerCase())).getDirectoryHandle(id);}catch(e){if(e.name==='NotFoundError')return {exists:false,bytes:0};throw e;}
+  let bytes=0;
+  try{const m=await (await dir.getFileHandle('manifest.json')).getFile();bytes+=m.size;}catch(e){if(e.name!=='NotFoundError')throw e;}
+  try{const blocks=await dir.getDirectoryHandle('blocks');for await(const entry of blocks.values())if(entry.kind==='file')try{bytes+=(await entry.getFile()).size;}catch(e){if(e.name!=='NotFoundError')throw e;}}catch(e){if(e.name!=='NotFoundError')throw e;}
+  return {exists:true,bytes};
+ }
  async function removeBackup(kind,id,mountId){
   if(!['FULL','DIFF'].includes(kind)||! /^[a-f0-9-]{36}$/.test(id))throw fail('INVALID_BACKUP_ID');
   const current=await it.getMount();if(!current||current.id!==mountId)throw fail('MOUNT_IDENTITY_MISMATCH');
@@ -240,5 +251,5 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
   const root=await validated(current),backups=await root.getDirectoryHandle('backups'),group=await backups.getDirectoryHandle(kind.toLowerCase());
   try{await group.removeEntry(id,{recursive:true});}catch(e){if(e.name!=='NotFoundError')throw e;}
  }
- return {check,mount,adopt,unmount,recover,listBackups,finishCatalog,readBlock,writeBlock,listBlocks,removeBlock,openBackup,removeBackup,status:()=>({...state}),close:()=>{closed=true;++operation;}};
+ return {check,mount,adopt,unmount,recover,listBackups,measureBackup,finishCatalog,readBlock,writeBlock,listBlocks,removeBlock,openBackup,removeBackup,status:()=>({...state}),close:()=>{closed=true;++operation;}};
 }

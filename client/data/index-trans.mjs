@@ -282,35 +282,70 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     const os=s('backups'),records=await request(os.getAll());
     if(binding!==undefined){const current=await request(s('metadata').get('local-folder'));if(current?.id!==mountId||(current?.binding??null)!==binding)throw fail('MOUNT_CHANGED');}
     const active=records.find(b=>b.mountId===mountId&&b.status==='WRITING'&&b.expires>time);if(active)throw Error('BACKUP_BUSY');
-    for(const b of records.filter(b=>b.mountId===mountId&&b.status==='WRITING'))os.put({...b,status:'FAILED',code:'INTERRUPTED',pins:[]},b.id);
+    for(const b of records.filter(b=>b.mountId===mountId&&b.status==='WRITING'))os.put({...b,status:'FAILED',code:'INTERRUPTED',pins:[],documentPins:[]},b.id);
     const full=records.filter(b=>b.status==='VALID'&&b.kind==='FULL'&&(mountId===undefined||b.mountId===mountId)&&(!latestOnly||b.scope==='account-latest')).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];
     if(kind==='DIFF'&&!full){if(!automatic&&!latestOnly)throw Error('FULL_BACKUP_REQUIRED');kind='FULL';}
-    const files=s('managedFiles'),[keys,values]=await Promise.all([request(files.getAllKeys()),request(files.getAll())]),docs=[],pins=new Set();
+    const files=s('managedFiles'),[keys,values]=await Promise.all([request(files.getAllKeys()),request(files.getAll())]);
+    const docs=[],pins=new Set(),corruptMeta=[],corruptPaths=new Set();
     for(let i=0;i<keys.length;i++){
-     const file=values[i],members=[];if(file.deletedAt)continue;
+     const file=values[i],docPath='cluster/local/'+keys[i],members=[],docPins=[],docFaults=[];if(file.deletedAt)continue;
      for(const m of file.members){
-      const history=[],seen=new Set();let cursor=m.head;
-      while(cursor){if(seen.has(cursor))throw Error('CORRUPT_MEMBER_VERSION');seen.add(cursor);const v=await request(s('memberVersions').get(cursor));if(!v||v.member!==m.id)throw Error('CORRUPT_MEMBER_VERSION');history.push(v);pins.add(v.value);if(latestOnly||cursor===m.boundary?.version)break;cursor=v.previous;}
-      const version=history[0];if(!version)throw Error('CORRUPT_MEMBER_VERSION');
-      let source=null;if(m.source){source=await request(s('memberVersions').get(m.source.version));if(!source||source.member!==m.source.member)throw Error('CORRUPT_SOURCE_VERSION');if(!latestOnly)pins.add(source.value);}
+      const history=[],seen=new Set();let cursor=m.head,bad=false;
+      while(cursor){
+       if(seen.has(cursor)){docFaults.push({path:docPath,member:m.id,kind:'MEMBER_VERSION',code:'CORRUPT_MEMBER_VERSION',id:cursor});bad=true;break;}
+       seen.add(cursor);const v=await request(s('memberVersions').get(cursor));
+       if(!v||v.member!==m.id){docFaults.push({path:docPath,member:m.id,kind:'MEMBER_VERSION',code:'CORRUPT_MEMBER_VERSION',id:cursor});bad=true;break;}
+       history.push(v);docPins.push(v.value);if(latestOnly||cursor===m.boundary?.version)break;cursor=v.previous;
+      }
+      if(bad)continue;
+      const version=history[0];
+      if(!version){docFaults.push({path:docPath,member:m.id,kind:'MEMBER_VERSION',code:'CORRUPT_MEMBER_VERSION',id:m.head??null});continue;}
+      let source=null;
+      if(m.source){
+       source=await request(s('memberVersions').get(m.source.version));
+       if(!source||source.member!==m.source.member){docFaults.push({path:docPath,member:m.id,kind:'SOURCE_VERSION',code:'CORRUPT_SOURCE_VERSION',id:m.source.version??null});continue;}
+       if(!latestOnly)docPins.push(source.value);
+      }
       members.push({id:m.id,createdAt:m.createdAt,deletedAt:m.deletedAt??null,version,history,source:m.source,sourceVersion:source,boundary:latestOnly?null:m.boundary??null,meter:m.meter??null,snapshots:latestOnly?[]:(m.snapshots??[]).filter(x=>seen.has(x.version))});
      }
-     docs.push({path:'cluster/local/'+keys[i],id:file.id,main:file.main,members});
+     if(docFaults.length||!members.some(m=>m.id===file.main&&m.deletedAt==null)){
+      corruptPaths.add(docPath);
+      if(docFaults.length)corruptMeta.push(...docFaults);
+      else corruptMeta.push({path:docPath,member:file.main??null,kind:'MAIN_MEMBER',code:'CORRUPT_MEMBER_VERSION',id:null});
+      continue;
+     }
+     for(const p of docPins)pins.add(p);
+     docs.push({path:docPath,id:file.id,main:file.main,members});
     }
-    const dirty=(includeDirty||latestOnly)?(await request(s('memberWork').getAll())).map(w=>({path:'cluster/local/'+w.path,member:w.member,base:w.base,value:w.value,revision:w.revision,time:w.time})):[];for(const w of dirty){pins.add(w.value);const base=await request(s('memberVersions').get(w.base));if(!base||base.member!==w.member)throw Error('CORRUPT_MEMBER_VERSION');w.baseVersion=base;pins.add(base.value);}
+    const rawDirty=(includeDirty||latestOnly)?(await request(s('memberWork').getAll())).map(w=>({path:'cluster/local/'+w.path,member:w.member,base:w.base,value:w.value,revision:w.revision,time:w.time})):[];
+    const dirty=[];
+    for(const w of rawDirty){
+     if(corruptPaths.has(w.path)){corruptMeta.push({path:w.path,member:w.member,kind:'DIRTY_BASE',code:'CORRUPT_MEMBER_VERSION',id:w.base??null});continue;}
+     const base=await request(s('memberVersions').get(w.base));
+     if(!base||base.member!==w.member){corruptMeta.push({path:w.path,member:w.member,kind:'DIRTY_BASE',code:'CORRUPT_MEMBER_VERSION',id:w.base??null});continue;}
+     w.baseVersion=base;pins.add(w.value);pins.add(base.value);dirty.push(w);
+    }
     const meta=(await request(s('metadata').get('state')))??initial(),counter=meta.deltaMeter?.committed??'0';
     const documentPins=[...pins],legacy=await captureLegacy(s,meta,pins,{latestOnly,time});
-    const record={id,kind,base:kind==='DIFF'?full.id:null,...(mountId===undefined?{}:{mountId}),...(binding===undefined?{}:{binding}),time,counter,captureHead:meta.head,includeDirty:includeDirty||latestOnly,scope:latestOnly?'account-latest':'account-local',status:'WRITING',expires:time+600_000,pins:[...pins],documentPins};
-    os.add(record,id);return {record,docs,dirty,legacy};
+    const record={id,kind,base:kind==='DIFF'?full.id:null,...(mountId===undefined?{}:{mountId}),...(binding===undefined?{}:{binding}),time,counter,captureHead:meta.head,includeDirty:includeDirty||latestOnly,scope:latestOnly?'account-latest':'account-local',status:'WRITING',expires:time+600_000,pins:[...pins],documentPins,corruptMetaCount:corruptMeta.length};
+    os.add(record,id);return {record,docs,dirty,legacy,corruptMeta};
    });
   },
   async touchBackup(id){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status!=='WRITING')throw Error('BACKUP_EXPIRED');os.put({...b,expires:Date.now()+600_000},id);});},
-  async failBackup(id,code){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status==='WRITING')os.put({...b,pins:[],documentPins:[],status:'FAILED',code},id);});},
+  async failBackup(id,code,bytes=0){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status==='WRITING')os.put({...b,pins:[],documentPins:[],bytes:Number.isSafeInteger(bytes)&&bytes>=0?bytes:0,failedAt:Date.now(),status:'FAILED',code},id);});},
+  async reconcileBackups(mountId,now=Date.now()){
+   return transact(['backups'],'readwrite',async s=>{
+    const os=s('backups'),records=await request(os.getAll());let count=0;
+    for(const b of records)if((mountId===undefined||b.mountId===mountId)&&b.status==='WRITING'&&b.expires<=now){os.put({...b,status:'FAILED',code:'INTERRUPTED',failedAt:now,pins:[],documentPins:[]},b.id);count++;}
+    return count;
+   });
+  },
   async publishBackup(id,published){
    return transact(['metadata','backups'],'readwrite',async s=>{
     const os=s('backups'),b=await request(os.get(id));if(b?.status!=='WRITING'||b.expires<Date.now())throw Error('BACKUP_EXPIRED');
-    const metadata=s('metadata');if(b.binding!==undefined){const current=await request(metadata.get('local-folder'));if(current?.id!==b.mountId||(current?.binding??null)!==b.binding||published.mountId!==b.mountId)throw fail('MOUNT_CHANGED');}const status=published.missing?.length?'PARTIAL':'VALID';
-     const result={...b,...published,pins:[],documentPins:[],status};os.put(result,id);return result;
+    const metadata=s('metadata');if(b.binding!==undefined){const current=await request(metadata.get('local-folder'));if(current?.id!==b.mountId||(current?.binding??null)!==b.binding||published.mountId!==b.mountId)throw fail('MOUNT_CHANGED');}
+    const status=(published.missing?.length||published.corruptMeta?.length)?'PARTIAL':'VALID';
+    const result={...b,...published,pins:[],documentPins:[],status};os.put(result,id);return result;
    });
   },
   async pinBackupRead(ids,token,{release=false}={}){
@@ -318,17 +353,24 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   },
   async beginBackupDelete(id,{mountId}={}){
    return transact(['metadata','backups'],'readwrite',async s=>{
-    const os=s('backups'),records=(await request(os.getAll())).filter(b=>mountId===undefined||b.mountId===mountId),tasks=await request(s('metadata').getAll(IDBKeyRange.bound('restore-task:','restore-task:\uffff'))),target=records.find(b=>b.id===id),now=Date.now();if(!target||!['VALID','DELETING'].includes(target.status))throw Error('BACKUP_NOT_VALID');
+    const os=s('backups'),records=(await request(os.getAll())).filter(b=>mountId===undefined||b.mountId===mountId),tasks=await request(s('metadata').getAll(IDBKeyRange.bound('restore-task:','restore-task:\uffff'))),target=records.find(b=>b.id===id),now=Date.now();
+    if(!target||!['VALID','PARTIAL','FAILED','DELETING'].includes(target.status))throw Error('BACKUP_NOT_VALID');
+    if(target.status==='FAILED'||target.status==='PARTIAL'){
+     if(tasks.some(t=>!['COMPLETE','CANCELLED'].includes(t.status)&&(t.backupId===target.id||t.base===target.id)))throw Error('BACKUP_BUSY');
+     if(Object.values(target.readers??{}).some(t=>t>now))throw Error('BACKUP_BUSY');
+     os.put({...target,status:'DELETING'},target.id);return [target];
+    }
     const valid=records.filter(b=>b.status==='VALID').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id)),full=valid.find(b=>b.kind==='FULL'),latestDiff=valid.find(b=>b.kind==='DIFF'&&b.base===full?.id);
-    if(id===full?.id||id===latestDiff?.id)throw Error('MINIMUM_BACKUP_PROTECTED');
+    if(target.status==='VALID'&&(id===full?.id||id===latestDiff?.id))throw Error('MINIMUM_BACKUP_PROTECTED');
     const group=target.kind==='FULL'?[...records.filter(b=>b.base===id&&['VALID','DELETING'].includes(b.status)),target]:[target];
-    if(records.some(b=>b.status==='PARTIAL'&&group.some(g=>g.id===b.base)))throw fail('PARTIAL_BACKUP_PROTECTED');
+    if(target.status==='VALID'&&records.some(b=>b.status==='PARTIAL'&&group.some(g=>g.id===b.base)))throw fail('PARTIAL_BACKUP_PROTECTED');
     if(tasks.some(t=>!['COMPLETE','CANCELLED'].includes(t.status)&&group.some(g=>g.id===t.backupId||g.id===t.base)))throw Error('BACKUP_BUSY');
     if(records.some(b=>b.status==='WRITING'&&b.expires>now&&group.some(g=>g.id===b.base))||group.some(b=>Object.values(b.readers??{}).some(t=>t>now)))throw Error('BACKUP_BUSY');
     for(const b of group)os.put({...b,status:'DELETING'},b.id);return group;
    });
   },
   async finishBackupDelete(id){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status!=='DELETING')throw Error('BACKUP_NOT_DELETING');os.put({...b,status:'DELETED'},id);});},
+  async purgeBackupRecord(id){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status==='DELETED')os.delete(id);});},
   async backupRetention(settings){
    const defaults={bytes:500_000_000,days:null,groups:null};
    if(settings===undefined)return {...defaults,...await get('metadata','backup-retention')};

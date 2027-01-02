@@ -1126,7 +1126,7 @@ export function mountApp({
     try{
       const retired=retiredStorage.get(scope);if(retired){try{await retired.closing;}catch{await retired.model.close();}retiredStorage.delete(scope);retiredError=retiredStorage.size>0;storageNotice();}
       if(epoch!==storageEpoch)return;
-      model=await createChatStorage(scope,{resumeSession:true,policy:()=>globalConfig.snapshot(),onExternalChange:()=>{if(epoch===storageEpoch){externalChange=true;storageNotice();}},onStatus:({state,code})=>{
+      model=await createChatStorage(scope,{resumeSession:true,policy:()=>globalConfig.snapshot(),onExternalChange:data=>{if(epoch!==storageEpoch)return;const currentScope='room:'+encodeURIComponent(agentId===null?'~draft':agentId);if(Array.isArray(data?.scopes)&&!data.scopes.includes(currentScope))return;externalChange=true;storageNotice();},onStatus:({state,code})=>{
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
