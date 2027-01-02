@@ -101,14 +101,14 @@ export function createMessageUI({t,L,interactions,getMessage,updateMessage,chang
 
 // Same native-file semantics as Chat: one file retains its original type;
 // multiple files (including text-only messages) form one collision-safe ZIP.
-export async function downloadMessages(messages,t,L,{signal,onProgress} = {}) {
+export async function downloadMessages(messages,t,L,{signal,onProgress,resolveFile=f=>f.file} = {}) {
   const files=[];
   let size = 22;
   for(const m of messages){
     signal?.throwIfAborted();
     const start = files.length;
-    const native=(m.files||[]).filter(f=>f.file);
-    if(native.length)for(const f of native)files.push({name:f.name,blob:f.file});
+    const native=(m.files||[]).filter(f=>f.file||f.documentPath);
+    if(native.length)for(const f of native)files.push({name:f.name,blob:await resolveFile(f)});
     if(messageText(m,t,L))files.push({name:'message-'+m.id+'.md',blob:new Blob([messageText(m,t,L)],{type:'text/markdown;charset=utf-8'})});
     for (let i = start; i < files.length; i++) size += files[i].blob.size + 76;
     // A single file downloads directly even if it exceeds the archive limit.

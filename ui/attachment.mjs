@@ -5,7 +5,7 @@ const ext=f=>String(f.name||'').match(/\.([a-z0-9]{1,10})$/i)?.[1].toUpperCase()
 const tones={PDF:'red',DOC:'blue',DOCX:'blue',XLS:'green',XLSX:'green',CSV:'green',PPT:'orange',PPTX:'orange',HTML:'orange',HTM:'orange',MD:'purple',MARKDOWN:'purple',ZIP:'gold',RAR:'gold','7Z':'gold',PNG:'blue',JPG:'blue',JPEG:'blue',GIF:'blue',WEBP:'blue',SVG:'purple'};
 export function attachmentKind(f){
  const name=f.name, mime=f.file?.type||'';
- if(isMarkdown({kind:'file',name,mime}))return 'markdown';
+ if(f.documentPath||isMarkdown({kind:'file',name,mime}))return 'markdown';
  if(imageMime(f))return 'image';
  return 'download';
 }
@@ -17,13 +17,14 @@ export function attachmentSize(bytes,locale){
  const unit=bytes>=1048576?'MB':bytes>=1024?'KB':'B';
  return new Intl.NumberFormat(locale,{maximumFractionDigits:2}).format(bytes/(unit==='MB'?1048576:unit==='KB'?1024:1))+' '+unit;
 }
-export const totalBytes=files=>files.reduce((n,f)=>n+(f.file?.size||0),0);
+export const fileSize=f=>f.size??f.file?.size??0;
+export const totalBytes=files=>files.reduce((n,f)=>n+fileSize(f),0);
 export function fileBadge(f){
  const e=attachmentKind(f)==='markdown'?'MD':ext(f), label=e.length<=4&&e?e:'FILE';
  return '<span class="file-badge" data-tone="'+(tones[e]||'slate')+'" aria-hidden="true">'+esc(label)+'</span>';
 }
 export function attachmentContent(f,locale){
- return fileBadge(f)+'<span class="attachment-meta"><strong>'+esc(f.name)+'</strong><small>'+attachmentSize(f.file?.size||0,locale)+'</small></span>';
+ return fileBadge(f)+'<span class="attachment-meta"><strong>'+esc(f.name)+'</strong><small>'+attachmentSize(fileSize(f),locale)+'</small></span>';
 }
 export function attachmentGroup(files,t,locale,action){
  const summary=t('attachmentCount').replace('{n}',String(files.length))+' · '+attachmentSize(totalBytes(files),locale);

@@ -126,7 +126,9 @@ try:
             page.locator("#mdSearch").fill("**");expect(page.locator("#mdCount")).to_have_text("2")
             page.locator("#mdSearch").fill("hello");page.locator("#mdFind").click()
             assert page.locator("#mdSource").evaluate("el=>el.value.slice(el.selectionStart,el.selectionEnd)")=="hello"
+            expect(page.locator("#mdSource")).to_be_editable()
             page.locator("#mdSource").fill("# Updated\n\nhello")
+            expect(page.locator("#mdSave")).to_be_enabled()
             page.locator("#mdSave").click()
             page.locator("#mdMode").click();expect(page.locator("#mdDocumentBody h1")).to_have_text("Updated")
             page.locator("#mdClose").click();expect(page.locator(".attachment-list .attachment-row")).to_have_count(4)

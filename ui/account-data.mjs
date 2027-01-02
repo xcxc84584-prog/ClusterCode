@@ -134,12 +134,15 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const target=el('account-local-usage'),details=el('account-usage-details');if(details)usageDetailsOpen=details.open;
       const total=value.account?.blobBytes+value.account?.encodedValueBytes,parts=Number.isFinite(total)&&total>=0?byteParts(total):['—',''];
       const c=value.cache,cap=c?.capacity??null;
+      const prior=el('account-cache-capacity'),focused=prior===document.activeElement&&!prior?.disabled;
+      const draft=focused?prior.value:null;
       const setting=c?'<form class="account-cache-limit" data-cache-form><label class="small" for="account-cache-capacity">'+esc(t('localCapacitySetting'))+'</label><div class="row"><input id="account-cache-capacity" type="number" min="0.001" step="any" placeholder="'+esc(t('localCacheAuto'))+'" value="'+esc(cap===null?'':String(cap/1e6))+'">'+UI.iconButton('save',t('save'),{extra:'data-cache-save'}).replace('type="button"','type="submit"')+'</div></form>':'<div class="small">'+esc(t('accountNoData'))+'</div>';
-      const rows=[[t('localOriginQuota'),bytes(value.usage)+' / '+bytes(value.quota)],[t('localCacheUsed'),bytes(c?.localBytes)],[t('localCacheEvicted'),bytes(c?.evictedBytes)],[t('localBackupBytes'),bytes(value.backup?.bytes)]];
+      const rows=[[t('localPayloadUsage'),bytes(total)],[t('localOriginQuota'),bytes(value.usage)+' / '+bytes(value.quota)],[t('localCacheUsed'),bytes(c?.localBytes)],[t('localCacheEvicted'),bytes(c?.evictedBytes)],[t('localBackupBytes'),bytes(value.backup?.bytes)]];
       target.innerHTML='<div class="account-local-summary"><div class="account-local-logical"><span class="small">'+esc(t('localPayloadUsage'))+'</span><strong class="account-number">'+esc(parts[0])+' <span class="account-number-unit">'+esc(parts[1])+'</span></strong></div>'+setting+'</div>'+
        '<div class="account-storage-rings">'+storageRing(t('localBrowserStorage'),value.usage,value.quota)+storageRing(t('localCacheLimitLabel'),c?.localBytes,cap)+'</div>'+
        '<details id="account-usage-details" class="account-usage-details"'+(usageDetailsOpen?' open':'')+'><summary>'+icon('toc')+'<strong>'+esc(t('localUsageDetails'))+'</strong>'+icon('down')+'</summary><dl>'+rows.map(([label,amount])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(amount)+'</dd></div>').join('')+'</dl></details>'+
        '<div data-cache-error class="small account-cache-error" role="status">'+esc(c?.lastEviction?.status==='blocked'?c.lastEviction.code:'')+'</div>';
+      if(focused&&el('account-cache-capacity')){const input=el('account-cache-capacity');input.value=draft;input.focus({preventScroll:true});}
     }catch{if(visible&&epoch===usageEpoch&&active==='usage')el('account-local-usage').textContent=t('accountNoData');}
   }
   async function mountAction(model=readLocal()){
