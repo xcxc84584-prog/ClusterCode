@@ -10,5 +10,5 @@ export function apiContract(id, description, request, response, example, options
 // not observations or successful remote calls.
 export function localApi(id,method,description,request,response,exampleRequest,exampleResponse,options={}){
   return apiContract(id,description,request,response,{request:exampleRequest,response:exampleResponse},
-    {runtime:'browser-instance',method,...options});
+    {runtime:'browser-instance',executionLocation:'browser-local',method,...options});
 }

@@ -10,7 +10,8 @@ import {backupDue} from '../data/delta-meter.mjs';
 
 const fail=code=>Object.assign(Error(code),{code});
 const readUnavailable=e=>['MOUNT_SOURCE_REQUIRED','MOUNT_SOURCE_DAMAGED','MOUNT_REQUIRED','MOUNT_PERMISSION_REQUIRED','MISSING_DATA','HASH_MISMATCH','NotFoundError','NotAllowedError','CORRUPT_BLOCK','MOUNT_DATA_MISSING'].includes(typeof e.code==='string'?e.code:e.name==='Error'?e.message:e.name);
-const coverage=body=>body.missing?.length?'PARTIAL':'VALID';
+const metaUnavailable=e=>['CORRUPT_VALUE','CORRUPT_BLOB','INVALID_TREE','HASH_MISMATCH','MISSING_DATA','NotFoundError'].includes(typeof e.code==='string'?e.code:e.name==='Error'?e.message:e.name);
+const coverage=body=>(body.missing?.length||body.corruptMeta?.length)?'PARTIAL':'VALID';
 function requiredBlocks(values,additional=[]){
  const result=new Map();
  for(const {manifest} of values)for(const p of pieces(manifest.root)){
@@ -23,23 +24,46 @@ function requiredBlocks(values,additional=[]){
 async function verifyData(data,row){
  if(!(data instanceof Blob)||data.size!==row.size||await sha256(await data.arrayBuffer())!==row.hash)throw fail('HASH_MISMATCH');
 }
-export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,restoreFiles,restoreLegacy}={}){
+async function runBounded(items,concurrency,fn,signal){
+ const limit=Math.max(1,Math.min(8,Math.floor(concurrency||2)));
+ let i=0;
+ const workers=Array.from({length:Math.min(limit,items.length)},async()=>{
+  while(i<items.length){
+   signal?.throwIfAborted();
+   const idx=i++;
+   await fn(items[idx],idx);
+  }
+ });
+ await Promise.all(workers);
+}
+export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,restoreFiles,restoreLegacy,policy=()=>({})}={}){
  let active,closed=false;
+ const metaCache=new Map();
  const ensure=()=>{if(closed)throw fail('STORAGE_CLOSED');};
  // Diagnosis opens a separate model; lazily resolve its persisted mount rather
  // than requiring the user to visit the account-data UI first.
  async function mountState(){const state=folder.status();return ['loading','checking'].includes(state.status)&&folder.check?folder.check():state;}
  async function metadata(record){
   if(!record||!['VALID','PARTIAL'].includes(record.status))throw fail('BACKUP_NOT_VALID');
+  const cacheKey=record.mountId+':'+record.id+':'+record.hash;
+  const cached=metaCache.get(cacheKey);
+  if(cached&&cached.status===record.status){
+   const pool=await folder.openBackup(record.kind,record.id,{mountId:record.mountId});
+   return {pool,body:cached.body,localBlocksMap:cached.localBlocksMap};
+  }
   const pool=await folder.openBackup(record.kind,record.id,{mountId:record.mountId}),blob=await pool.read('manifest.json');
   const manifest=JSON.parse(await blob.text()),body=manifest.body;
   if(manifest.hash!==record.hash||await sha256(JSON.stringify(body))!==manifest.hash||body.id!==record.id||body.kind!==record.kind||body.base!==record.base||coverage(body)!==record.status||body.owner!==undefined&&body.owner!==it.scope)throw fail('BACKUP_HASH_MISMATCH');
-  return {pool,body};
+  const localBlocksMap=new Map(body.localBlocks.map(r=>[r.key,r]));
+  if(metaCache.size>=16)metaCache.delete(metaCache.keys().next().value);
+  metaCache.set(cacheKey,{status:record.status,body,localBlocksMap});
+  return {pool,body,localBlocksMap};
  }
- async function validate(body,pool,base,onBlock=async()=>{}){
+ async function validate(body,pool,base,onBlock=async()=>{},{verifiedBlocks=null,concurrency=2}={}){
   // Validate the fixed manifests, version records and independent physical data,
   // never fall back to the live IndexedDB or LRF pool.
   if(![1,2,3].includes(body.schemaVersion)||!['FULL','DIFF'].includes(body.kind)||body.kind==='FULL'&&body.base!==null||!Number.isSafeInteger(body.time)||!/^\d+$/.test(body.counter)||!Array.isArray(body.localBlocks)||!Array.isArray(body.values)||!Array.isArray(body.docs)||!Array.isArray(body.dirty))throw fail('INVALID_BACKUP_MANIFEST');
+  if(body.corruptMeta!==undefined&&(!Array.isArray(body.corruptMeta)||body.corruptMeta.some(x=>!x||typeof x.code!=='string')))throw fail('INVALID_BACKUP_MANIFEST');
   const values=new Map();
   for(const ref of body.values){
    if(values.has(ref.value)||await sha256(JSON.stringify(ref.data))!==ref.value||ref.data[1]!==ref.key)throw fail('CORRUPT_VALUE');
@@ -69,52 +93,84 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
    const exact=(a,b)=>a?.hash===b.hash&&a.size===b.size;
    const byKey=new Map(required.map(r=>[r.key,r]));for(const row of [...local.values(),...missing.values()])if(!byKey.has(row.key)||!exact(row,byKey.get(row.key)))throw fail('INVALID_BACKUP_MANIFEST');
   if(body.kind==='DIFF'&&(!base||base.body.id!==body.base||base.body.kind!=='FULL'||base.pool.mountId!==pool.mountId))throw fail('FULL_BACKUP_REQUIRED');
-  for(const row of required){
-   await onBlock();const source=local.has(row.key)?local:baseData,found=source.get(row.key);
-   if(missing.has(row.key)){if(found||!exact(missing.get(row.key),row))throw fail('INVALID_BACKUP_MANIFEST');continue;}
-    if(!exact(found,row))throw fail('MISSING_BACKUP_DATA');
-   await verifyData(await retryBlockIO(()=>(source===local?pool:base.pool).read(row.key)),row);
+  const verifiedThisPass=new Set();
+  await runBounded(required,concurrency,async row=>{
+   await onBlock();const isLocal=local.has(row.key),source=isLocal?local:baseData,found=source.get(row.key);
+   if(missing.has(row.key)){if(found||!exact(missing.get(row.key),row))throw fail('INVALID_BACKUP_MANIFEST');return;}
+   if(!exact(found,row))throw fail('MISSING_BACKUP_DATA');
+   if(verifiedBlocks&&(isLocal?verifiedBlocks.local?.has(row.key):verifiedBlocks.base?.has(row.key))){verifiedThisPass.add(row.key);return;}
+   await verifyData(await retryBlockIO(()=>(isLocal?pool:base.pool).read(row.key)),row);
+   verifiedThisPass.add(row.key);
+  });
+  const baseEntry={body,pool,localBlocksMap:local},baseObj=base?{...base,localBlocksMap:base.localBlocksMap??baseData}:null;
+  for(const ref of body.values)if(!ref.key.startsWith('tree:')&&!requiredBlocks([ref]).some(r=>missing.has(r.key))){
+   if(verifiedBlocks&&requiredBlocks([ref]).every(r=>verifiedThisPass.has(r.key)))continue;
+   const refByKey=new Map(requiredBlocks([ref]).map(row=>[row.key,row]));
+   const data=await readBlockTree(ref.manifest,async key=>{await onBlock();return physicalBlock(refByKey.get(key),baseEntry,baseObj);});
+   if(await blobDigest(data)!==ref.key)throw fail('HASH_MISMATCH');
   }
-  for(const ref of body.values)if(!ref.key.startsWith('tree:')&&!requiredBlocks([ref]).some(r=>missing.has(r.key))){const byKey=new Map(requiredBlocks([ref]).map(row=>[row.key,row]));const data=await readBlockTree(ref.manifest,async key=>{await onBlock();return physicalBlock(byKey.get(key),{body,pool},base);});if(await blobDigest(data)!==ref.key)throw fail('HASH_MISMATCH');}
-  if(body.legacy&&!missing.size)await verifyLegacyBlobIds(body.legacy,async row=>{await onBlock();return physicalBlock(row,{body,pool},base);});
-  return {blocks:required.length,files:body.docs.length,missing:[...missing.values()],available:required.length-missing.size};
+  if(body.legacy&&!missing.size&&!verifiedBlocks)await verifyLegacyBlobIds(body.legacy,async row=>{await onBlock();return physicalBlock(row,baseEntry,baseObj);});
+  return {blocks:required.length,files:body.docs.length,missing:[...missing.values()],available:required.length-missing.size,corruptMeta:body.corruptMeta??[]};
  }
- async function create(kind='FULL',{includeDirty=false,automatic=false,onProgress=()=>{},expectedMount,latestOnly}={}){
+ async function create(kind='FULL',{includeDirty=false,automatic=false,onProgress=()=>{},expectedMount,latestOnly,concurrency}={}){
   ensure();if(active)throw fail('BACKUP_BUSY');if(!['FULL','DIFF'].includes(kind))throw fail('INVALID_BACKUP_KIND');
+  const ioConcurrency=concurrency??policy?.().localBackupConcurrency??2;
   const id=crypto.randomUUID();let succeeded=false;
   active=(async()=>{
-   let capture;
+   let capture,writtenBytes=0;
    try{
     const mount=await mountState();if(mount.status!=='mounted')throw fail('MOUNT_REQUIRED');if(expectedMount&&(mount.mountId!==expectedMount.id||(mount.binding??null)!==expectedMount.binding))throw fail('MOUNT_CHANGED');capture=await it.captureBackup({id,kind,includeDirty,automatic,mountId:mount.mountId??undefined,binding:mount.binding,latestOnly:latestOnly??!!mount.mountId});
-    const {record,docs,dirty}=capture,base=record.base?await metadata(await it.getBackup(record.base)):null;
-    if(base)await validate(base.body,base.pool,null,()=>it.touchBackup(id));const pool=await folder.openBackup(record.kind,id,{create:true,mountId:record.mountId}),values=[];if(record.binding!==undefined&&pool.binding!==record.binding)throw fail('MOUNT_CHANGED');
-    for(const value of record.documentPins??record.pins){ensure();const ref=await documentRef(it,value);values.push({...ref,data:await it.get('values',value)});}
+    const {record}=capture,corruptMeta=[...(capture.corruptMeta??[])],affected=new Set(corruptMeta.map(x=>x.path).filter(Boolean));
+    const base=record.base?await metadata(await it.getBackup(record.base)):null;
+    const verifiedBase=new Set();
+    if(base){await validate(base.body,base.pool,null,()=>it.touchBackup(id),{concurrency:ioConcurrency});for(const r of base.body.localBlocks)verifiedBase.add(r.key);}
+    const pool=await folder.openBackup(record.kind,id,{create:true,mountId:record.mountId}),values=[],badValues=new Set();if(record.binding!==undefined&&pool.binding!==record.binding)throw fail('MOUNT_CHANGED');
+    for(const value of record.documentPins??record.pins){
+     ensure();
+     try{const ref=await documentRef(it,value);values.push({...ref,data:await it.get('values',value)});}
+     catch(e){if(!metaUnavailable(e))throw e;badValues.add(value);corruptMeta.push({value,kind:'VALUE_OR_MANIFEST',code:typeof e.code==='string'?e.code:e.message??e.name});}
+    }
     const refsByValue=new Map(values.map(v=>[v.value,v]));
-     if(record.scope==='account-latest')for(const {members} of docs)for(const m of members){
-      const ref=refsByValue.get(m.version.value);if(!ref)throw fail('CORRUPT_VALUE');
+    const docs=[],badPaths=new Set();
+    for(const doc of capture.docs){
+     const broken=doc.members.some(m=>m.history.some(v=>badValues.has(v.value)||!refsByValue.has(v.value))||(record.scope!=='account-latest'&&m.sourceVersion&&badValues.has(m.sourceVersion.value)));
+     if(broken){badPaths.add(doc.path);affected.add(doc.path);corruptMeta.push({path:doc.path,kind:'VALUE_OR_MANIFEST',code:'CORRUPT_VALUE'});continue;}
+     if(record.scope==='account-latest')for(const m of doc.members){
+      const ref=refsByValue.get(m.version.value);
       m.boundary={version:m.version.id,value:m.version.value,tree:ref.key,rootHash:ref.manifest.root?.hash??null,time:record.time,kind:'boundary'};
       if(m.sourceVersion&&!refsByValue.has(m.sourceVersion.value))m.sourceVersion={...m.sourceVersion,metadataOnly:true};
      }
-     const legacyCapture=capture.legacy?await prepareLegacyBackup(it,capture.legacy,base?.body.legacy):null;
-    const required=requiredBlocks(values,legacyCapture?.blocks??[]),baseRows=new Map((base?.body.localBlocks??[]).map(row=>[row.key,row])),localBlocks=[],missing=[];
-    let checked=0;onProgress({phase:'write',done:0,total:required.length});
-    for(const row of required){
-     ensure();await it.touchBackup(id);const previous=baseRows.get(row.key);if(previous?.hash===row.hash&&previous.size===row.size){onProgress({phase:'write',done:++checked,total:required.length});continue;}
-     let data;try{data=legacyCapture?.localData?.get(row.key)??await it.readBlock(row.key);if(!data)throw fail('MISSING_DATA');await verifyData(data,row);}
-      catch(e){if(!readUnavailable(e))throw e;missing.push({...row,code:typeof e.code==='string'?e.code:e.name==='Error'?e.message:e.name,...(e.sourceId?{sourceId:e.sourceId}:{})});onProgress({phase:'write',done:++checked,total:required.length});continue;}
-      await retryBlockIO(()=>pool.write(row.key,data));await verifyData(await retryBlockIO(()=>pool.read(row.key)),row);localBlocks.push(row);onProgress({phase:'write',done:++checked,total:required.length});
+     docs.push(doc);
     }
-    const missingKeys=new Set(missing.map(r=>r.key)),affected=new Set(),missingValues=new Set(missingKeys.size?values.filter(v=>requiredBlocks([v]).some(r=>missingKeys.has(r.key))).map(v=>v.value):[]),dirtyPaths=new Set(dirty.filter(w=>missingValues.has(w.value)||missingValues.has(w.baseVersion.value)).map(w=>w.path));
+    const dirty=[];
+    for(const w of capture.dirty){
+     if(badPaths.has(w.path)||badValues.has(w.value)||badValues.has(w.baseVersion?.value)){affected.add(w.path);corruptMeta.push({path:w.path,member:w.member,kind:'DIRTY_VALUE',code:'CORRUPT_VALUE'});continue;}
+     dirty.push(w);
+    }
+    const legacyCapture=capture.legacy?await prepareLegacyBackup(it,capture.legacy,base?.body.legacy):null;
+    const required=requiredBlocks(values,legacyCapture?.blocks??[]),baseRows=new Map((base?.body.localBlocks??[]).map(row=>[row.key,row])),localBlocks=[],missing=[],verifiedLocal=new Set();
+    let checked=0;onProgress({phase:'write',done:0,total:required.length});
+    await runBounded(required,ioConcurrency,async row=>{
+     ensure();await it.touchBackup(id);const previous=baseRows.get(row.key);
+     if(previous?.hash===row.hash&&previous.size===row.size){onProgress({phase:'write',done:++checked,total:required.length});return;}
+     let data;try{data=legacyCapture?.localData?.get(row.key)??await it.readBlock(row.key);if(!data)throw fail('MISSING_DATA');await verifyData(data,row);}
+     catch(e){if(!readUnavailable(e))throw e;missing.push({...row,code:typeof e.code==='string'?e.code:e.name==='Error'?e.message:e.name,...(e.sourceId?{sourceId:e.sourceId}:{})});onProgress({phase:'write',done:++checked,total:required.length});return;}
+     await retryBlockIO(()=>pool.write(row.key,data));writtenBytes+=row.size;await verifyData(await retryBlockIO(()=>pool.read(row.key)),row);
+     verifiedLocal.add(row.key);localBlocks.push(row);onProgress({phase:'write',done:++checked,total:required.length});
+    });
+    localBlocks.sort((a,b)=>a.key.localeCompare(b.key));missing.sort((a,b)=>a.key.localeCompare(b.key));
+    const missingKeys=new Set(missing.map(r=>r.key)),missingValues=new Set(missingKeys.size?values.filter(v=>requiredBlocks([v]).some(r=>missingKeys.has(r.key))).map(v=>v.value):[]),dirtyPaths=new Set(dirty.filter(w=>missingValues.has(w.value)||missingValues.has(w.baseVersion.value)).map(w=>w.path));
     for(const f of docs)if(f.members.some(m=>m.history.some(v=>missingValues.has(v.value))||missingValues.has(m.sourceVersion?.value))||dirtyPaths.has(f.path))affected.add(f.path);
     if(legacyCapture&&missingKeys.size){const legacy=legacyCapture.legacy,missingBlobs=new Set(legacy.blobs.filter(b=>requiredBlocks([{manifest:b.manifest}]).some(r=>missingKeys.has(r.key))).map(b=>b.key)),bad=new Set(legacy.values.filter(v=>[...blobRefs(v.data)].some(k=>missingBlobs.has(k))).map(v=>v.value));for(const [path,v] of legacy.refs)if(bad.has(v))affected.add('cluster/local/'+path);}
-    const body={schemaVersion:record.scope==='account-latest'?3:2,owner:it.scope,id,kind:record.kind,base:record.base,time:record.time,counter:record.counter,scope:record.scope,captureHead:record.captureHead,docs,dirty,values,localBlocks,missing,affectedPaths:[...affected].sort(),...(legacyCapture?{legacy:legacyCapture.legacy}:{})};
+    const body={schemaVersion:record.scope==='account-latest'?3:2,owner:it.scope,id,kind:record.kind,base:record.base,time:record.time,counter:record.counter,scope:record.scope,captureHead:record.captureHead,docs,dirty,values,localBlocks,missing,affectedPaths:[...affected].sort(),...(corruptMeta.length?{corruptMeta}:{}),...(legacyCapture?{legacy:legacyCapture.legacy}:{})};
     const hash=await sha256(JSON.stringify(body)),json=new Blob([JSON.stringify({hash,body})],{type:'application/json'});
-    await pool.write('manifest.json',json);const reread=JSON.parse(await (await pool.read('manifest.json')).text());
+    await pool.write('manifest.json',json);writtenBytes+=json.size;const reread=JSON.parse(await (await pool.read('manifest.json')).text());
     if(reread.hash!==hash||await sha256(JSON.stringify(reread.body))!==hash)throw fail('BACKUP_HASH_MISMATCH');
-    onProgress({phase:'verify'});await validate(reread.body,pool,base,()=>it.touchBackup(id));ensure();await it.touchBackup(id);
-    const result=await it.publishBackup(id,{hash,bytes:localBlocks.reduce((n,r)=>n+r.size,0)+json.size,mountId:pool.mountId,files:docs.length,dirtyCount:dirty.length,missing,affectedPaths:[...affected].sort(),availableBlocks:required.filter(r=>!missingKeys.has(r.key)).map(r=>r.key)});
+    onProgress({phase:'verify'});await validate(reread.body,pool,base,()=>it.touchBackup(id),{verifiedBlocks:{local:verifiedLocal,base:verifiedBase},concurrency:ioConcurrency});ensure();await it.touchBackup(id);
+    const localBlockKeys=localBlocks.map(r=>r.key);
+    const result=await it.publishBackup(id,{hash,bytes:localBlocks.reduce((n,r)=>n+r.size,0)+json.size,mountId:pool.mountId,files:docs.length,dirtyCount:dirty.length,missing,corruptMeta,affectedPaths:[...affected].sort(),availableBlocks:required.filter(r=>!missingKeys.has(r.key)).map(r=>r.key),localBlockKeys});
     succeeded=result.status==='VALID';onEvent(succeeded?'backup.complete':'backup.partial',{kind:record.kind,bytes:result.bytes,missing:missing.length});if(succeeded)try{await cleanup();}catch{}return result;
-   }catch(e){if(capture)await it.failBackup(id,e.code??e.message??e.name).catch(()=>{});onEvent('backup.failed',{code:e.code??e.name});throw e;}
+   }catch(e){if(capture)await it.failBackup(id,e.code??e.message??e.name,writtenBytes).catch(()=>{});onEvent('backup.failed',{code:e.code??e.name});throw e;}
   })().finally(()=>{active=null;if(succeeded&&!closed)queueMicrotask(()=>{void auto().catch(()=>{});});});
   return active;
  }
@@ -171,11 +227,14 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
   });
  }
  async function physicalBlock(row,entry,base){
-  const own=entry.body.localBlocks.find(x=>x.key===row.key),from=own?entry:base,found=own??base?.body.localBlocks.find(x=>x.key===row.key);
+  const own=entry.localBlocksMap?.get(row.key)??entry.body.localBlocks.find(x=>x.key===row.key);
+  const from=own?entry:base;
+  const found=own??base?.localBlocksMap?.get(row.key)??base?.body.localBlocks.find(x=>x.key===row.key);
   if(!found||found.hash!==row.hash||found.size!==row.size||!from)throw fail('MISSING_BACKUP_DATA');const data=await retryBlockIO(()=>from.pool.read(row.key));await verifyData(data,row);return data;
  }
  async function recoverBlock(row){
-  for(const b of (await it.listBackups()).filter(x=>['VALID','PARTIAL'].includes(x.status)).sort((a,b)=>b.time-a.time))try{
+  const candidates=it.findBackupsForBlock?await it.findBackupsForBlock(row.key):(await it.listBackups()).filter(x=>['VALID','PARTIAL'].includes(x.status)).sort((a,b)=>b.time-a.time);
+  for(const b of candidates)try{
    return await withBackup(b.id,async(entry,base)=>physicalBlock(row,entry,base));
   }catch{}throw fail('MISSING_BACKUP_DATA');
  }
@@ -203,7 +262,10 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
    try{const pool=await folder.openBackup(entry.kind,entry.id),json=await pool.read('manifest.json'),m=JSON.parse(await json.text()),body=m.body;
     if(body.owner!==it.scope||body.id!==entry.id||body.kind!==entry.kind||await sha256(JSON.stringify(body))!==m.hash)throw fail('BACKUP_OWNER_OR_HASH_MISMATCH');
     const base=body.base?entries.get(body.base):null;await validate(body,pool,base);entries.set(entry.id,{body,pool});
-    records.push({id:entry.id,kind:entry.kind,base:body.base,time:body.time,counter:body.counter,scope:body.scope,hash:m.hash,status:coverage(body),missing:body.missing??[],affectedPaths:body.affectedPaths??[],mountId:pool.mountId,files:body.docs.length,dirtyCount:body.dirty.length,pins:[],bytes:body.localBlocks.reduce((n,r)=>n+r.size,0)+json.size});
+    const localBlockKeys=body.localBlocks.map(r=>r.key);
+    const missingKeys=new Set((body.missing??[]).map(r=>r.key));
+    const availableBlocks=requiredBlocks(body.values,body.legacy?.blocks??[]).filter(r=>!missingKeys.has(r.key)).map(r=>r.key);
+    records.push({id:entry.id,kind:entry.kind,base:body.base,time:body.time,counter:body.counter,scope:body.scope,hash:m.hash,status:coverage(body),missing:body.missing??[],corruptMeta:body.corruptMeta??[],affectedPaths:body.affectedPaths??[],mountId:pool.mountId,files:body.docs.length,dirtyCount:body.dirty.length,pins:[],availableBlocks,localBlockKeys,bytes:body.localBlocks.reduce((n,r)=>n+r.size,0)+json.size});
    }catch(e){failed.push({id:entry.id,code:e.code??e.message});}
   }
   const imported=await it.importBackupCatalog(records);if(!failed.length)await folder.finishCatalog?.(expected);return {imported,valid:records.filter(r=>r.status==='VALID').length,partial:records.filter(r=>r.status==='PARTIAL').length,failed};
@@ -211,28 +273,88 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
  const jobs=createRestoreJobs(it,{withBackup,validate,physicalBlock,previewRestore,restoreFiles,restoreLegacy,onEvent});
  async function remove(id){
   ensure();const mount=await mountState();if(mount.status!=='mounted')throw fail('MOUNT_REQUIRED');const records=(await it.listBackups()).filter(b=>!mount.mountId||b.mountId===mount.mountId),target=records.find(b=>b.id===id),latest=records.filter(b=>b.status==='VALID'&&b.kind==='FULL').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];
-  if(!target)throw fail('MOUNT_REQUIRED');if(target?.kind==='FULL'&&latest&&latest.id!==id){await verify(latest.id);const latestDiff=records.filter(b=>b.status==='VALID'&&b.base===latest.id).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];if(latestDiff)await verify(latestDiff.id);}
+  if(!target)throw fail('MOUNT_REQUIRED');
+  if(target.status==='VALID'&&target.kind==='FULL'&&latest&&latest.id!==id){await verify(latest.id);const latestDiff=records.filter(b=>b.status==='VALID'&&b.base===latest.id).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];if(latestDiff)await verify(latestDiff.id);}
   const group=await it.beginBackupDelete(id,{mountId:mount.mountId??undefined}),removed=[];
-  for(const b of group){await folder.removeBackup(b.kind,b.id,b.mountId);await it.finishBackupDelete(b.id);removed.push(b.id);}
+  for(const b of group){await folder.removeBackup(b.kind,b.id,b.mountId);await it.finishBackupDelete(b.id);await it.purgeBackupRecord?.(b.id);for(const k of metaCache.keys())if(k.includes(':'+b.id+':'))metaCache.delete(k);removed.push(b.id);}
   return {removed};
  }
+ async function measureRecordBytes(b,mount){
+  if(mount.status==='mounted'&&folder.measureBackup&&(!mount.mountId||b.mountId===mount.mountId)){
+   try{const m=await folder.measureBackup(b.kind,b.id,b.mountId);if(m.exists)return m.bytes;return 0;}catch{}
+  }
+  return Number.isSafeInteger(b.bytes)&&b.bytes>=0?b.bytes:0;
+ }
+ async function listOrphanDirs(mount,records){
+  if(mount.status!=='mounted'||!folder.listBackups)return [];
+  const activeIds=new Set(records.filter(b=>['VALID','PARTIAL','WRITING'].includes(b.status)).map(b=>b.id));
+  let entries=[];try{entries=await folder.listBackups();}catch{return [];}
+  const orphans=[];
+  for(const e of entries){
+   if(activeIds.has(e.id))continue;
+   if(records.some(b=>b.id===e.id&&['FAILED','DELETING'].includes(b.status)))continue;
+   let size=0;try{size=(await folder.measureBackup?.(e.kind,e.id,mount.mountId))?.bytes??0;}catch{}
+   orphans.push({...e,bytes:size});
+  }
+  return orphans;
+ }
+ const busyWith=(b,tasks,now)=>tasks.some(t=>!['COMPLETE','CANCELLED'].includes(t.status)&&(t.backupId===b.id||t.base===b.id))||Object.values(b.readers??{}).some(t=>t>now);
  async function cleanup({preview=false}={}){
-  const mount=await mountState(),settings=await it.backupRetention(),records=(await it.listBackups()).filter(b=>mount.status==='mounted'&&['VALID','PARTIAL'].includes(b.status)&&(!mount.mountId||b.mountId===mount.mountId)).sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
-  const fulls=records.filter(b=>b.status==='VALID'&&b.kind==='FULL'),latest=fulls.at(-1),latestDiff=records.filter(b=>b.status==='VALID'&&b.kind==='DIFF'&&b.base===latest?.id).at(-1),targets=[];
+  const mount=await mountState(),settings=await it.backupRetention(),now=Date.now();
+  if(mount.status==='mounted')await it.reconcileBackups?.(mount.mountId??undefined,now);
+  const allMountRecords=(await it.listBackups()).filter(b=>mount.status==='mounted'&&(!mount.mountId||b.mountId===mount.mountId)).sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id));
+  const tasks=await it.listRestoreTasks?.()??[];
+  const records=allMountRecords.filter(b=>['VALID','PARTIAL'].includes(b.status));
+  const fulls=records.filter(b=>b.status==='VALID'&&b.kind==='FULL'),latest=fulls.at(-1),latestDiff=records.filter(b=>b.status==='VALID'&&b.kind==='DIFF'&&b.base===latest?.id).at(-1);
+  const failedTargets=[],partialTargets=[],targets=[];
+  let reclaimableBytes=0;
+  for(const b of allMountRecords)if(['FAILED','DELETING'].includes(b.status)&&!busyWith(b,tasks,now)){
+   const bBytes=await measureRecordBytes(b,mount);reclaimableBytes+=bBytes;
+   failedTargets.push(b.id);targets.push(b.id);
+  }
+  for(const p of records.filter(b=>b.status==='PARTIAL')){
+   const superseded=latest&&(latest.time>p.time||(latest.time===p.time&&latest.id!==p.id));
+   if(superseded&&!busyWith(p,tasks,now)){partialTargets.push(p.id);reclaimableBytes+=p.bytes??0;targets.push(p.id);}
+  }
+  const orphanDirs=await listOrphanDirs(mount,allMountRecords);
+  for(const o of orphanDirs)reclaimableBytes+=o.bytes;
   let total=records.reduce((n,b)=>n+b.bytes,0),count=fulls.length;
+  for(const pId of partialTargets){const p=records.find(x=>x.id===pId);if(p)total-=p.bytes??0;}
   const over=()=>settings.bytes!==null&&total>settings.bytes;
   for(const full of fulls){
-   if(full.id===latest?.id||records.some(b=>b.status==='PARTIAL'&&b.base===full.id))continue;const group=records.filter(b=>b.status==='VALID'&&(b.id===full.id||b.base===full.id));
-   if(over()||settings.groups!==null&&count>settings.groups||settings.days!==null&&Date.now()-Math.max(...group.map(x=>x.time))>settings.days*86_400_000){targets.push(full.id);total-=group.reduce((n,b)=>n+b.bytes,0);count--;}
+   if(full.id===latest?.id||records.some(b=>b.status==='PARTIAL'&&!partialTargets.includes(b.id)&&b.base===full.id))continue;
+   const group=records.filter(b=>b.status==='VALID'&&(b.id===full.id||b.base===full.id));
+   if(over()||settings.groups!==null&&count>settings.groups||settings.days!==null&&now-Math.max(...group.map(x=>x.time))>settings.days*86_400_000){targets.push(full.id);total-=group.reduce((n,b)=>n+b.bytes,0);count--;}
   }
   for(const diff of records.filter(b=>b.status==='VALID'&&b.kind==='DIFF'&&b.base===latest?.id&&b.id!==latestDiff?.id)){
-   if(over()||settings.days!==null&&Date.now()-diff.time>settings.days*86_400_000){targets.push(diff.id);total-=diff.bytes;}
+   if(over()||settings.days!==null&&now-diff.time>settings.days*86_400_000){targets.push(diff.id);total-=diff.bytes;}
   }
-  if(preview)return {targets,remainingBytes:total,overLimit:over(),settings};
-  const removed=[],failed=[];for(const id of targets){try{removed.push(...(await remove(id)).removed);}catch(e){failed.push({id,code:e.code??e.message??e.name});}}
-  const current=await status();return {removed,failed,bytes:current.bytes,overLimit:settings.bytes!==null&&current.bytes>settings.bytes,settings};
+  if(preview)return {targets,failedTargets,partialTargets,orphanDirs,remainingBytes:total,reclaimableBytes,overLimit:over(),settings};
+  const removed=[],orphanRemoved=[],failed=[];
+  for(const id of targets){try{removed.push(...(await remove(id)).removed);}catch(e){failed.push({id,code:e.code??e.message??e.name});}}
+  for(const dir of orphanDirs){
+   try{
+    const fresh=await it.getBackup(dir.id);
+    if(fresh&&['VALID','PARTIAL','WRITING'].includes(fresh.status))continue;
+    await folder.removeBackup(dir.kind,dir.id,mount.mountId);orphanRemoved.push(dir.id);
+   }catch(e){failed.push({id:dir.id,code:e.code??e.message??e.name});}
+  }
+  const current=await status();return {removed,orphanRemoved,failed,bytes:current.bytes,overLimit:settings.bytes!==null&&current.bytes>settings.bytes,settings};
  }
- async function status(){const mount=await mountState(),id=mount.mountId??(mount.status==='mounted'?undefined:null),meter=await it.backupMeter(id),records=(await it.listBackups()).filter(b=>id===undefined||b.mountId===id),settings=await it.backupRetention(),bytes=records.filter(b=>['VALID','PARTIAL'].includes(b.status)).reduce((n,b)=>n+b.bytes,0);return {due:backupDue(meter),meter,mountId:id,valid:records.filter(b=>b.status==='VALID').length,partial:records.filter(b=>b.status==='PARTIAL').length,bytes,retention:settings,overLimit:settings.bytes!==null&&bytes>settings.bytes,scope:'fold-local'};}
+ async function status(){
+  const mount=await mountState(),id=mount.mountId??(mount.status==='mounted'?undefined:null);
+  if(mount.status==='mounted')await it.reconcileBackups?.(id);
+  const meter=await it.backupMeter(id),records=(await it.listBackups()).filter(b=>id===undefined||b.mountId===id),settings=await it.backupRetention();
+  const validBytes=records.filter(b=>b.status==='VALID').reduce((n,b)=>n+b.bytes,0);
+  const partialBytes=records.filter(b=>b.status==='PARTIAL').reduce((n,b)=>n+b.bytes,0);
+  const failedRecs=records.filter(b=>b.status==='FAILED'),deletingRecs=records.filter(b=>b.status==='DELETING');
+  let failedBytes=0;for(const b of [...failedRecs,...deletingRecs])failedBytes+=await measureRecordBytes(b,mount);
+  const orphans=await listOrphanDirs(mount,records),orphanBytes=orphans.reduce((n,o)=>n+o.bytes,0);
+  const fulls=records.filter(b=>b.status==='VALID'&&b.kind==='FULL').sort((a,b)=>a.time-b.time||a.id.localeCompare(b.id)),latest=fulls.at(-1);
+  const supersededPartialBytes=records.filter(b=>b.status==='PARTIAL'&&latest&&(latest.time>b.time||latest.time===b.time&&latest.id!==b.id)).reduce((n,b)=>n+b.bytes,0);
+  const bytes=validBytes+partialBytes+failedBytes+orphanBytes;
+  return {due:backupDue(meter),meter,mountId:id,valid:records.filter(b=>b.status==='VALID').length,partial:records.filter(b=>b.status==='PARTIAL').length,failed:failedRecs.length,deleting:deletingRecs.length,orphanDirs:orphans.length,validBytes,partialBytes,failedBytes,orphanBytes,reclaimableBytes:failedBytes+orphanBytes+supersededPartialBytes,bytes,retention:settings,overLimit:settings.bytes!==null&&bytes>settings.bytes,scope:'fold-local'};
+ }
  async function auto(){if(closed||active||folder.status().status!=='mounted')return;const state=await status(),due=state.due;if(due&&!active&&!(await it.listBackups()).some(b=>b.mountId===state.mountId&&b.status==='PARTIAL'&&b.counter===state.meter.committed))return create(due,{automatic:true});}
- return {create,verify,previewRestore,extract,restore:jobs.restore,tasks:jobs.tasks,retry:jobs.retry,cancel:jobs.cancel,resume:jobs.resume,rebuildCatalog,recoverBlock,recoverManifest,recoverMemberVersion,recoverValue,status,auto,remove,cleanup,retention:settings=>it.backupRetention(settings),list:()=>it.listBackups(),info:id=>it.getBackup(id),async close(){closed=true;await jobs.close();await active?.catch(()=>{});}};
+ return {create,verify,previewRestore,extract,restore:jobs.restore,tasks:jobs.tasks,retry:jobs.retry,cancel:jobs.cancel,resume:jobs.resume,rebuildCatalog,recoverBlock,recoverManifest,recoverMemberVersion,recoverValue,status,auto,remove,cleanup,retention:settings=>it.backupRetention(settings),list:()=>it.listBackups(),info:id=>it.getBackup(id),async close(){closed=true;metaCache.clear();await jobs.close();await active?.catch(()=>{});}};
 }

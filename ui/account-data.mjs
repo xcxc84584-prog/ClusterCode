@@ -49,7 +49,7 @@ export function storageUsageSegments(local,browser){
 // currently supplies no snapshot; missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
 // tokenRecords?:[{time: ISO string,model,input,output,cached}]}.
-export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,readLocal=()=>null}){
+export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,readLocal=()=>null,progress=null}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
   let visible=false,active='permission',start='',end='',billOpen=false,principal=null,snapshot=null;
   let previousFocus=null,rows=null,storageOpen=false,mountBusy=null,usageEpoch=0,usageModel=null,recoveryDialog=null,catalogResult=null,usageDetailsOpen=false,capacityBusy=null;
@@ -168,6 +168,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   }
   async function refreshLocalUsage(){
     const model=readLocal(),epoch=++usageEpoch;if(!visible||active!=='usage'||!model)return;
+    const job=progress?.start?.(t('loading'));
     try{const value=await model.usage();if(!visible||active!=='usage'||epoch!==usageEpoch||model!==readLocal())return;
       const target=el('account-local-usage'),details=el('account-usage-details');if(details)usageDetailsOpen=details.open;
       const total=value.account?.blobBytes+value.account?.encodedValueBytes,parts=Number.isFinite(total)&&total>=0?byteParts(total):['—',''];
@@ -187,6 +188,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
        '<div data-cache-error class="small account-cache-error" role="status">'+esc(saving?t('loading'):c?.lastEviction?.status==='blocked'?c.lastEviction.code:'')+'</div>';
       if(focused&&el('account-cache-capacity')){const input=el('account-cache-capacity');input.value=draft;input.focus({preventScroll:true});}
     }catch{if(visible&&epoch===usageEpoch&&active==='usage')el('account-local-usage').textContent=t('accountNoData');}
+    finally{job?.finish?.();}
   }
   async function mountAction(model=readLocal(),recover=false){
     if(!model||model!==readLocal()||mountBusy===model||model.storageSync?.status().status==='running')return;actionsOpen=false;pendingAction=null;mountBusy=model;refreshMount();

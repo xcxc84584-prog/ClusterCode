@@ -11,12 +11,38 @@ import {localStorageDefaults as defaults} from '../../contracts/public/local-sto
 const error=code=>Object.assign(Error(code),{code});
 const safeBranch=()=> 'branch-'+crypto.randomUUID();
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
+const chatRoomScope=key=>{
+ if(typeof key!=='string')return null;
+ if(key.startsWith('agents/'))return 'room:'+key.slice(7);
+ if(key.startsWith('chat/')){const room=key.split('/')[1];return room?'room:'+room:null;}
+ return null;
+};
+async function concurrentChangedKeys(headHash,baseHash,load){
+ const headNodes=new Map(),baseNodes=new Map();
+ let h=headHash,b=baseHash,lca=null;
+ while(h||b){
+  if(h){
+   if(h===baseHash||baseNodes.has(h)){lca=h;break;}
+   const node=await load(h);if(!node)throw error('STALE_BASE');
+   headNodes.set(h,node);h=node.parent??null;
+  }
+  if(b){
+   if(b===headHash||headNodes.has(b)){lca=b;break;}
+   const node=await load(b);if(!node)throw error('STALE_BASE');
+   baseNodes.set(b,node);b=node.parent??null;
+  }
+ }
+ const changed=new Set();
+ for(let cur=headHash;cur&&cur!==lca;){const node=headNodes.get(cur)??await load(cur);if(!node)throw error('STALE_BASE');for(const c of node.changes??[])changed.add(c.key);cur=node.parent??null;}
+ for(let cur=baseHash;cur&&cur!==lca;){const node=baseNodes.get(cur)??await load(cur);if(!node)throw error('STALE_BASE');for(const c of node.changes??[])changed.add(c.key);cur=node.parent??null;}
+ return changed;
+}
 export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},onMountChange=()=>{},onSyncChange=()=>{},fileSession,resumeSession=false,clock}={}){
  const it=await openTrans(scope);
  let syncJob,syncState={status:'idle'},syncBinding,syncClosing=false;
  const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{if(!syncJob&&syncState.status!=='running'&&syncBinding!==undefined&&(state.binding??null)!==syncBinding){syncState={status:'idle'};syncBinding=undefined;}onMountChange(state);if(state.status==='mounted'&&syncState.status!=='running'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
  it.setBlockSource?.({read:folder.readBlock,write:folder.writeBlock,recover:row=>backup.recoverBlock(row)});
- const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
+ const backup=createLocalBackup(it,folder,{policy,onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',previous:old,head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
  const cache={status:()=>it.cacheStatus(),capacity:value=>it.setCapacity(value),evict:bytes=>it.evict(bytes),cleanIdle:(days,options)=>it.cleanIdle(days,options),async enforce(){const state=await it.cacheStatus();if(state.capacity!==null&&state.localBytes>state.capacity)try{await it.evict(state.localBytes-state.capacity);}catch{}return it.cacheStatus();}};
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
  let base=initial.meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;
@@ -28,13 +54,14 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   if(data?.kind==='mount-change'){void folder.check().catch(()=>{});return;}
   if(data?.kind==='managed-change'){documents.receive(data.path);return;}
   if(data?.kind==='managed-head'&&base===data.previous&&!drain){base=data.head;return;}
+  if(data?.kind==='head'&&data.previous!==undefined&&base===data.previous&&!drain&&Array.isArray(data.scopes)&&![...pending.keys()].some(k=>data.scopes.includes(chatRoomScope(k)))){base=data.head;}
   if(data?.kind==='head'||data?.kind==='managed-head'||data==='changed')try{onExternalChange(data);}catch{}
  };
- const announce=meta=>channel?.postMessage({kind:'head',head:meta.head,generation:meta.generation+1});
+ const announce=(meta,previous,scopes)=>channel?.postMessage({kind:'head',...(previous!==undefined?{previous}:{}),head:meta.head,generation:meta.generation+1,...(scopes?.length?{scopes}:{})});
  const resumed=resumeSession&&!fileSession?await resumeDocumentSession(scope):null;
  const documents=createLocalFiles(it,{session:fileSession??resumed?.session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}});
  const recovery=createLocalRecovery(it,folder,backup,documents,{onEvent});
- function status(next,e){state=next;try{onStatus({state,pending:pending.size+writing,code:e?.code??e?.name});}catch{}}
+ function status(next,e){state=next;try{onStatus({state,pending:pending.size+writing,code:e?.code??e?.name,...(e?.branch?{branch:e.branch,rooms:e.rooms}:{})});}catch{}}
  const event=(name,start,outcome='ok')=>{try{onEvent(name,{outcome,durationMs:Date.now()-start});}catch{}};
  const load=hash=>it.get('versions',hash);
  const managedPaths=async meta=>new Set([...(meta.managedPaths??[]),...await it.keys('managedFiles')]);
@@ -77,23 +104,53 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  async function commit(batch){
   const started=Date.now(),prepared=new Map(),values=new Map(),blobs=new Map();
   for(const [key,value] of batch){if(value===null){prepared.set(key,null);continue;}const p=await prepareValue(value);prepared.set(key,p.hash);values.set(p.hash,p.data);for(const [k,b] of p.blobs)blobs.set(k,b);}
+  const batchKeys=[...prepared.keys()];
+  const allChat=batchKeys.length>0&&batchKeys.every(k=>chatRoomScope(k)!==null);
+  const batchRooms=allChat?new Set(batchKeys.map(chatRoomScope)):null;
   for(let attempt=0;attempt<4;attempt++){
-   const checkpointEvery=policy().localSnapshotEvery;let {meta,refs}=await it.state({keys:[...prepared.keys()]});
+   const checkpointEvery=policy().localSnapshotEvery;let {meta,refs}=await it.state({keys:batchKeys});
    if(base!==meta.head||!meta.full||meta.depth+1>=checkpointEvery)({meta,refs}=await it.state());
    if(base&&base!==meta.head&&!await load(base))throw error('STALE_BASE');
-   const target=base===meta.head?new Map(refs):await reconstruct(refs,meta.head,base,load),before=new Map(target);
-   if(base!==meta.head)for(const key of await managedPaths(meta))if(refs.has(key))target.set(key,refs.get(key));else target.delete(key);
-   for(const [key,value] of prepared)value===null?target.delete(key):target.set(key,value);
-   const delta=difference(before,target);if(!delta.length){event('storage.commit',started);return;}
+   let target,before,delta,parentHead=base,rebasedChat=false;
+   if(base!==meta.head&&allChat){
+    const changedKeys=await concurrentChangedKeys(meta.head,base,load);
+    const changedRooms=new Set([...changedKeys].map(chatRoomScope).filter(Boolean));
+    const overlapping=[...batchRooms].filter(r=>changedRooms.has(r));
+    if(overlapping.length){
+     before=await reconstruct(refs,meta.head,base,load);
+     const conflictTarget=new Map(before);
+     for(const [key,value] of prepared)value===null?conflictTarget.delete(key):conflictTarget.set(key,value);
+     const conflictDelta=difference(before,conflictTarget);
+     if(!conflictDelta.length){event('storage.commit',started);return;}
+     const sideId='conflict-'+crypto.randomUUID();
+     const node=await revision(base,conflictDelta,{branch:sideId});
+     const next=structuredClone(meta);
+     next.branches[sideId]={head:node.hash,state:'ACTIVE',conflictRooms:overlapping};
+     try{
+      await it.apply(meta.generation,{meta:next,changes:[],values:[...values],blobs:[...blobs],versions:[node]});
+      try{onEvent('storage.room.conflict',{outcome:'rejected',durationMs:Date.now()-started});}catch{}
+      throw Object.assign(Error('ROOM_CONFLICT'),{code:'ROOM_CONFLICT',branch:sideId,rooms:overlapping});
+     }catch(e){if(e.code==='REVISION_CONFLICT'&&attempt<3)continue;throw e;}
+    }
+    target=new Map(refs);before=new Map(refs);
+    for(const [key,value] of prepared)value===null?target.delete(key):target.set(key,value);
+    delta=difference(refs,target);parentHead=meta.head;rebasedChat=true;
+   }else{
+    target=base===meta.head?new Map(refs):await reconstruct(refs,meta.head,base,load);before=new Map(target);
+    if(base!==meta.head)for(const key of await managedPaths(meta))if(refs.has(key))target.set(key,refs.get(key));else target.delete(key);
+    for(const [key,value] of prepared)value===null?target.delete(key):target.set(key,value);
+    delta=difference(before,target);
+   }
+   if(!delta.length){event('storage.commit',started);return;}
    const next=structuredClone(meta);
-   if(base!==meta.head){const old=next.main;next.branches[old].state='ACTIVE';next.main=safeBranch();next.branches[next.main]={head:base,state:'MAIN'};}
-   const node=await revision(base,delta,{branch:next.main});next.head=node.hash;next.branches[next.main].head=node.hash;next.depth++;
+   if(base!==meta.head&&!rebasedChat){const old=next.main;next.branches[old].state='ACTIVE';next.main=safeBranch();next.branches[next.main]={head:base,state:'MAIN'};}
+   const node=await revision(parentHead,delta,{branch:next.main});next.head=node.hash;next.branches[next.main].head=node.hash;next.depth++;
    let cleanup={};
    if(!meta.full||next.depth>=checkpointEvery){
     cleanup=await planCheckpoint(next,target,[node],values,blobs);
     event('version.snapshot',started);
    }
-   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],legacyDelta:delta,...cleanup});base=node.hash;announce(next);event('storage.commit',started);if(syncState.status!=='running')void backup.auto().catch(()=>{});return;}
+   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],legacyDelta:delta,...cleanup});base=node.hash;announce(next,meta.head,allChat?[...batchRooms]:undefined);event('storage.commit',started);if(syncState.status!=='running')void backup.auto().catch(()=>{});return;}
    catch(e){if(e.code!=='REVISION_CONFLICT'||attempt===3)throw e;}
   }
  }
@@ -105,7 +162,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  async function flush(){
   if(timer){clearTimeout(timer);timer=null;}if(drain)return drain;
   if(!pending.size)return;
-  drain=(async()=>{while(pending.size){const batch=pending;pending=new Map();writing=batch.size;status('WRITING');try{await commit(batch);writing=0;retries=0;}catch(e){writing=0;pending=new Map([...batch,...pending]);status('ERROR',e);event('storage.commit',Date.now(),'failed');if(['AbortError','REVISION_CONFLICT'].includes(e.code??e.name)&&retries<3){const delay=Math.min(8000,Math.max(250,policy().localFlushMs)*2**retries++);timer=setTimeout(()=>{timer=null;if(state==='ERROR')void flush().catch(()=>{});},delay);}throw e;}}status('SAVED');})().finally(()=>{drain=null;});
+  drain=(async()=>{while(pending.size){const batch=pending;pending=new Map();writing=batch.size;status('WRITING');try{await commit(batch);writing=0;retries=0;}catch(e){writing=0;if(e.code==='ROOM_CONFLICT'){status('ERROR',e);event('storage.commit',Date.now(),'rejected');throw e;}pending=new Map([...batch,...pending]);status('ERROR',e);event('storage.commit',Date.now(),'failed');if(['AbortError','REVISION_CONFLICT'].includes(e.code??e.name)&&retries<3){const delay=Math.min(8000,Math.max(250,policy().localFlushMs)*2**retries++);timer=setTimeout(()=>{timer=null;if(state==='ERROR')void flush().catch(()=>{});},delay);}throw e;}}status('SAVED');})().finally(()=>{drain=null;});
   return drain;
  }
  async function resolveVersion(mode,value,meta,signal){
@@ -222,11 +279,12 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   const now=Date.now();if(!force&&now-lastMaintenance<60_000)return {deferred:true};
   maintenance=(async()=>{lastMaintenance=now;signal?.throwIfAborted();
    if((await it.getMount())?.needsCatalog)return {deferred:true,code:'CATALOG_RECOVERY_REQUIRED'};
-   const preview=await documents.cleanTrash();if(!preview.eligible.length)return {done:[],blocked:[]};
-   const result=await documents.cleanTrash({confirm:true});if(result.done.length)result.cleanup=await cleanupOrphans({confirm:true,signal});return result;
+   const evidence=await it.cleanRecoveryEvidence?.({maxAgeDays:policy().localRecoveryEvidenceRetentionDays??30,confirm:true});
+   const preview=await documents.cleanTrash();if(!preview.eligible.length)return {done:[],blocked:[],...(evidence?{recoveryEvidence:evidence}:{})};
+   const result=await documents.cleanTrash({confirm:true});if(result.done.length)result.cleanup=await cleanupOrphans({confirm:true,signal});return {...result,...(evidence?{recoveryEvidence:evidence}:{})};
   })().finally(()=>{maintenance=null;});return maintenance;
  }
- async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',cache:await cache.status(),backup:await backup.status(),account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
+ async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;const recoveryEvidence=await it.recoveryEvidenceStatus?.();return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',cache:await cache.status(),backup:await backup.status(),...(recoveryEvidence?{recoveryEvidence}:{}),account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
  // User-triggered local storage operations share the existing model and stay
  // alive when the account page is hidden. No cloud request or UI-owned timer.
  const progressMark=s=>s.total>0?Math.floor(100*s.done/s.total):null;
@@ -261,5 +319,5 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   })().finally(()=>{syncJob=null;});return syncJob;
  }};
  if(resumeSession)queueMicrotask(()=>{void backup.resume().catch(()=>{});});
- return {folder,cache,backup,storageSync,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{syncClosing=true;await syncJob?.catch(()=>{});await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
+ return {folder,cache,backup,storageSync,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,recoveryEvidence:{status:()=>it.recoveryEvidenceStatus?.(),clean:opts=>it.cleanRecoveryEvidence?.(opts)},cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,readKeysPage:opts=>it.readKeysPage(opts),readRawValues:(keys,opts)=>it.readRawValues(keys,opts),readBlob:key=>it.get('blobs',key),listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{syncClosing=true;await syncJob?.catch(()=>{});await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
 }

@@ -1,9 +1,9 @@
 import {sha256,blobDigest} from './stream.mjs';
-import {prepareBlockTree,readBlockTree,pieces,verifyBlockTree,patchBlockTree,checkTreeKey,treeKey,verifyBlockPayloads} from './block-tree.mjs';
+import {prepareBlockTree,readBlockTree,readBlockTreeNodes,dehydrateBlockTree,hydrateBlockTree,collectBlockKeysNodes,isNodeStub,pieces,verifyBlockTree,patchBlockTree,checkTreeKey,treeKey,verifyBlockPayloads} from './block-tree.mjs';
 import {captureLegacy} from './legacy-capture.mjs';
 import {measureDelta,addCounter} from './delta-meter.mjs';
 // One private browser database per verified application principal. No network.
-const stores=['objects','values','blobs','versions','metadata','blockData','managedFiles','memberVersions','memberWork','blockMeta','backups'];
+const stores=['objects','values','blobs','versions','metadata','blockData','managedFiles','memberVersions','memberWork','blockMeta','backups','treeNodes'];
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
 const completed=tx=>new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error??Error('Transaction aborted'));tx.onerror=()=>{};});
 const snapshotDescriptor=s=>({hash:s.hash,treeHash:s.treeHash,files:s.refs.length,size:new TextEncoder().encode(JSON.stringify(s)).length});
@@ -11,6 +11,7 @@ const fail=code=>Object.assign(Error(code),{code});
 const physicalLocations=row=>[row?.location,...row?.alternateLocations??[]].filter(Boolean);
 const withoutBinding=({binding,...location})=>location;
 const alternates=(row,primary)=>[...new Map(physicalLocations(row).filter(x=>x.mountId!==primary?.mountId).map(x=>[x.mountId,withoutBinding(x)])).values()];
+const withResidentAt=row=>{const next={...row};if(next.kind==='data'&&!next.location)next.residentAt=next.at??0;else delete next.residentAt;return next;};
 const backupMeter=(records,mountId,committed)=>{const valid=records.filter(b=>b.status==='VALID'&&(mountId===undefined||b.mountId===mountId));const full=valid.filter(b=>b.kind==='FULL').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0],diff=valid.filter(b=>b.kind==='DIFF'&&b.base===full?.id).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];const within=x=>BigInt(x??'0')<=BigInt(committed??'0')?x??'0':'0';return {committed:committed??'0',fullBaseline:within(full?.counter),diffBaseline:within(diff?.counter??full?.counter),fullId:full?.id??null};};
 // The same immutable block may be retried on bounded transient failures.
 export async function retryBlockIO(run,{signal,attempts=3}={}){
@@ -19,21 +20,38 @@ export async function retryBlockIO(run,{signal,attempts=3}={}){
 const initial=()=>({generation:0,head:null,main:'main',branches:{main:{head:null,state:'MAIN'}},full:null,depth:0});
 export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  if(typeof scope!=='string'||!scope||scope.length>256||!indexedDB)throw Error('Local persistence unavailable');
- const opening=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(scope),4);
+ const opening=indexedDB.open('cluster-code.local.v1.'+encodeURIComponent(scope),5);
  opening.onupgradeneeded=event=>{
-  const db=opening.result,tx=opening.transaction;for(const name of stores)if(!db.objectStoreNames.contains(name)){const store=db.createObjectStore(name);if(name==='versions')store.createIndex('time','time');}
+  const db=opening.result,tx=opening.transaction;
+  for(const name of stores)if(!db.objectStoreNames.contains(name)){
+   const store=db.createObjectStore(name);
+   if(name==='versions')store.createIndex('time','time');
+   if(name==='blockMeta')store.createIndex('residentAt','residentAt',{unique:false});
+   if(name==='backups')store.createIndex('byBlockKey','localBlockKeys',{multiEntry:true});
+  }
   if(event.oldVersion===0)tx.objectStore('metadata').put(true,'legacy-record-migration');
   // V3 Data had no access ledger. Unknown historical access time is zero;
   // identity is inherited from immutable Heads, not an invented payload.
   if(event.oldVersion<4){
    const ledger=tx.objectStore('blockMeta');
    for(const name of ['values','blobs']){const cursor=tx.objectStore(name).openCursor();cursor.onsuccess=()=>{const row=cursor.result;if(!row)return;
-    if(row.value?.schemaVersion===2)for(const p of pieces(row.value.root)){const h=p.head;ledger.put({key:h.key,hash:h.hash,size:h.length,kind:name==='blobs'?'data':'metadata',at:0,hits:0,location:null},h.key);}row.continue();};}
+    if(row.value?.schemaVersion===2&&!isNodeStub(row.value))for(const p of pieces(row.value.root)){const h=p.head;ledger.put(withResidentAt({key:h.key,hash:h.hash,size:h.length,kind:name==='blobs'?'data':'metadata',at:0,hits:0,location:null}),h.key);}row.continue();};}
+  }
+  if(event.oldVersion<5){
+   const metaStore=tx.objectStore('blockMeta');
+   if(!metaStore.indexNames.contains('residentAt'))metaStore.createIndex('residentAt','residentAt',{unique:false});
+   const mc=metaStore.openCursor();
+   mc.onsuccess=()=>{const c=mc.result;if(!c)return;c.update(withResidentAt(c.value));c.continue();};
+   const bkStore=tx.objectStore('backups');
+   if(!bkStore.indexNames.contains('byBlockKey'))bkStore.createIndex('byBlockKey','localBlockKeys',{multiEntry:true});
+   const bc=bkStore.openCursor();
+   bc.onsuccess=()=>{const c=bc.result;if(!c)return;const row=c.value;if(!Array.isArray(row?.localBlockKeys)){if(Array.isArray(row?.localBlocks))c.update({...row,localBlockKeys:row.localBlocks.map(b=>b.key)});else if(Array.isArray(row?.availableBlocks))c.update({...row,localBlockKeys:row.availableBlocks});else if(['VALID','PARTIAL'].includes(row?.status))tx.objectStore('metadata').put(true,'backups-legacy-unindexed');}c.continue();};
   }
  };
  return new Promise((resolve,reject)=>{
  opening.onerror=()=>reject(opening.error);opening.onblocked=()=>reject(Error('Local database upgrade blocked'));
  opening.onsuccess=()=>{const db=opening.result;db.onversionchange=()=>db.close();
+ const nodeCache=new Map();
  async function transact(names,mode,work,durability='strict'){
   const tx=mode==='readwrite'?db.transaction(names,mode,{durability}):db.transaction(names,mode),done=completed(tx);
   try{const result=await work(name=>tx.objectStore(name));await done;return result;}
@@ -41,15 +59,34 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  }
  const get=(store,key)=>transact([store],'readonly',s=>request(s(store).get(key)));
  const isTree=value=>value?.schemaVersion===2;
+ const hydrateManifest=value=>isNodeStub(value)?hydrateBlockTree(value,hash=>get('treeNodes',hash),nodeCache):Promise.resolve(value);
+ async function treeBlockKeys(value,loadNode,target=new Set()){
+  if(isNodeStub(value))return collectBlockKeysNodes(value,loadNode,target);
+  await verifyBlockTree(value);for(const p of pieces(value.root))target.add(p.head.key);return target;
+ }
+ async function treeBlockKeysInTx(s,value,target=new Set()){
+  if(!isNodeStub(value)){for(const p of pieces(value.root))target.add(p.head.key);return target;}
+  const tn=s('treeNodes'),seen=new Set(),stack=value.rootHash?[value.rootHash]:[];
+  while(stack.length){const hash=stack.pop();if(!hash||seen.has(hash))continue;seen.add(hash);const raw=await request(tn.get(hash));if(!raw)continue;target.add(raw.head.key);if(raw.leftHash)stack.push(raw.leftHash);if(raw.rightHash)stack.push(raw.rightHash);}
+  return target;
+ }
  let blockSource,evictionJob,lastEviction=null;
  const localBytes=rows=>rows.reduce((n,r)=>n+(r.location?0:r.size),0);
  const ordered=rows=>rows.filter(x=>x.kind==='data'&&!x.location).sort((a,b)=>a.at-b.at||a.key.localeCompare(b.key));
  const ledger=()=>transact(['blockMeta'],'readonly',s=>request(s('blockMeta').getAll()));
  const config=()=>get('metadata','cache-config');
+ function oldestResidentInStore(os,condition){
+  return new Promise((ok,no)=>{
+   const r=os.index('residentAt').openCursor();
+   r.onerror=()=>no(r.error);
+   r.onsuccess=()=>{const c=r.result;if(!c){ok(null);return;}const row=c.value;if(row.kind==='data'&&!row.location&&(!condition||condition(row))){ok(row);return;}c.continue();};
+  });
+ }
+ const oldestResident=condition=>transact(['blockMeta'],'readonly',s=>oldestResidentInStore(s('blockMeta'),condition));
  async function loadBlock(key,{touch=true}={}){
   const result=await transact(['blockData','blockMeta'],touch?'readwrite':'readonly',async s=>{
    const data=await request(s('blockData').get(key)),meta=await request(s('blockMeta').get(key));
-   if(data&&touch&&meta?.kind==='data')s('blockMeta').put({...meta,at:Date.now(),hits:meta.hits+1},key);
+   if(data&&touch&&meta?.kind==='data')s('blockMeta').put(withResidentAt({...meta,at:Date.now(),hits:meta.hits+1}),key);
    return {data,meta};
   },'relaxed');
    if(result.data)return result.data;
@@ -59,7 +96,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
    for(const location of locations)try{
     const blob=await retryBlockIO(()=>blockSource.read({...result.meta,location:withoutBinding(location)}));
     if(!(blob instanceof Blob)||blob.size!==result.meta.size||await sha256(await blob.arrayBuffer())!==result.meta.hash)throw fail('HASH_MISMATCH');
-    if(touch)await transact(['blockMeta'],'readwrite',async s=>{const os=s('blockMeta'),current=await request(os.get(key));if(current?.hash===result.meta.hash)os.put({...current,at:Date.now(),hits:current.hits+1},key);},'relaxed');
+    if(touch)await transact(['blockMeta'],'readwrite',async s=>{const os=s('blockMeta'),current=await request(os.get(key));if(current?.hash===result.meta.hash)os.put(withResidentAt({...current,at:Date.now(),hits:current.hits+1}),key);},'relaxed');
     return blob;
    }catch(e){last??=e;}
    // Verified physical backup copies are independent of the LRF locations.
@@ -72,13 +109,13 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  async function evict(bytes,{condition,expectedMount,onProgress=()=>{},allowExhausted=false}={}){
   if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('INVALID_CAPACITY');
   // Single connection serializes requests; other tabs recheck the oldest
-  // remaining candidate and access generation in the publish transaction.
+  // remaining candidate via the indexed residentAt cursor in the publish tx.
   if(evictionJob){await evictionJob;return evict(bytes,{condition,expectedMount,onProgress,allowExhausted});}
   evictionJob=(async()=>{
    let freed=0,moved=[],races=0;lastEviction={status:'running',requested:bytes,freed:0};
    try{
     while(freed<bytes){
-     const candidates=ordered(await ledger()).filter(r=>!condition||condition(r));const row=candidates[0];
+     const row=await oldestResident(condition);
      if(!row){if(allowExhausted)break;throw Error('INSUFFICIENT_CACHE_DATA');}if(expectedMount){const current=await get('metadata','local-folder');if(current?.id!==expectedMount.id||(current?.binding??null)!==expectedMount.binding)throw fail('MOUNT_CHANGED');}if(!blockSource)throw Error('MOUNT_REQUIRED');
      const data=await get('blockData',row.key);
      if(!(data instanceof Blob)){if(++races>12)throw Error('CACHE_CONFLICT');continue;}
@@ -89,9 +126,9 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
      if(!(verified instanceof Blob)||verified.size!==row.size||await sha256(await verified.arrayBuffer())!==row.hash)throw Error('HASH_MISMATCH');
      const published=await transact(['blockData','blockMeta','metadata'],'readwrite',async s=>{
       if(location.binding!==undefined||expectedMount){const mount=await request(s('metadata').get('local-folder'));if(mount?.id!==location.mountId||(mount?.binding??null)!==(location.binding??null))throw fail('MOUNT_CHANGED');}
-      const os=s('blockMeta'),rows=await request(os.getAll()),first=ordered(rows).find(r=>!condition||condition(r)),current=await request(os.get(row.key));
+      const os=s('blockMeta'),first=await oldestResidentInStore(os,condition),current=await request(os.get(row.key));
       if(first?.key!==row.key||current.at!==row.at||current.hits!==row.hits||current.hash!==row.hash||current.location||await request(s('blockData').getKey(row.key))===undefined)return false;
-      const physical=withoutBinding(location);os.put({...current,location:physical,alternateLocations:alternates(current,physical)},row.key);s('blockData').delete(row.key);return true;
+      const physical=withoutBinding(location);os.put(withResidentAt({...current,location:physical,alternateLocations:alternates(current,physical)}),row.key);s('blockData').delete(row.key);return true;
      });
      if(!published){if(++races>12)throw Error('CACHE_CONFLICT');continue;}races=0;freed+=row.size;moved.push(row.key);lastEviction={status:'running',requested:bytes,freed};try{onProgress({done:freed,total:bytes});}catch{}
     }
@@ -100,8 +137,8 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   })().finally(()=>{evictionJob=null;});return evictionJob;
  }
  async function cacheStatus(){
-  const rows=await ledger(),configured=(await config())?.capacity??null;
-  return {capacity:configured,localBytes:localBytes(rows),evictedBytes:rows.reduce((n,r)=>n+(r.location?r.size:0),0),candidates:ordered(rows).length,oldest:ordered(rows)[0]?.at??null,lastEviction,scope:'split-block-data-bytes'};
+  const rows=await ledger(),configured=(await config())?.capacity??null,cand=ordered(rows);
+  return {capacity:configured,localBytes:localBytes(rows),evictedBytes:rows.reduce((n,r)=>n+(r.location?r.size:0),0),candidates:cand.length,oldest:cand[0]?.at??null,lastEviction,scope:'split-block-data-bytes'};
  }
  async function cleanIdle(days,{preview=true}={}){
   if(!Number.isFinite(days)||days<0)throw Error('INVALID_IDLE_DAYS');
@@ -130,17 +167,20 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  async function ensureRecordTree(name,key,{signal}={}){
   if(!['values','blobs'].includes(name))throw Error('INVALID_STORE');
   signal?.throwIfAborted();const raw=await get(name,key);
-  if(isTree(raw)){if(name==='blobs')await checkTreeKey(key,raw);return raw;}
+  if(isTree(raw)){const full=await hydrateManifest(raw);if(name==='blobs')await checkTreeKey(key,full);return full;}
   if(raw===undefined)throw Error('MISSING_DATA');
   const blob=name==='values'?new Blob([JSON.stringify(raw)],{type:'application/json'}):raw;
   if(!(blob instanceof Blob)||await (name==='values'?sha256(JSON.stringify(raw)):blobDigest(blob,{signal}))!==key)throw Error('HASH_MISMATCH');
   const {manifest,blocks}=await prepareBlockTree(blob,{signal});await ensureSpace(blob.size);signal?.throwIfAborted();
-  return transact([name,'blockData','blockMeta'],'readwrite',async s=>{
-   const os=s(name),current=await request(os.get(key));if(isTree(current))return current;if(current===undefined)throw Error('MISSING_DATA');
+  const res=await transact([name,'blockData','blockMeta','treeNodes'],'readwrite',async s=>{
+   const os=s(name),tn=s('treeNodes'),current=await request(os.get(key));if(isTree(current))return {existing:current};if(current===undefined)throw Error('MISSING_DATA');
    const heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));
-   for(const [id,data] of blocks){s('blockData').add(data,id);s('blockMeta').add({key:id,size:data.size,hash:heads.get(id).hash,kind:name==='blobs'?'data':'metadata',at:0,hits:0,location:null},id);}
-   os.put(manifest,key);return manifest;
+   for(const [id,data] of blocks){s('blockData').add(data,id);s('blockMeta').add(withResidentAt({key:id,size:data.size,hash:heads.get(id).hash,kind:name==='blobs'?'data':'metadata',at:0,hits:0,location:null}),id);}
+   const {stub,nodes}=await dehydrateBlockTree(manifest,async h=>await request(tn.getKey(h))!==undefined);
+   for(const [h,n] of nodes)if(await request(tn.getKey(h))===undefined)tn.add(n,h);
+   os.put(stub,key);return {manifest};
   });
+  return res.existing?hydrateManifest(res.existing):res.manifest;
  }
  async function migrateRecords({signal}={}){
   if(await get('metadata','legacy-record-migration')===true)return {migrated:0,complete:true};
@@ -173,14 +213,51 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   return delta;
  }
 
- async function manifest(key){const value=await get('blobs',key);if(isTree(value))return checkTreeKey(key,value);throw Error('CORRUPT_BLOB');}
- async function decode(store,value,key){if(!isTree(value)){if(store==='blobs'&&key?.startsWith('tree:')&&value!==undefined)throw Error('CORRUPT_BLOB');return value;}if(store==='blobs')await checkTreeKey(key,value);const blob=await storeTree(value);return store==='values'?JSON.parse(await blob.text()):blob;}
- async function readBlob(key,options){const value=await get('blobs',key);if(value===undefined)return value;if(value instanceof Blob){if(key.startsWith('tree:'))throw Error('CORRUPT_BLOB');if(!options)return value;const {start=0,end=value.size,signal}=options;signal?.throwIfAborted();if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>value.size)throw Error('INVALID_RANGE');return value.slice(start,end,value.type);}await checkTreeKey(key,value);return storeTree(value,{...options,expectedKey:key});}
+ async function manifest(key){const value=await get('blobs',key);if(isTree(value)){const full=await hydrateManifest(value);return checkTreeKey(key,full);}throw Error('CORRUPT_BLOB');}
+ async function decode(store,value,key){if(!isTree(value)){if(store==='blobs'&&key?.startsWith('tree:')&&value!==undefined)throw Error('CORRUPT_BLOB');return value;}const full=await hydrateManifest(value);if(store==='blobs')await checkTreeKey(key,full);const blob=await storeTree(full);return store==='values'?JSON.parse(await blob.text()):blob;}
+ async function readBlob(key,options){
+  const value=await get('blobs',key);if(value===undefined)return value;
+  if(value instanceof Blob){if(key.startsWith('tree:'))throw Error('CORRUPT_BLOB');if(!options)return value;const {start=0,end=value.size,signal}=options;signal?.throwIfAborted();if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>value.size)throw Error('INVALID_RANGE');return value.slice(start,end,value.type);}
+  if(isNodeStub(value)&&options&&(options.start!==undefined||options.end!==undefined)){
+   return readBlockTreeNodes(value,hash=>get('treeNodes',hash),loadBlock,{...options,expectedKey:key});
+  }
+  const full=await hydrateManifest(value);await checkTreeKey(key,full);return storeTree(full,{...options,expectedKey:key});
+ }
  async function entries(store){const rows=await transact([store],'readonly',async s=>{const os=s(store),[keys,values]=await Promise.all([request(os.getAllKeys()),request(os.getAll())]);return keys.map((k,i)=>[k,values[i]]);});if(['values','blobs'].includes(store))for(const row of rows)row[1]=await decode(store,row[1],row[0]);return rows;}
  async function getMany(store,keys){const rows=await transact([store],'readonly',s=>Promise.all(keys.map(key=>request(s(store).get(key)))));if(['values','blobs'].includes(store))for(let i=0;i<rows.length;i++)rows[i]=await decode(store,rows[i],keys[i]);return rows;}
+ async function readKeysPage({prefix='',after=null,limit=100,direction='next',signal}={}){
+  if(!Number.isInteger(limit)||limit<1||limit>500)throw RangeError('Invalid limit');
+  return transact(['objects'],'readonly',s=>new Promise((ok,no)=>{
+   signal?.throwIfAborted();
+   const low=after!==null&&direction==='next'?after:prefix,high=after!==null&&direction==='prev'?after:prefix+'\uffff';
+   const lowerOpen=after!==null&&direction==='next',upperOpen=after!==null&&direction==='prev';
+   if(low>high){ok({entries:[],hasMore:false,nextCursor:null});return;}
+   const range=IDBKeyRange.bound(low,high,lowerOpen,upperOpen),out=[];
+   const r=s('objects').openCursor(range,direction);
+   r.onerror=()=>no(r.error);
+   r.onsuccess=()=>{
+    if(signal?.aborted){no(signal.reason);return;}
+    const c=r.result;
+    if(!c){ok({entries:out,hasMore:false,nextCursor:null});return;}
+    if(out.length>=limit){ok({entries:out,hasMore:true,nextCursor:out.at(-1)[0]});return;}
+    out.push([c.key,c.value]);c.continue();
+   };
+  }));
+ }
+ async function readRawValues(keys,{signal}={}){
+  signal?.throwIfAborted();if(!keys.length)return [];
+  const rawRows=await transact(['values'],'readonly',s=>Promise.all(keys.map(k=>request(s('values').get(k)))));
+  const out=[];
+  for(let i=0;i<rawRows.length;i++){
+   signal?.throwIfAborted();const v=rawRows[i];
+   if(v===undefined){out.push(undefined);continue;}
+   out.push(isTree(v)?await decode('values',v,keys[i]):v);
+  }
+  return out;
+ }
  resolve({
   scope,close:()=>db.close(),
-  setBlockSource:source=>{blockSource=source;},cacheStatus,setCapacity,cleanIdle,evict,
+  setBlockSource:source=>{blockSource=source;},cacheStatus,setCapacity,cleanIdle,evict,readKeysPage,readRawValues,
   async planTransfer(keys){return ordered(await ledger()).filter(r=>!keys||keys.has(r.key)).map(({key,size})=>({key,size}));},
   async transferResident(expectedMount,plan,onProgress){const keys=new Set(plan.map(r=>r.key)),total=plan.reduce((n,r)=>n+r.size,0);onProgress?.({done:0,total});return evict(total,{expectedMount,onProgress,condition:r=>keys.has(r.key),allowExhausted:true});},
   // Transfer already-evicted immutable data too. The original physical
@@ -196,7 +273,7 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
      const mount=await request(s('metadata').get('local-folder'));if(mount?.id!==expectedMount.id||(mount?.binding??null)!==expectedMount.binding)throw fail('MOUNT_CHANGED');
      const os=s('blockMeta'),current=await request(os.get(row.key));
      if(current?.hash!==row.hash||current.size!==row.size||current.location?.mountId!==row.location.mountId)return false;
-     const physical=withoutBinding(location);os.put({...current,location:physical,alternateLocations:alternates(current,physical)},row.key);return true;
+     const physical=withoutBinding(location);os.put(withResidentAt({...current,location:physical,alternateLocations:alternates(current,physical)}),row.key);return true;
     });
     if(published)moved+=row.size;done+=row.size;onProgress({done,total});
    }
@@ -212,14 +289,14 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async managedPins(){return transact(['memberVersions','memberWork','backups'],'readonly',async s=>{const versions=await request(s('memberVersions').getAll()),work=await request(s('memberWork').getAll()),backups=await request(s('backups').getAll());return [...new Set([...versions.filter(v=>!v.metadataOnly),...work].map(v=>v.value).concat(backups.filter(b=>b.status==='WRITING').flatMap(b=>b.pins)))];});},
   async orphanCandidates(){
    const {meta}=await this.state({metadataOnly:true}),referenced=new Set();
-   for(const name of ['values','blobs'])for(const manifest of await transact([name],'readonly',s=>request(s(name).getAll())))if(isTree(manifest)){await verifyBlockTree(manifest);for(const p of pieces(manifest.root))referenced.add(p.head.key);}
+   for(const name of ['values','blobs'])for(const value of await transact([name],'readonly',s=>request(s(name).getAll())))if(isTree(value)){await treeBlockKeys(value,hash=>get('treeNodes',hash),referenced);}
    const keys=new Set([...await this.keys('blockData'),...await this.keys('blockMeta')]);return {generation:meta.generation,keys:[...keys].filter(k=>!referenced.has(k))};
   },
   async reserveOrphanBlock(key){
    if(typeof key!=='string'||! /^[a-f0-9-]{36}$/.test(key))throw fail('INVALID_BLOCK_KEY');
-   return transact(['metadata','blockData','blockMeta','values','blobs'],'readwrite',async s=>{
+   return transact(['metadata','blockData','blockMeta','values','blobs','treeNodes'],'readwrite',async s=>{
     if(await request(s('blockData').getKey(key))!==undefined||await request(s('blockMeta').getKey(key))!==undefined)return false;
-    for(const name of ['values','blobs'])for(const value of await request(s(name).getAll()))if(isTree(value))for(const p of pieces(value.root))if(p.head.key===key)return false;
+    for(const name of ['values','blobs'])for(const value of await request(s(name).getAll()))if(isTree(value)){const keys=await treeBlockKeysInTx(s,value);if(keys.has(key))return false;}
     const os=s('metadata'),pending=new Set(await request(os.get('orphan-deletes'))??[]);pending.add(key);os.put([...pending],'orphan-deletes');return true;
    });
   },
@@ -230,6 +307,27 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async sameHashBlocks(hash,size){return (await ledger()).filter(r=>r.hash===hash&&r.size===size).map(r=>r.key);},
   async recordRecovery(record){return transact(['metadata'],'readwrite',s=>{s('metadata').put(record,'recovery:'+record.id);});},
   async recoveryLogs(){return transact(['metadata'],'readonly',s=>request(s('metadata').getAll(IDBKeyRange.bound('recovery:','recovery:\uffff'))));},
+  async recoveryEvidenceStatus(){
+   return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
+    let count=0,bytes=0,oldestAt=null;
+    const r=s('metadata').openCursor(IDBKeyRange.bound('recovery-evidence:','recovery-evidence:\uffff'));
+    r.onerror=()=>no(r.error);
+    r.onsuccess=()=>{const c=r.result;if(!c){ok({count,bytes,oldestAt});return;}const v=c.value;count++;bytes+=Number.isSafeInteger(v?.bytes)&&v.bytes>=0?v.bytes:(v?.data?.size??0);const t=Number.isFinite(v?.createdAt)?v.createdAt:0;oldestAt=oldestAt===null?t:Math.min(oldestAt,t);c.continue();};
+   }));
+  },
+  async cleanRecoveryEvidence({maxAgeDays=30,confirm=false,now=Date.now()}={}){
+   const cutoff=now-Math.max(1,maxAgeDays)*86_400_000;
+   return transact(['metadata'],confirm?'readwrite':'readonly',async s=>{
+    const os=s('metadata'),range=IDBKeyRange.bound('recovery-evidence:','recovery-evidence:\uffff');
+    const expired=[];let bytes=0;
+    await new Promise((ok,no)=>{
+     const r=os.openCursor(range);r.onerror=()=>no(r.error);
+     r.onsuccess=()=>{const c=r.result;if(!c){ok();return;}const v=c.value,t=Number.isFinite(v?.createdAt)?v.createdAt:0;if(t<=cutoff){expired.push(c.primaryKey);bytes+=Number.isSafeInteger(v?.bytes)&&v.bytes>=0?v.bytes:(v?.data?.size??0);}c.continue();};
+    });
+    if(confirm)for(const key of expired)os.delete(key);
+    return {confirmed:confirm,count:expired.length,bytes,cutoff};
+   });
+  },
   async repairBlock(expected,row,data,id){
    if(!(data instanceof Blob)||data.size!==row.size||await sha256(await data.arrayBuffer())!==row.hash)throw Error('HASH_MISMATCH');
    const existing=await get('blockData',row.key);if(!existing)await ensureSpace(row.size);
@@ -242,8 +340,8 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     if(Array.isArray(reserved)?reserved.includes(row.key):Object.hasOwn(reserved,row.key))throw Error('CACHE_CONFLICT');
     const os=s('blockData'),ledger=s('blockMeta'),previous=await request(os.get(row.key)),entry=await request(ledger.get(row.key));
     const key='recovery-evidence:'+id+':'+row.key;
-    if(await request(metadata.getKey(key))===undefined)metadata.add({data:previous??null,meta:entry??null},key);
-    os.put(data,row.key);ledger.put({...entry,...row,kind:entry?.kind??'data',location:null,alternateLocations:alternates(entry,null),at:entry?.at??0,hits:entry?.hits??0},row.key);
+    if(await request(metadata.getKey(key))===undefined)metadata.add({data:previous??null,meta:entry??null,createdAt:Date.now(),bytes:previous?.size??0},key);
+    os.put(data,row.key);ledger.put(withResidentAt({...entry,...row,kind:entry?.kind??'data',location:null,alternateLocations:alternates(entry,null),at:entry?.at??0,hits:entry?.hits??0}),row.key);
     metadata.put({...state,generation:expected+1},'state');
    });
   },
@@ -282,35 +380,83 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     const os=s('backups'),records=await request(os.getAll());
     if(binding!==undefined){const current=await request(s('metadata').get('local-folder'));if(current?.id!==mountId||(current?.binding??null)!==binding)throw fail('MOUNT_CHANGED');}
     const active=records.find(b=>b.mountId===mountId&&b.status==='WRITING'&&b.expires>time);if(active)throw Error('BACKUP_BUSY');
-    for(const b of records.filter(b=>b.mountId===mountId&&b.status==='WRITING'))os.put({...b,status:'FAILED',code:'INTERRUPTED',pins:[]},b.id);
+    for(const b of records.filter(b=>b.mountId===mountId&&b.status==='WRITING'))os.put({...b,status:'FAILED',code:'INTERRUPTED',pins:[],documentPins:[]},b.id);
     const full=records.filter(b=>b.status==='VALID'&&b.kind==='FULL'&&(mountId===undefined||b.mountId===mountId)&&(!latestOnly||b.scope==='account-latest')).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id))[0];
     if(kind==='DIFF'&&!full){if(!automatic&&!latestOnly)throw Error('FULL_BACKUP_REQUIRED');kind='FULL';}
-    const files=s('managedFiles'),[keys,values]=await Promise.all([request(files.getAllKeys()),request(files.getAll())]),docs=[],pins=new Set();
+    const files=s('managedFiles'),[keys,values]=await Promise.all([request(files.getAllKeys()),request(files.getAll())]);
+    const docs=[],pins=new Set(),corruptMeta=[],corruptPaths=new Set();
     for(let i=0;i<keys.length;i++){
-     const file=values[i],members=[];if(file.deletedAt)continue;
+     const file=values[i],docPath='cluster/local/'+keys[i],members=[],docPins=[],docFaults=[];if(file.deletedAt)continue;
      for(const m of file.members){
-      const history=[],seen=new Set();let cursor=m.head;
-      while(cursor){if(seen.has(cursor))throw Error('CORRUPT_MEMBER_VERSION');seen.add(cursor);const v=await request(s('memberVersions').get(cursor));if(!v||v.member!==m.id)throw Error('CORRUPT_MEMBER_VERSION');history.push(v);pins.add(v.value);if(latestOnly||cursor===m.boundary?.version)break;cursor=v.previous;}
-      const version=history[0];if(!version)throw Error('CORRUPT_MEMBER_VERSION');
-      let source=null;if(m.source){source=await request(s('memberVersions').get(m.source.version));if(!source||source.member!==m.source.member)throw Error('CORRUPT_SOURCE_VERSION');if(!latestOnly)pins.add(source.value);}
+      const history=[],seen=new Set();let cursor=m.head,bad=false;
+      while(cursor){
+       if(seen.has(cursor)){docFaults.push({path:docPath,member:m.id,kind:'MEMBER_VERSION',code:'CORRUPT_MEMBER_VERSION',id:cursor});bad=true;break;}
+       seen.add(cursor);const v=await request(s('memberVersions').get(cursor));
+       if(!v||v.member!==m.id){docFaults.push({path:docPath,member:m.id,kind:'MEMBER_VERSION',code:'CORRUPT_MEMBER_VERSION',id:cursor});bad=true;break;}
+       history.push(v);docPins.push(v.value);if(latestOnly||cursor===m.boundary?.version)break;cursor=v.previous;
+      }
+      if(bad)continue;
+      const version=history[0];
+      if(!version){docFaults.push({path:docPath,member:m.id,kind:'MEMBER_VERSION',code:'CORRUPT_MEMBER_VERSION',id:m.head??null});continue;}
+      let source=null;
+      if(m.source){
+       source=await request(s('memberVersions').get(m.source.version));
+       if(!source||source.member!==m.source.member){docFaults.push({path:docPath,member:m.id,kind:'SOURCE_VERSION',code:'CORRUPT_SOURCE_VERSION',id:m.source.version??null});continue;}
+       if(!latestOnly)docPins.push(source.value);
+      }
       members.push({id:m.id,createdAt:m.createdAt,deletedAt:m.deletedAt??null,version,history,source:m.source,sourceVersion:source,boundary:latestOnly?null:m.boundary??null,meter:m.meter??null,snapshots:latestOnly?[]:(m.snapshots??[]).filter(x=>seen.has(x.version))});
      }
-     docs.push({path:'cluster/local/'+keys[i],id:file.id,main:file.main,members});
+     if(docFaults.length||!members.some(m=>m.id===file.main&&m.deletedAt==null)){
+      corruptPaths.add(docPath);
+      if(docFaults.length)corruptMeta.push(...docFaults);
+      else corruptMeta.push({path:docPath,member:file.main??null,kind:'MAIN_MEMBER',code:'CORRUPT_MEMBER_VERSION',id:null});
+      continue;
+     }
+     for(const p of docPins)pins.add(p);
+     docs.push({path:docPath,id:file.id,main:file.main,members});
     }
-    const dirty=(includeDirty||latestOnly)?(await request(s('memberWork').getAll())).map(w=>({path:'cluster/local/'+w.path,member:w.member,base:w.base,value:w.value,revision:w.revision,time:w.time})):[];for(const w of dirty){pins.add(w.value);const base=await request(s('memberVersions').get(w.base));if(!base||base.member!==w.member)throw Error('CORRUPT_MEMBER_VERSION');w.baseVersion=base;pins.add(base.value);}
+    const rawDirty=(includeDirty||latestOnly)?(await request(s('memberWork').getAll())).map(w=>({path:'cluster/local/'+w.path,member:w.member,base:w.base,value:w.value,revision:w.revision,time:w.time})):[];
+    const dirty=[];
+    for(const w of rawDirty){
+     if(corruptPaths.has(w.path)){corruptMeta.push({path:w.path,member:w.member,kind:'DIRTY_BASE',code:'CORRUPT_MEMBER_VERSION',id:w.base??null});continue;}
+     const base=await request(s('memberVersions').get(w.base));
+     if(!base||base.member!==w.member){corruptMeta.push({path:w.path,member:w.member,kind:'DIRTY_BASE',code:'CORRUPT_MEMBER_VERSION',id:w.base??null});continue;}
+     w.baseVersion=base;pins.add(w.value);pins.add(base.value);dirty.push(w);
+    }
     const meta=(await request(s('metadata').get('state')))??initial(),counter=meta.deltaMeter?.committed??'0';
     const documentPins=[...pins],legacy=await captureLegacy(s,meta,pins,{latestOnly,time});
-    const record={id,kind,base:kind==='DIFF'?full.id:null,...(mountId===undefined?{}:{mountId}),...(binding===undefined?{}:{binding}),time,counter,captureHead:meta.head,includeDirty:includeDirty||latestOnly,scope:latestOnly?'account-latest':'account-local',status:'WRITING',expires:time+600_000,pins:[...pins],documentPins};
-    os.add(record,id);return {record,docs,dirty,legacy};
+    const record={id,kind,base:kind==='DIFF'?full.id:null,...(mountId===undefined?{}:{mountId}),...(binding===undefined?{}:{binding}),time,counter,captureHead:meta.head,includeDirty:includeDirty||latestOnly,scope:latestOnly?'account-latest':'account-local',status:'WRITING',expires:time+600_000,pins:[...pins],documentPins,corruptMetaCount:corruptMeta.length};
+    os.add(record,id);return {record,docs,dirty,legacy,corruptMeta};
    });
   },
   async touchBackup(id){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status!=='WRITING')throw Error('BACKUP_EXPIRED');os.put({...b,expires:Date.now()+600_000},id);});},
-  async failBackup(id,code){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status==='WRITING')os.put({...b,pins:[],documentPins:[],status:'FAILED',code},id);});},
+  async failBackup(id,code,bytes=0){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status==='WRITING')os.put({...b,pins:[],documentPins:[],bytes:Number.isSafeInteger(bytes)&&bytes>=0?bytes:0,failedAt:Date.now(),status:'FAILED',code},id);});},
+  async reconcileBackups(mountId,now=Date.now()){
+   return transact(['backups'],'readwrite',async s=>{
+    const os=s('backups'),records=await request(os.getAll());let count=0;
+    for(const b of records)if((mountId===undefined||b.mountId===mountId)&&b.status==='WRITING'&&b.expires<=now){os.put({...b,status:'FAILED',code:'INTERRUPTED',failedAt:now,pins:[],documentPins:[]},b.id);count++;}
+    return count;
+   });
+  },
   async publishBackup(id,published){
    return transact(['metadata','backups'],'readwrite',async s=>{
     const os=s('backups'),b=await request(os.get(id));if(b?.status!=='WRITING'||b.expires<Date.now())throw Error('BACKUP_EXPIRED');
-    const metadata=s('metadata');if(b.binding!==undefined){const current=await request(metadata.get('local-folder'));if(current?.id!==b.mountId||(current?.binding??null)!==b.binding||published.mountId!==b.mountId)throw fail('MOUNT_CHANGED');}const status=published.missing?.length?'PARTIAL':'VALID';
-     const result={...b,...published,pins:[],documentPins:[],status};os.put(result,id);return result;
+    const metadata=s('metadata');if(b.binding!==undefined){const current=await request(metadata.get('local-folder'));if(current?.id!==b.mountId||(current?.binding??null)!==b.binding||published.mountId!==b.mountId)throw fail('MOUNT_CHANGED');}
+    const status=(published.missing?.length||published.corruptMeta?.length)?'PARTIAL':'VALID';
+    const localBlockKeys=Array.isArray(published.localBlockKeys)?published.localBlockKeys:undefined;
+    const result={...b,...published,...(localBlockKeys?{localBlockKeys}:{}),pins:[],documentPins:[],status};os.put(result,id);return result;
+   });
+  },
+  async findBackupsForBlock(blockKey){
+   return transact(['backups','metadata'],'readonly',async s=>{
+    const os=s('backups');
+    const indexed=os.indexNames.contains('byBlockKey')?await request(os.index('byBlockKey').getAll(blockKey)):[];
+    const matched=new Map(indexed.filter(b=>['VALID','PARTIAL'].includes(b.status)).map(b=>[b.id,b]));
+    if(!matched.size&&await request(s('metadata').get('backups-legacy-unindexed'))){
+     const all=await request(os.getAll());
+     for(const b of all)if(['VALID','PARTIAL'].includes(b.status)&&!matched.has(b.id)&&!Array.isArray(b.localBlockKeys))matched.set(b.id,b);
+    }
+    return [...matched.values()].sort((a,b)=>b.time-a.time);
    });
   },
   async pinBackupRead(ids,token,{release=false}={}){
@@ -318,17 +464,24 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   },
   async beginBackupDelete(id,{mountId}={}){
    return transact(['metadata','backups'],'readwrite',async s=>{
-    const os=s('backups'),records=(await request(os.getAll())).filter(b=>mountId===undefined||b.mountId===mountId),tasks=await request(s('metadata').getAll(IDBKeyRange.bound('restore-task:','restore-task:\uffff'))),target=records.find(b=>b.id===id),now=Date.now();if(!target||!['VALID','DELETING'].includes(target.status))throw Error('BACKUP_NOT_VALID');
+    const os=s('backups'),records=(await request(os.getAll())).filter(b=>mountId===undefined||b.mountId===mountId),tasks=await request(s('metadata').getAll(IDBKeyRange.bound('restore-task:','restore-task:\uffff'))),target=records.find(b=>b.id===id),now=Date.now();
+    if(!target||!['VALID','PARTIAL','FAILED','DELETING'].includes(target.status))throw Error('BACKUP_NOT_VALID');
+    if(target.status==='FAILED'||target.status==='PARTIAL'){
+     if(tasks.some(t=>!['COMPLETE','CANCELLED'].includes(t.status)&&(t.backupId===target.id||t.base===target.id)))throw Error('BACKUP_BUSY');
+     if(Object.values(target.readers??{}).some(t=>t>now))throw Error('BACKUP_BUSY');
+     os.put({...target,status:'DELETING'},target.id);return [target];
+    }
     const valid=records.filter(b=>b.status==='VALID').sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id)),full=valid.find(b=>b.kind==='FULL'),latestDiff=valid.find(b=>b.kind==='DIFF'&&b.base===full?.id);
-    if(id===full?.id||id===latestDiff?.id)throw Error('MINIMUM_BACKUP_PROTECTED');
+    if(target.status==='VALID'&&(id===full?.id||id===latestDiff?.id))throw Error('MINIMUM_BACKUP_PROTECTED');
     const group=target.kind==='FULL'?[...records.filter(b=>b.base===id&&['VALID','DELETING'].includes(b.status)),target]:[target];
-    if(records.some(b=>b.status==='PARTIAL'&&group.some(g=>g.id===b.base)))throw fail('PARTIAL_BACKUP_PROTECTED');
+    if(target.status==='VALID'&&records.some(b=>b.status==='PARTIAL'&&group.some(g=>g.id===b.base)))throw fail('PARTIAL_BACKUP_PROTECTED');
     if(tasks.some(t=>!['COMPLETE','CANCELLED'].includes(t.status)&&group.some(g=>g.id===t.backupId||g.id===t.base)))throw Error('BACKUP_BUSY');
     if(records.some(b=>b.status==='WRITING'&&b.expires>now&&group.some(g=>g.id===b.base))||group.some(b=>Object.values(b.readers??{}).some(t=>t>now)))throw Error('BACKUP_BUSY');
     for(const b of group)os.put({...b,status:'DELETING'},b.id);return group;
    });
   },
   async finishBackupDelete(id){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status!=='DELETING')throw Error('BACKUP_NOT_DELETING');os.put({...b,status:'DELETED'},id);});},
+  async purgeBackupRecord(id){return transact(['backups'],'readwrite',async s=>{const os=s('backups'),b=await request(os.get(id));if(b?.status==='DELETED')os.delete(id);});},
   async backupRetention(settings){
    const defaults={bytes:500_000_000,days:null,groups:null};
    if(settings===undefined)return {...defaults,...await get('metadata','backup-retention')};
@@ -400,48 +553,84 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
    if(!Number.isInteger(limit)||limit<1||limit>200)throw RangeError('Invalid limit');
    return transact(['versions'],'readonly',s=>new Promise((ok,no)=>{signal?.throwIfAborted();const items=[],cursor=typeof before==='object'&&before!==null?before:null,r=s('versions').index('time').openCursor(cursor?IDBKeyRange.upperBound(cursor.time):Number.isFinite(before)?IDBKeyRange.upperBound(before,true):null,'prev');r.onerror=()=>no(r.error);r.onsuccess=()=>{if(signal?.aborted){no(signal.reason);return;}const c=r.result;if(!c||items.length>=limit){ok(items);return;}if(!cursor||c.key<cursor.time||c.primaryKey<cursor.hash)items.push(c.value);c.continue();};}));
   },
-  async apply(expected,{meta,snapshot,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],managed,managedBatch=[],trees=[],orphanBlocks=[],removeOrphanMemberVersions=[],restoreTask,importTrees=[],legacyDelta=[]}){
+  async apply(expected,{meta,snapshot,changes=[],values=[],blobs=[],versions=[],removeVersions=[],removeValues=[],removeBlobs=[],managed,managedBatch=[],trees=[],orphanBlocks=[],removeOrphanMemberVersions=[],restoreTask,importTrees=[],legacyDelta=[],scopedCAS}){
    // Hash and split outside the IndexedDB write transaction. Deduplication
    // is rechecked inside the actual atomic commit below.
    const prepared=[],retired=new Set(orphanBlocks),managedUpdates=managed?[managed,...managedBatch]:managedBatch,imported=new Set(importTrees.map(t=>t.key));
    for(const [name,items] of [['values',values],['blobs',blobs]])for(const [key,value] of items)if(await get(name,key)===undefined){const blob=name==='values'?new Blob([JSON.stringify(value)],{type:'application/json'}):value;let result;
-    if(name==='blobs'&&managed?.patchBase?.next===key){const old=await get('blobs',managed.patchBase.previous);if(isTree(old))result=await patchBlockTree(old,await storeTree(old),blob);}
+    if(name==='blobs'&&managed?.patchBase?.next===key){const rawOld=await get('blobs',managed.patchBase.previous);if(isTree(rawOld)){const old=await hydrateManifest(rawOld);result=await patchBlockTree(old,await storeTree(old),blob);}}
     prepared.push([name,key,result??await prepareBlockTree(blob)]);}
    for(const tree of [...trees,...importTrees]){
     const {key,manifest,blocks}=tree;await verifyBlockTree(manifest);
-    if(importTrees.includes(tree)&&!key.startsWith('tree:')){
+    const isImport=importTrees.includes(tree);
+    if(isImport&&!key.startsWith('tree:')){
      const data=new Map(blocks);if(await blobDigest(await readBlockTree(manifest,k=>data.get(k)))!==key)throw Error('HASH_MISMATCH');
     }else if(await treeKey(manifest)!==key)throw Error('HASH_MISMATCH');
-    const heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));
-    const seen=new Set();for(const [id,data] of blocks){const h=heads.get(id);if(seen.has(id)||!h||!(data instanceof Blob)||data.size!==h.length)throw Error('INVALID_DATA');if(await sha256(await data.arrayBuffer())!==h.hash)throw Error('HASH_MISMATCH');seen.add(id);}if(importTrees.includes(tree)&&seen.size!==heads.size)throw Error('MISSING_DATA');
-    // New Data is hashed again before publication; immutable inherited Data
-    // is validated when accessed, and existence rechecked in the transaction.
-    prepared.push(['blobs',key,{manifest,blocks}]);
+    if(isImport){
+     const heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));
+     const seen=new Set();for(const [id,data] of blocks){const h=heads.get(id);if(seen.has(id)||!h||!(data instanceof Blob)||data.size!==h.length)throw Error('INVALID_DATA');if(await sha256(await data.arrayBuffer())!==h.hash)throw Error('HASH_MISMATCH');seen.add(id);}if(seen.size!==heads.size)throw Error('MISSING_DATA');
+    }else if(blocks.length){
+     const heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));
+     const seen=new Set();for(const [id,data] of blocks){const h=heads.get(id);if(seen.has(id)||!h||!(data instanceof Blob)||data.size!==h.length)throw Error('INVALID_DATA');if(await sha256(await data.arrayBuffer())!==h.hash)throw Error('HASH_MISMATCH');seen.add(id);}
+    }
+    prepared.push(['blobs',key,{manifest,blocks,isImport}]);
    }
-   for(const [name,keys] of [['values',removeValues],['blobs',removeBlobs]])for(const key of keys){const old=await get(name,key);if(isTree(old)){await verifyBlockTree(old);for(const piece of pieces(old.root))retired.add(piece.head.key);}}
+   for(const [name,keys] of [['values',removeValues],['blobs',removeBlobs]])for(const key of keys){const old=await get(name,key);if(isTree(old))await treeBlockKeys(old,hash=>get('treeNodes',hash),retired);}
    if(retired.size){
     for(const [name,removed] of [['values',removeValues],['blobs',removeBlobs]]){
-     const omit=new Set(removed),rows=await transact([name],'readonly',async s=>{const store=s(name),keys=await request(store.getAllKeys()),values=await request(store.getAll());return keys.map((key,i)=>[key,values[i]]);});
-     for(const [key,value] of rows)if(!omit.has(key)&&isTree(value)){await verifyBlockTree(value);for(const p of pieces(value.root))retired.delete(p.head.key);}
+     const omit=new Set(removed),rows=await transact([name],'readonly',async s=>{const store=s(name),keys=await request(store.getAllKeys()),vals=await request(store.getAll());return keys.map((key,i)=>[key,vals[i]]);});
+     for(const [key,value] of rows)if(!omit.has(key)&&isTree(value)){const used=await treeBlockKeys(value,hash=>get('treeNodes',hash));for(const k of used)retired.delete(k);}
     }
     for(const [, ,{manifest}] of prepared)for(const p of pieces(manifest.root))retired.delete(p.head.key);
    }
    const guarded=new Set(meta.managedPaths??[]);if(legacyDelta.length)for(const key of await transact(['managedFiles'],'readonly',s=>request(s('managedFiles').getAllKeys())))guarded.add(key);
    const measured=legacyDelta.filter(c=>!guarded.has(c.key)),legacyAmount=measured.length?await legacyMeter(measured,prepared,values):0;
+   // Dehydrate each new tree into immutable content-addressed treeNodes records
+   // in a single readonly transaction, stopping at already-persisted hashes (F06).
+   const dehydratedPrepared=prepared.length?await transact(['treeNodes'],'readonly',async s=>{
+    const tn=s('treeNodes'),out=[];
+    const hasNodeInDB=async h=>nodeCache.has(h)||await request(tn.getKey(h))!==undefined;
+    for(const [name,key,p] of prepared){
+     const {stub,nodes}=await dehydrateBlockTree(p.manifest,hasNodeInDB);
+     out.push([name,key,{...p,stub,nodes}]);
+    }
+    return out;
+   }):[];
    let required=0;const charged=new Set(),verifiedExisting=new Set(),corruptExisting=new Set();
    // Imports can share a large number of fixed blocks with both current and
    // historical trees. Reserve only genuinely missing Data, and preserve any
    // corrupt resident source before replacing it with an exact verified copy.
-   for(const [name,key,p] of prepared)for(const [id,b] of p.blocks)if(!charged.has(id)){
+   for(const [name,key,p] of dehydratedPrepared)for(const [id,b] of p.blocks)if(!charged.has(id)){
     charged.add(id);const existing=await get('blockData',id);
     if(name==='blobs'&&imported.has(key)){
      try{const current=existing??await loadBlock(id,{touch:false});if(current instanceof Blob&&current.size===b.size&&await sha256(await current.arrayBuffer())===await sha256(await b.arrayBuffer()))verifiedExisting.add(id);else if(existing)corruptExisting.add(id);}catch{if(existing)corruptExisting.add(id);}
     }
     if(!existing&&!verifiedExisting.has(id))required+=b.size;
    }await ensureSpace(required);
-   const publish=()=>transact(stores,'readwrite',async s=>{
+   // F05: Lock only the object stores actually needed by this mutation.
+   const txSet=new Set(['metadata','managedFiles']);
+   if(changes.length||managedUpdates.length||scopedCAS)txSet.add('objects');
+   if(versions.length||removeVersions.length)txSet.add('versions');
+   if(dehydratedPrepared.some(([n])=>n==='values')||removeValues.length||managedUpdates.length)txSet.add('values');
+   if(dehydratedPrepared.some(([n])=>n==='blobs')||removeBlobs.length||trees.length||importTrees.length)txSet.add('blobs');
+   if(dehydratedPrepared.length||trees.length||importTrees.length)txSet.add('treeNodes');
+   if(dehydratedPrepared.length||retired.size||trees.length||importTrees.length){txSet.add('blockData');txSet.add('blockMeta');}
+   if(managedUpdates.length||removeOrphanMemberVersions.length||removeValues.length){txSet.add('memberVersions');txSet.add('memberWork');}
+   if(removeValues.length)txSet.add('backups');
+   const txStores=[...txSet];
+   const publish=()=>transact(txStores,'readwrite',async s=>{
     const old=(await request(s('metadata').get('state')))??initial();
-    if(old.generation!==expected)throw Object.assign(Error('Local version changed'),{code:'REVISION_CONFLICT'});
+    const isScopedWorkOnly=scopedCAS&&old.generation!==expected&&!changes.length&&!versions.length&&!removeVersions.length&&!removeValues.length&&!removeBlobs.length&&!restoreTask&&managedUpdates.length===1&&managedUpdates[0].path===scopedCAS.path&&!legacyAmount&&!snapshot;
+    let bumpedGeneration=expected+1;
+    if(old.generation!==expected){
+     if(!isScopedWorkOnly)throw Object.assign(Error('Local version changed'),{code:'REVISION_CONFLICT'});
+     const currentFile=await request(s('managedFiles').get(scopedCAS.path));
+     const currentProj=await request(s('objects').get(scopedCAS.path));
+     if((currentFile?.revision??0)!==scopedCAS.expectedFileRevision||currentProj!==scopedCAS.expectedProjection){
+      throw Object.assign(Error('Local version changed'),{code:'REVISION_CONFLICT'});
+     }
+     bumpedGeneration=old.generation+1;
+    }
     if(restoreTask){const key='restore-task:'+restoreTask.id,os=s('metadata'),current=await request(os.get(key));if(current?.revision!==restoreTask.expected||current.runner!==restoreTask.task.runner)throw Object.assign(Error('RESTORE_TASK_CONFLICT'),{code:'RESTORE_TASK_CONFLICT'});os.put(restoreTask.task,key);}
     // Managed paths remain fenced after permanent deletion. Their global
     // revision records are structural projection history, not member history.
@@ -467,24 +656,37 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
     const deletingBlocks=new Set(await request(s('metadata').get('orphan-deletes'))??[]);
     // Immutable content-addressed records: do not clone/write existing payloads.
     const installed=new Set();
-    for(const [name,key,{manifest,blocks}] of prepared)if(name==='blobs'&&imported.has(key)||await request(s(name).getKey(key))===undefined){
-     const restoring=name==='blobs'&&imported.has(key),heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));
+    for(const [name,key,{manifest,stub,nodes,blocks}] of dehydratedPrepared)if(name==='blobs'&&imported.has(key)||await request(s(name).getKey(key))===undefined){
+     const restoring=name==='blobs'&&imported.has(key),heads=new Map();
+     for(const [id] of blocks){if(!heads.size)for(const p of pieces(manifest.root))heads.set(p.head.key,p.head);break;}
      for(const [id,data] of blocks){
       if(deletingBlocks.has(id))throw fail('BLOCK_DELETE_IN_PROGRESS');
       const os=s('blockData'),ledger=s('blockMeta'),existing=await request(ledger.get(id)),resident=await request(os.getKey(id))!==undefined;
       if(existing){
        if(existing.size!==data.size||existing.hash!==heads.get(id).hash)throw Error('HASH_MISMATCH');
        if(restoring&&!installed.has(id)&&(!verifiedExisting.has(id)||!resident&&!existing.location)){
-        if(corruptExisting.has(id)&&resident){const evidence='recovery-evidence:restore:'+crypto.randomUUID()+':'+id;s('metadata').add({data:await request(os.get(id)),meta:existing},evidence);}
-        os.put(data,id);ledger.put({...existing,location:null,alternateLocations:alternates(existing,null)},id);
+        if(corruptExisting.has(id)&&resident){const evidence='recovery-evidence:restore:'+crypto.randomUUID()+':'+id;s('metadata').add({data:await request(os.get(id)),meta:existing,createdAt:Date.now(),bytes:(await request(os.get(id)))?.size??0},evidence);}
+        os.put(data,id);ledger.put(withResidentAt({...existing,location:null,alternateLocations:alternates(existing,null)}),id);
        }else if(!resident&&!existing.location)throw Error('MISSING_DATA');
        installed.add(id);continue;
       }
-      os.add(data,id);ledger.add({key:id,size:data.size,hash:heads.get(id).hash,kind:name==='blobs'?'data':'metadata',at:Date.now(),hits:0,location:null},id);installed.add(id);
+      os.add(data,id);ledger.add(withResidentAt({key:id,size:data.size,hash:heads.get(id).hash,kind:name==='blobs'?'data':'metadata',at:Date.now(),hits:0,location:null}),id);installed.add(id);
      }
-     restoring?s(name).put(manifest,key):s(name).add(manifest,key);
+     const tn=s('treeNodes');
+     for(const [h,n] of nodes)if(await request(tn.getKey(h))===undefined)tn.add(n,h);
+     restoring?s(name).put(stub,key):s(name).add(stub,key);
     }
-    for(const {manifest} of [...trees,...importTrees]){const heads=new Map([...pieces(manifest.root)].map(p=>[p.head.key,p.head]));for(const [id,h] of heads){const stored=await request(s('blockMeta').get(id));if(!stored||stored.hash!==h.hash||stored.size!==h.length)throw Error('HASH_MISMATCH');if(await request(s('blockData').getKey(id))===undefined&&!physicalLocations(stored).length)throw Error('MISSING_DATA');}}
+    for(const tree of [...trees,...importTrees]){
+     const isImp=importTrees.includes(tree);
+     const checkList=isImp?[...pieces(tree.manifest.root)].map(p=>[p.head.key,p.head]):tree.blocks.map(([id])=>[id,null]);
+     let headMap;
+     for(const [id,hRef] of checkList){
+      const h=hRef??(headMap??=new Map([...pieces(tree.manifest.root)].map(p=>[p.head.key,p.head]))).get(id);
+      const stored=await request(s('blockMeta').get(id));
+      if(!stored||stored.hash!==h.hash||stored.size!==h.length)throw Error('HASH_MISMATCH');
+      if(await request(s('blockData').getKey(id))===undefined&&!physicalLocations(stored).length)throw Error('MISSING_DATA');
+     }
+    }
     for(const [key,value] of changes)value===null?s('objects').delete(key):s('objects').put(value,key);
     for(const node of versions)s('versions').put(node,node.hash);
     for(const key of removeVersions)s('versions').delete(key);
@@ -497,8 +699,10 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
      const main=file.members.find(m=>m.id===file.main&&m.deletedAt==null),version=main&&await request(s('memberVersions').get(main.head));
      if(!version||version.member!==main.id||typeof value!=='string'||version.value!==value||await request(s('values').getKey(value))===undefined)throw fail('INVALID_MAIN_PROJECTION');
     }
-    const next={...meta,managedPaths:[...managedPaths],generation:expected+1};
-    if(legacyAmount)next.deltaMeter={...next.deltaMeter,committed:addCounter(next.deltaMeter?.committed,legacyAmount),legacyCommitted:addCounter(next.deltaMeter?.legacyCommitted,legacyAmount)};
+    const baseMeta=isScopedWorkOnly?old:meta;
+    const next={...baseMeta,managedPaths:[...managedPaths],generation:bumpedGeneration};
+    const extraDelta=legacyAmount+(isScopedWorkOnly&&scopedCAS?.meterDelta>0?scopedCAS.meterDelta:0);
+    if(extraDelta)next.deltaMeter={...next.deltaMeter,committed:addCounter(next.deltaMeter?.committed,extraDelta),...(legacyAmount?{legacyCommitted:addCounter(next.deltaMeter?.legacyCommitted,legacyAmount)}:{})};
     const full=snapshot??(Array.isArray(old.full?.refs)?old.full:undefined);
     if(full){s('metadata').put(full,'full');next.full=snapshotDescriptor(full);}
     s('metadata').put(next,'state');

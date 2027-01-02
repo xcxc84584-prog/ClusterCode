@@ -74,16 +74,18 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
  async function mutate(path,plan){
   ensureOpen();
   for(let attempt=0;attempt<12;attempt++){
-   const {meta,refs}=await it.state({keys:[path]}),file=await it.get('managedFiles',path),now=clock(),deviceId=await getDevice();
-   const ctx={file,now,deviceId,versions:[],removeVersions:[],deleteFile:false,putWork:[],removeWork:[],values:[],blobs:[],trees:[],importTrees:[],restoreTask:null,restoreImport:false,meterDelta:0,projection:refs.get(path),result:null,dirty:true};
+   const {meta,refs}=await it.state({keys:[path]}),file=await it.get('managedFiles',path),expectedFileRevision=file?.revision??0,expectedProjection=refs.get(path),now=clock(),deviceId=await getDevice();
+   const ctx={file,now,deviceId,versions:[],removeVersions:[],deleteFile:false,putWork:[],removeWork:[],values:[],blobs:[],trees:[],importTrees:[],restoreTask:null,restoreImport:false,meterDelta:0,projection:expectedProjection,result:null,dirty:true};
    await plan(ctx);ensureOpen();if(!ctx.dirty)return ctx.result;
+   if(ctx.file&&!ctx.deleteFile)ctx.file={...ctx.file,revision:expectedFileRevision+1};
    const next=structuredClone(meta),changes=[],versions=[];
    if(ctx.meterDelta){next.deltaMeter={...next.deltaMeter,committed:addCounter(next.deltaMeter?.committed,ctx.meterDelta)};}
-   if((ctx.projection??null)!==(refs.get(path)??null)){
-    const change={key:path,before:refs.get(path)??null,after:ctx.projection};const node=await revision(meta.head,[change],{branch:meta.main,time:now});
+   if((ctx.projection??null)!==(expectedProjection??null)){
+    const change={key:path,before:expectedProjection??null,after:ctx.projection};const node=await revision(meta.head,[change],{branch:meta.main,time:now});
     next.head=node.hash;next.branches[next.main].head=node.hash;next.depth++;versions.push(node);changes.push([path,ctx.projection]);
    }
-   try{await it.apply(meta.generation,{meta:next,changes,versions,values:ctx.values,blobs:ctx.blobs,trees:ctx.trees,importTrees:ctx.importTrees,restoreTask:ctx.restoreTask,managed:{path,file:ctx.file,versions:ctx.versions,removeVersions:ctx.removeVersions,deleteFile:ctx.deleteFile,restoreImport:ctx.restoreImport,putWork:ctx.putWork,removeWork:ctx.removeWork}});}
+   const scopedCAS={path,expectedFileRevision,expectedProjection,meterDelta:ctx.meterDelta};
+   try{await it.apply(meta.generation,{meta:next,changes,versions,values:ctx.values,blobs:ctx.blobs,trees:ctx.trees,importTrees:ctx.importTrees,restoreTask:ctx.restoreTask,scopedCAS,managed:{path,file:ctx.file,versions:ctx.versions,removeVersions:ctx.removeVersions,deleteFile:ctx.deleteFile,restoreImport:ctx.restoreImport,putWork:ctx.putWork,removeWork:ctx.removeWork}});}
    catch(e){if(e.code==='REVISION_CONFLICT'&&attempt<11)continue;throw e;}
    if(changes.length)onHead(next,meta.head);changed(path);if(ctx.meterDelta)try{onCommitted();}catch{}return ctx.result;
   }

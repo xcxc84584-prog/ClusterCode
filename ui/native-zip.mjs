@@ -1,9 +1,10 @@
 // Standalone browser-side ZIP32 writer, adapted from Chat history-zip.mjs.
 // Only selected native files; no runtime dependencies.
 import {readChunks} from '../client/model/data-api.mjs';
+import {storageProtocolConstants} from '../contracts/public/iam-policy.mjs';
 const encoder = new TextEncoder();
-const MAX_BYTES = 100 * 1024 * 1024;
-const MAX_ENTRIES = 10_000;
+const MAX_BYTES = storageProtocolConstants.ZIP_MAX_BYTES;
+const MAX_ENTRIES = storageProtocolConstants.ZIP_MAX_FILES;
 const crcTable = Uint32Array.from({length: 256}, (_, value) => {
  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
  return value;

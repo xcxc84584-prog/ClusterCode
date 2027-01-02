@@ -61,24 +61,35 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
   if(key.admin?g.id!==placement.control:key.owner&&placement.owner(key.owner).id!==g.id)fail('ROUTE_UNAVAILABLE','Identity directory disagrees with bucket ownership.');
   return g;
  }
+ const obs={active:0,accepted:0,dropped:0};
+ const obsCap=()=>{const p=policy();return Math.max(1,Math.min(p.observationWriteConcurrency,Math.floor(p.identityNodeMaxActive*0.25)));};
  for(const op of [...all,...optionalControl.filter(op=>typeof placement.group(placement.control).primary.store[op]==='function')])adapter[op]=async(args={},ctx={})=>{
   if(multi&&['controlMemberlevels','controlMemberregister','controlPrincipal','controlPrincipalset'].includes(op))fail('CAPABILITY_UNAVAILABLE','Membership requires an authority-wide identity coordinator.');
   if(multi&&(op==='cleanup'||globalRead(op,args)))return global.execute(op,args,{...ctx,revision:placement.revision});
-  const group=await choose(op,args,ctx);
-  if(multi&&op==='login'&&args.oldHash){
-   const previous=await choose('session',{hash:args.oldHash},ctx);
-   if(previous.id!==group.id)fail('ROUTE_UNAVAILABLE','Cross-authority session replacement requires a migration coordinator.');
+  const isObs=op==='controlObservationappend';
+  if(isObs){
+   const cap=obsCap();
+   if(obs.active>=cap){obs.dropped++;fail('BACKPRESSURE','Observation write budget saturated.');}
+   obs.active++;obs.accepted++;
   }
-  if(readOps.has(op)&&args.consistency==='eventual'){
-   const maxLag=policy().identityReplicaMaxLagMs;
-   const candidates=group.replicas.filter(n=>{const state=routing.state(n.id);return state.replicationLagMs!==null&&state.replicationLagMs<=maxLag;});
-   const replica=routing.choose(candidates);
-   if(replica)try{return await run(replica,op,args,ctx);}catch(error){if(ctx.signal?.aborted)throw error;/* read-only fallback within the same authority */}
-  }
-  return run(group.primary,op,op==='login'&&multi?{...args,id:group.principalId,expectedPrincipalId:group.principalId}:args,ctx);
+  try{
+   const group=await choose(op,args,ctx);
+   if(multi&&op==='login'&&args.oldHash){
+    const previous=await choose('session',{hash:args.oldHash},ctx);
+    if(previous.id!==group.id)fail('ROUTE_UNAVAILABLE','Cross-authority session replacement requires a migration coordinator.');
+   }
+   if(readOps.has(op)&&args.consistency==='eventual'){
+    const maxLag=policy().identityReplicaMaxLagMs;
+    const candidates=group.replicas.filter(n=>{const state=routing.state(n.id);return state.replicationLagMs!==null&&state.replicationLagMs<=maxLag;});
+    const replica=routing.choose(candidates);
+    if(replica)try{return await run(replica,op,args,ctx);}catch(error){if(ctx.signal?.aborted)throw error;/* read-only fallback within the same authority */}
+   }
+   return await run(group.primary,op,op==='login'&&multi?{...args,id:group.principalId,expectedPrincipalId:group.principalId}:args,ctx);
+  }finally{if(isObs)obs.active--;}
  };
+ adapter.observationStats=()=>({...obs,cap:obsCap()});
  adapter.setRuntimePolicy=p=>{activePolicy(p);for(const g of groups)for(const n of [g.primary,...g.replicas])n.store.setRuntimePolicy?.(p);};
- adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',writeFailover:'external-fenced-promotion-required',singlePointsOfFailure:groups.map(g=>g.primary.id),observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id),circuit:halfOpen.has(n.id)?'half-open':routing.state(n.id).until>now()?'open':routing.state(n.id).until>0?'recovery-ready':'closed'})))});
+ adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',activePrimary:groups[0]?.primary?.id??'db02-primary',horizontalScalingReady:multi,writeFailover:'external-fenced-promotion-required',singlePointsOfFailure:groups.map(g=>g.primary.id),observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id),circuit:halfOpen.has(n.id)?'half-open':routing.state(n.id).until>now()?'open':routing.state(n.id).until>0?'recovery-ready':'closed'})))});
  adapter.identityPlan=args=>placement.plan(args);
  // Host-only provider observations (never caller assertions). Unknown/stale lag
  // cannot admit a replica. Primary remains pinned even if saturated/unavailable.

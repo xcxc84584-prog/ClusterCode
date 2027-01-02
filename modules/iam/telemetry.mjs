@@ -9,9 +9,9 @@ export function createTelemetryHandler({resolveIdentity,audit=()=>{},persist}){
   const groups=new Map();
   for(const row of rows){
    const outcome=row.outcome??(['ui.runtime.error','markdown.render.failed'].includes(row.event)?'failed':undefined);
-   const key=JSON.stringify([row.event,outcome,row.durationMs]),previous=groups.get(key);
+   const key=JSON.stringify([row.event,outcome,row.durationMs,row.code,row.stage]),previous=groups.get(key);
    if(previous){previous.count++;continue;}
-   groups.set(key,{event:'ui.telemetry',reportedEvent:row.event,clientReported:true,traceId:ctx.traceId,principalId:identity.id,principalType:identity.type,outcome,durationMs:row.durationMs,count:1});
+   groups.set(key,{event:'ui.telemetry',reportedEvent:row.event,clientReported:true,traceId:ctx.traceId,principalId:identity.id,principalType:identity.type,outcome,durationMs:row.durationMs,...(row.code?{code:row.code}:{}),...(row.stage?{stage:row.stage}:{}),count:1});
   }
   for(const event of groups.values())try{audit(event);}catch{/* telemetry is best-effort, not authorization */}
   if(!persist)return {accepted:rows.length};

@@ -1,8 +1,9 @@
 import {sha256} from './stream.mjs';
+import {storageProtocolConstants} from '../../contracts/public/iam-policy.mjs';
 
 // Immutable, ordered Piece Tree for persisted byte ranges. New content uses
 // decimal byte limits; legacy Blob IDs remain valid for existing revisions.
-export const TEXT_BLOCK_BYTES=512_000,MAX_BLOCK_BYTES=1_000_000;
+export const TEXT_BLOCK_BYTES=storageProtocolConstants.TEXT_BLOCK_BYTES,MAX_BLOCK_BYTES=storageProtocolConstants.MAX_BLOCK_BYTES;
 const fail=code=>Object.assign(Error(code),{code});
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);
@@ -209,4 +210,96 @@ export async function verifyBlockPayloads(manifest,load,{signal}={}){
  await verifyBlockTree(manifest);const seen=new Set();
  for(const piece of pieces(manifest.root)){signal?.throwIfAborted();const h=piece.head;if(seen.has(h.key))continue;seen.add(h.key);const blob=await load(h.key);if(!(blob instanceof Blob)||blob.size!==h.length||await sha256(await blob.arrayBuffer())!==h.hash)throw fail('HASH_MISMATCH');}
  return true;
+}
+// Persisted content-addressed node storage helpers (F06).
+// Stops dehydrating at already-persisted node hashes so editing 1 byte in a
+// 10,000-piece document writes O(log N) node records instead of megabytes.
+export const isNodeStub=v=>v?.schemaVersion===2&&v?.storage==='nodes';
+export async function dehydrateBlockTree(manifest,hasNode){
+ const stub={schemaVersion:2,storage:'nodes',size:manifest.size,type:manifest.type,rootHash:manifest.root?.hash??null};
+ const nodes=[],visited=new Set();
+ async function walk(n){
+  if(!n||visited.has(n.hash))return;
+  visited.add(n.hash);
+  if(hasNode&&await hasNode(n.hash))return;
+  nodes.push([n.hash,{color:n.color,head:n.head,offset:n.offset,length:n.length,bytes:n.bytes,hash:n.hash,leftHash:n.left?.hash??null,rightHash:n.right?.hash??null}]);
+  await walk(n.left);await walk(n.right);
+ }
+ await walk(manifest.root);
+ return {stub,nodes};
+}
+export async function hydrateBlockTree(stub,loadNode,nodeCache=new Map()){
+ if(!isNodeStub(stub))return stub;
+ async function buildNode(hash,depth=0){
+  if(hash===null)return null;
+  if(depth>64||!hex(hash))throw fail('INVALID_TREE');
+  const cached=nodeCache.get(hash);if(cached)return cached;
+  const raw=await loadNode(hash);if(!raw||raw.hash!==hash)throw fail('INVALID_TREE');
+  const left=await buildNode(raw.leftHash??null,depth+1),right=await buildNode(raw.rightHash??null,depth+1);
+  const h=raw.head;
+  const reconstructed={color:raw.color,head:freezeHead(h),offset:raw.offset,length:raw.length,bytes:raw.bytes,hash:raw.hash,left,right};
+  if(await nodeDigest(reconstructed)!==hash||await headDigest(h)!==h.headHash)throw fail('INVALID_TREE');
+  blackHeights.set(reconstructed,height(left)+(raw.color==='B'?1:0));Object.freeze(reconstructed);
+  if(nodeCache.size>=16384)nodeCache.delete(nodeCache.keys().next().value);
+  nodeCache.set(hash,reconstructed);
+  return reconstructed;
+ }
+ const root=await buildNode(stub.rootHash??null);
+ const manifest={schemaVersion:2,size:stub.size,type:stub.type,root};
+ if((root?.bytes??0)!==stub.size||root&&root.color!=='B')throw fail('INVALID_TREE');
+ return seal(manifest);
+}
+export async function readBlockTreeNodes(stub,loadNode,loadBlock,{start=0,end=stub.size,signal,expectedKey,metrics}={}){
+ if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>stub.size)throw fail('INVALID_RANGE');
+ if(expectedKey&&expectedKey.startsWith('tree:')){
+  const key='tree:'+await sha256(JSON.stringify(['cc-tree-v2',stub.size,stub.type,stub.rootHash??null]));
+  if(key!==expectedKey)throw fail('HASH_MISMATCH');
+ }
+ if(stub.rootHash===null){if(stub.size!==0)throw fail('INVALID_TREE');return new Blob([],{type:stub.type});}
+ if(start===end)return new Blob([],{type:stub.type});
+ const parts=[],loadedNodes=new Map();
+ async function getNode(hash){
+  if(hash===null)return null;
+  if(loadedNodes.has(hash))return loadedNodes.get(hash);
+  if(!hex(hash))throw fail('INVALID_TREE');
+  const raw=await loadNode(hash);if(!raw||raw.hash!==hash)throw fail('INVALID_TREE');
+  const synthetic={color:raw.color,head:raw.head,offset:raw.offset,length:raw.length,bytes:raw.bytes,left:raw.leftHash?{hash:raw.leftHash}:null,right:raw.rightHash?{hash:raw.rightHash}:null};
+  if(await nodeDigest(synthetic)!==hash)throw fail('INVALID_TREE');
+  loadedNodes.set(hash,raw);if(metrics)metrics.nodeReads=(metrics.nodeReads??0)+1;
+  return raw;
+ }
+ async function read(hash,base,depth=0){
+  if(!hash)return;if(depth>64)throw fail('INVALID_TREE');
+  signal?.throwIfAborted();
+  const n=await getNode(hash);
+  if(depth===0&&(n.color!=='B'||n.bytes!==stub.size))throw fail('INVALID_TREE');
+  if(base>=end||base+n.bytes<=start)return;
+  const left=await getNode(n.leftHash??null),right=await getNode(n.rightHash??null);
+  const leftBytes=left?.bytes??0,rightBytes=right?.bytes??0,pos=base+leftBytes;
+  if(n.bytes!==leftBytes+n.length+rightBytes)throw fail('INVALID_TREE');
+  if(n.color==='R'&&(left?.color==='R'||right?.color==='R'))throw fail('INVALID_TREE');
+  if(n.leftHash)await read(n.leftHash,base,depth+1);
+  if(pos<end&&pos+n.length>start){
+   const h=n.head;
+   if(h.schemaVersion!==2||!uuid(h.key)||h.valid!==true||h.dirty!==false||typeof h.resume!=='string'||!hex(h.hash)||!Number.isInteger(h.length)||h.length<1||h.length>MAX_BLOCK_BYTES||n.offset+n.length>h.length||await headDigest(h)!==h.headHash)throw fail('HASH_MISMATCH');
+   const blob=await loadBlock(h.key);if(!(blob instanceof Blob))throw fail('MISSING_DATA');
+   if(blob.size!==h.length||await sha256(await blob.arrayBuffer())!==h.hash)throw fail('HASH_MISMATCH');
+   parts.push(blob.slice(n.offset+Math.max(0,start-pos),n.offset+Math.min(n.length,end-pos)));
+  }
+  if(n.rightHash)await read(n.rightHash,pos+n.length,depth+1);
+ }
+ await read(stub.rootHash??null,0);
+ const blob=new Blob(parts,{type:stub.type});if(blob.size!==end-start)throw fail('INVALID_TREE');
+ return blob;
+}
+export async function collectBlockKeysNodes(stub,loadNode,target=new Set()){
+ const seen=new Set(),stack=stub.rootHash?[stub.rootHash]:[];
+ while(stack.length){
+  const hash=stack.pop();if(!hash||seen.has(hash))continue;seen.add(hash);
+  const raw=await loadNode(hash);if(!raw||raw.hash!==hash)throw fail('INVALID_TREE');
+  target.add(raw.head.key);
+  if(raw.leftHash)stack.push(raw.leftHash);
+  if(raw.rightHash)stack.push(raw.rightHash);
+ }
+ return target;
 }

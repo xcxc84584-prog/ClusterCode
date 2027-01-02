@@ -1,20 +1,15 @@
 import {iamPolicyFields,runtimePolicyFields,runtimePolicyDefaults} from '../../contracts/public/iam-policy.mjs';
 import {uuid} from '../../contracts/public/diagnosis-policy.mjs';
 import {fail,paginate,exactIds} from '../../contracts/primitives.mjs';
-const runtimeOwners={
- iamConcurrency:'iam',agentTokenDefaultSeconds:'iam',agentTokenMaxSeconds:'iam',agentTokenMaxActive:'iam',adminSessionSeconds:'iam',adminSessionMaxActive:'iam',jwksCacheMs:'iam',
- netConcurrency:'net',networkResponseBytes:'net',databaseConcurrency:'database',identityQueryTimeoutMs:'database',identityNodeMaxActive:'database',identityReplicaHealthMs:'database',identityReplicaMaxLagMs:'database',
- cleanupBatch:'task',cleanupRounds:'task',mcpConcurrency:'mcp',auditCompletionTimeoutMs:'diagnosis',diagnosisConcurrency:'diagnosis',diagnosisTimeoutMs:'diagnosis',diagnosisAdminConcurrency:'diagnosis',uiProgressDelayMs:'ui',localFlushMs:'storage',localSnapshotEvery:'storage',localStorageWarningPercent:'storage',controlPlanSeconds:'system',providerHealthMaxAgeMs:'net',providerProbeTimeoutMs:'net',observationSamplePermille:'net',observationRetentionDays:'database',observationWriteTimeoutMs:'database',observationWriteConcurrency:'database',identityBreakerFailures:'database',identityBreakerCooldownMs:'database',cleanupLeaseSeconds:'task',supplierMaxActive:'net',supplierBreakerFailures:'net',supplierBreakerCooldownMs:'net'
-};
 const baseResetTargets=[
  ...iamPolicyFields.map(f=>({id:'parameter.iam.policy.'+f.key.toLowerCase(),module:'iam',key:f.key,value:f.value,group:'iam'})),
- ...runtimePolicyFields.map(f=>({id:'parameter.runtime.edge.'+f.key.toLowerCase(),module:runtimeOwners[f.key]??'runtime',key:f.key,value:f.value,group:'runtime'})),
+ ...runtimePolicyFields.map(f=>({id:'parameter.runtime.edge.'+f.key.toLowerCase(),module:f.owner,key:f.key,value:f.value,group:'runtime'})),
  {id:'system.api.identity',module:'system',group:'identities'},
  {id:'net.provider.google.oauth',module:'net',group:'providers'}
 ];
 
 const status=(configured,enabled)=>configured===null?'unknown':!configured?'unconfigured':enabled?'enabled':'disabled';
-export function createGlobalControl({call,registry,providers,probe,networkMetrics=()=>[],stats,manifest,commands,effective}){
+export function createGlobalControl({call,registry,providers,probe,networkMetrics=()=>[],stats,topology=()=>null,manifest,commands,effective}){
  const resetTargets=[...baseResetTargets,...providers.list().filter(p=>p.capability.endsWith('.oauth')&&p.capability!=='google.oauth').map(p=>({id:'net.provider.'+p.capability,module:'net',group:'providers'}))];
  const byId=new Map(resetTargets.map(t=>[t.id,t]));
  const db=(op,args,ctx)=>call('database.control.'+op,args,ctx);
@@ -97,7 +92,7 @@ export function createGlobalControl({call,registry,providers,probe,networkMetric
   'diagnosis.iam.level.register':membership('memberregister',true),
   'diagnosis.iam.identity.get':membership('principal'),
   'diagnosis.iam.identity.set':membership('principalset',true),
-  'diagnosis.system.config.status':async(_a,ctx)=>{const desired=await state(ctx);registry.replaceState(desired);const applied=effective();return {desired,applied,convergence:applied.runtimeRevision===desired.runtimeRevision&&applied.apiRevision===desired.revision?'current-instance-current':'pending-refresh',scope:'current-instance-only'};},
+  'diagnosis.system.config.status':async(_a,ctx)=>{const desired=await state(ctx);registry.replaceState(desired);const applied=effective();const rawTopo=topology();const authorityTopology=rawTopo?{mode:rawTopo.mode,activePrimary:rawTopo.activePrimary??rawTopo.singlePointsOfFailure?.[0]??'db02-primary',horizontalScalingReady:Boolean(rawTopo.horizontalScalingReady),singlePointsOfFailure:rawTopo.singlePointsOfFailure??['db02-primary']}:{mode:'single-authority',activePrimary:'db02-primary',horizontalScalingReady:false,singlePointsOfFailure:['db02-primary']};return {desired,applied,convergence:applied.runtimeRevision===desired.runtimeRevision&&applied.apiRevision===desired.revision?'current-instance-current':'pending-refresh',scope:'current-instance-only',clientSyncMode:'eventual-poll-on-focus-online',nonResettable:['password.secret','local.indexeddb','local.folder'],authorityTopology};},
   'diagnosis.system.module.list':async(_a,ctx)=>{registry.replaceState(await state(ctx));return manifest({apiList:registry.list,commands,resetTargets,stats});},
   'diagnosis.api.identity.set':(a,ctx)=>identity(a,ctx,false),
   'diagnosis.api.identity.reset':(a,ctx)=>identity(a,ctx,true),
