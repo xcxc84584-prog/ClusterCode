@@ -71,27 +71,28 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
   if(body.legacy)await verifyLegacyBlobIds(body.legacy,async row=>{await onBlock();return physicalBlock(row,{body,pool},base);});
   return {blocks:required.length,files:body.docs.length};
  }
- async function create(kind='FULL',{includeDirty=false,automatic=false}={}){
+ async function create(kind='FULL',{includeDirty=false,automatic=false,onProgress=()=>{},expectedMount}={}){
   ensure();if(active)throw fail('BACKUP_BUSY');if(!['FULL','DIFF'].includes(kind))throw fail('INVALID_BACKUP_KIND');
   const id=crypto.randomUUID();let succeeded=false;
   active=(async()=>{
    let capture;
    try{
-    const mount=await mountState();if(mount.status!=='mounted')throw fail('MOUNT_REQUIRED');capture=await it.captureBackup({id,kind,includeDirty,automatic,mountId:mount.mountId??undefined,binding:mount.binding});
+    const mount=await mountState();if(mount.status!=='mounted')throw fail('MOUNT_REQUIRED');if(expectedMount&&(mount.mountId!==expectedMount.id||(mount.binding??null)!==expectedMount.binding))throw fail('MOUNT_CHANGED');capture=await it.captureBackup({id,kind,includeDirty,automatic,mountId:mount.mountId??undefined,binding:mount.binding});
     const {record,docs,dirty}=capture,base=record.base?await metadata(await it.getBackup(record.base)):null;
     if(base)await validate(base.body,base.pool,null,()=>it.touchBackup(id));const pool=await folder.openBackup(record.kind,id,{create:true,mountId:record.mountId}),values=[];if(record.binding!==undefined&&pool.binding!==record.binding)throw fail('MOUNT_CHANGED');
     for(const value of record.documentPins??record.pins){ensure();const ref=await documentRef(it,value);values.push({...ref,data:await it.get('values',value)});}
     const legacyCapture=capture.legacy?await prepareLegacyBackup(it,capture.legacy,base?.body.legacy):null;
     const required=requiredBlocks(values,legacyCapture?.blocks??[]),baseRows=new Map((base?.body.localBlocks??[]).map(row=>[row.key,row])),localBlocks=[];
+    let checked=0;onProgress({phase:'write',done:0,total:required.length});
     for(const row of required){
-     ensure();await it.touchBackup(id);const previous=baseRows.get(row.key);if(previous?.hash===row.hash&&previous.size===row.size)continue;
-     const data=legacyCapture?.localData?.get(row.key)??await it.readBlock(row.key);await verifyData(data,row);await retryBlockIO(()=>pool.write(row.key,data));await verifyData(await retryBlockIO(()=>pool.read(row.key)),row);localBlocks.push(row);
+     ensure();await it.touchBackup(id);const previous=baseRows.get(row.key);if(previous?.hash===row.hash&&previous.size===row.size){onProgress({phase:'write',done:++checked,total:required.length});continue;}
+     const data=legacyCapture?.localData?.get(row.key)??await it.readBlock(row.key);await verifyData(data,row);await retryBlockIO(()=>pool.write(row.key,data));await verifyData(await retryBlockIO(()=>pool.read(row.key)),row);localBlocks.push(row);onProgress({phase:'write',done:++checked,total:required.length});
     }
     const body={schemaVersion:2,owner:it.scope,id,kind:record.kind,base:record.base,time:record.time,counter:record.counter,scope:record.scope,docs,dirty,values,localBlocks,...(legacyCapture?{legacy:legacyCapture.legacy}:{})};
     const hash=await sha256(JSON.stringify(body)),json=new Blob([JSON.stringify({hash,body})],{type:'application/json'});
     await pool.write('manifest.json',json);const reread=JSON.parse(await (await pool.read('manifest.json')).text());
     if(reread.hash!==hash||await sha256(JSON.stringify(reread.body))!==hash)throw fail('BACKUP_HASH_MISMATCH');
-    await validate(reread.body,pool,base,()=>it.touchBackup(id));ensure();await it.touchBackup(id);
+    onProgress({phase:'verify'});await validate(reread.body,pool,base,()=>it.touchBackup(id));ensure();await it.touchBackup(id);
     const result=await it.publishBackup(id,{hash,bytes:localBlocks.reduce((n,r)=>n+r.size,0)+json.size,mountId:pool.mountId,files:docs.length,dirtyCount:dirty.length});
     succeeded=true;onEvent('backup.complete',{kind:record.kind,bytes:result.bytes});try{await cleanup();}catch{}return result;
    }catch(e){if(capture)await it.failBackup(id,e.code??e.message??e.name).catch(()=>{});onEvent('backup.failed',{code:e.code??e.name});throw e;}

@@ -59,31 +59,31 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  async function available(keys){
   return transact(['blockData','blockMeta'],'readonly',async s=>{const data=s('blockData'),meta=s('blockMeta');for(const key of keys){if(await request(data.getKey(key))!==undefined)continue;const row=await request(meta.get(key));if(!row?.location)return false;}return true;});
  }
- async function evict(bytes,{condition}={}){
+ async function evict(bytes,{condition,expectedMount,onProgress=()=>{},allowExhausted=false}={}){
   if(!Number.isSafeInteger(bytes)||bytes<0)throw Error('INVALID_CAPACITY');
   // Single connection serializes requests; other tabs recheck the oldest
   // remaining candidate and access generation in the publish transaction.
-  if(evictionJob){await evictionJob;return evict(bytes,{condition});}
+  if(evictionJob){await evictionJob;return evict(bytes,{condition,expectedMount,onProgress,allowExhausted});}
   evictionJob=(async()=>{
    let freed=0,moved=[],races=0;lastEviction={status:'running',requested:bytes,freed:0};
    try{
     while(freed<bytes){
      const candidates=ordered(await ledger()).filter(r=>!condition||condition(r));const row=candidates[0];
-     if(!row)throw Error('INSUFFICIENT_CACHE_DATA');if(!blockSource)throw Error('MOUNT_REQUIRED');
+     if(!row){if(allowExhausted)break;throw Error('INSUFFICIENT_CACHE_DATA');}if(expectedMount){const current=await get('metadata','local-folder');if(current?.id!==expectedMount.id||(current?.binding??null)!==expectedMount.binding)throw fail('MOUNT_CHANGED');}if(!blockSource)throw Error('MOUNT_REQUIRED');
      const data=await get('blockData',row.key);
      if(!(data instanceof Blob)){if(++races>12)throw Error('CACHE_CONFLICT');continue;}
      if(data.size!==row.size||await sha256(await data.arrayBuffer())!==row.hash)throw Error('HASH_MISMATCH');
      const location=await retryBlockIO(()=>blockSource.write(row,data));
-     if(!location?.mountId)throw Error('MOUNT_IDENTITY_MISMATCH');
+     if(!location?.mountId)throw Error('MOUNT_IDENTITY_MISMATCH');if(expectedMount&&(location.mountId!==expectedMount.id||(location.binding??null)!==expectedMount.binding))throw fail('MOUNT_CHANGED');
      const verified=await retryBlockIO(()=>blockSource.read({...row,location}));
      if(!(verified instanceof Blob)||verified.size!==row.size||await sha256(await verified.arrayBuffer())!==row.hash)throw Error('HASH_MISMATCH');
      const published=await transact(['blockData','blockMeta','metadata'],'readwrite',async s=>{
-      if(location.binding!==undefined){const mount=await request(s('metadata').get('local-folder'));if(mount?.id!==location.mountId||(mount?.binding??null)!==location.binding)throw fail('MOUNT_CHANGED');}
+      if(location.binding!==undefined||expectedMount){const mount=await request(s('metadata').get('local-folder'));if(mount?.id!==location.mountId||(mount?.binding??null)!==(location.binding??null))throw fail('MOUNT_CHANGED');}
       const os=s('blockMeta'),rows=await request(os.getAll()),first=ordered(rows).find(r=>!condition||condition(r)),current=await request(os.get(row.key));
       if(first?.key!==row.key||current.at!==row.at||current.hits!==row.hits||current.hash!==row.hash||current.location||await request(s('blockData').getKey(row.key))===undefined)return false;
       const {binding:_,...physical}=location;os.put({...current,location:physical},row.key);s('blockData').delete(row.key);return true;
      });
-     if(!published){if(++races>12)throw Error('CACHE_CONFLICT');continue;}races=0;freed+=row.size;moved.push(row.key);lastEviction={status:'running',requested:bytes,freed};
+     if(!published){if(++races>12)throw Error('CACHE_CONFLICT');continue;}races=0;freed+=row.size;moved.push(row.key);lastEviction={status:'running',requested:bytes,freed};try{onProgress({done:freed,total:bytes});}catch{}
     }
     return lastEviction={status:'complete',requested:bytes,freed,moved};
    }catch(e){lastEviction={status:'blocked',requested:bytes,freed,moved,code:e.code??e.message??e.name};throw e;}
@@ -171,6 +171,8 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
  resolve({
   scope,close:()=>db.close(),
   setBlockSource:source=>{blockSource=source;},cacheStatus,setCapacity,cleanIdle,evict,
+  async planTransfer(){return ordered(await ledger()).map(({key,size})=>({key,size}));},
+  async transferResident(expectedMount,plan,onProgress){const keys=new Set(plan.map(r=>r.key)),total=plan.reduce((n,r)=>n+r.size,0);onProgress?.({done:0,total});return evict(total,{expectedMount,onProgress,condition:r=>keys.has(r.key),allowExhausted:true});},
   getMount:()=>get('metadata','local-folder'),
   getMountFault:()=>get('metadata','local-folder-fault'),
   async mountRefs(id){return transact(['blockMeta','backups'],'readonly',async s=>({

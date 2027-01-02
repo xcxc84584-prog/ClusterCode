@@ -61,16 +61,31 @@
 #account-local-folder summary .icon svg{transition:transform var(--motion-normal) var(--motion-ease)}
 #account-local-folder[open] summary .icon svg{transform:rotate(180deg)}
 .account-folder-body{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
-.account-folder-body>.row{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:6px}
+.account-folder-body>.account-folder-line{display:flex;position:relative;align-items:center;gap:6px;min-height:62px;overflow:hidden}
+.account-folder-base{min-width:0;display:flex;flex:1;align-items:center;gap:8px;transition:opacity .2s}
+.account-folder-base>.icon{flex:none}
 .account-folder-text{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
-.account-folder-actions{display:flex;gap:3px;flex-shrink:0;align-items:center}
 .account-folder-text>*{min-width:0;max-width:100%}
-.account-folder-text strong{font-size:14px;font-weight:500}
+.account-folder-text strong{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .account-folder-text span{display:block}
-#account-folder-button:disabled,#account-unmount-button:disabled{opacity:.55}
-#account-unmount-button[hidden]{display:none}
-.account-folder-text strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@media(max-width:360px){.account-folder-body>.row{gap:4px}.account-folder-actions{gap:2px}.account-folder-actions .iconbtn{width:28px;height:32px}}
+.account-folder-line>.iconbtn,.account-folder-base>.iconbtn{flex:none}
+.account-folder-strip{position:absolute;inset:0 42px 0 0;display:flex;align-items:center;gap:3px;clip-path:inset(0 0 0 100%);opacity:0;pointer-events:none;visibility:hidden;transition:clip-path .28s ease,opacity .22s,visibility .28s}
+.account-folder-line.expanded .account-folder-strip{visibility:visible;opacity:1;clip-path:inset(0);pointer-events:auto}
+.account-folder-line.expanded .account-folder-base{opacity:0;pointer-events:none}
+.account-folder-strip button{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:4px;padding:8px 3px;white-space:nowrap;font-size:12px;min-height:36px}
+.account-folder-strip button .icon,.account-folder-strip button .icon svg{width:16px;height:16px;flex:none}
+.account-folder-strip button span.ellipsis{min-width:0}
+.account-folder-notice{display:grid;grid-template-rows:0fr;transition:grid-template-rows .24s ease}
+.account-folder-notice.shown{grid-template-rows:1fr}
+.account-folder-notice-inner{min-height:0;overflow:hidden}
+.account-folder-feedback:not(:empty){margin-top:8px;padding-top:12px;border-top:1px solid var(--line);line-height:1.6;overflow-wrap:anywhere}
+.account-folder-maintenance{justify-content:flex-end;gap:5px;margin-top:6px}
+.account-folder-maintenance[hidden],#account-unmount-button[hidden]{display:none}
+.account-sync-status{gap:8px}
+.account-sync-progress{display:block;width:100%;height:5px;margin:7px 0;background:var(--line);accent-color:var(--accent);border:0;border-radius:8px;overflow:hidden}
+#account-folder-button:disabled,#account-folder-toggle:disabled,#account-unmount-button:disabled{opacity:.55}
+@media(max-width:360px){.account-folder-line>.iconbtn,.account-folder-base>.iconbtn{width:28px;height:32px}.account-folder-strip{right:34px;gap:2px}.account-folder-strip button{font-size:11px;gap:2px;padding-inline:2px}.account-folder-strip button .icon,.account-folder-strip button .icon svg{width:14px;height:14px}}
+@media(prefers-reduced-motion:reduce){.account-folder-base,.account-folder-strip,.account-folder-notice{transition:none}}
 .account-local-quota{margin:12px 0 6px}
 .storage-permission-dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;width:min(360px,calc(100% - 32px));padding:22px;box-shadow:0 10px 40px #0004}
 .storage-permission-dialog::backdrop{background:#0008}

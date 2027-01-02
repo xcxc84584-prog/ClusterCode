@@ -167,10 +167,19 @@ const branchWords={
  es:['Ramas de versión','Buscar archivos principales y secundarios','No hay archivos coincidentes'],
  hi:['दस्तावेज़ संस्करण शाखाएँ','मुख्य/उपफ़ाइलें खोजें','कोई मेल खाती फ़ाइल नहीं']
 };
+const storageActionKeys=['storageActions','storageVerify','storageSync','storageMove','storageConfirmSync','storageConfirmMove','storagePrepare','storageWrite','storageValidate','storageEvict','storageComplete','storageFailed','storageManage'];
+const storageActionWords={
+ 'zh-TW':['操作','驗證','一般同步','轉移同步','將未提交資料保存至本地掛載資料夾（含待提交工作）。再次點擊「一般同步」確認。','建立完整備份並驗證後，轉移受管理資料區塊以釋放 IndexedDB 空間；保留索引、歷史與未完成工作。再次點擊「轉移同步」確認。','準備中','寫入／讀取資料','完整性驗證','清理 IndexedDB','完成','操作失敗','資料夾管理'],
+ en:['Actions','Verify','Sync','Transfer','Save pending data and work to the mounted folder. Select Sync again to confirm.','Create and verify a full backup, then relocate managed data blocks out of IndexedDB; retain indexes, history and pending work. Select Transfer again to confirm.','Preparing','Writing / reading data','Verifying integrity','Releasing IndexedDB space','Complete','Operation failed','Folder management'],
+ fr:['Actions','Vérifier','Synchroniser','Transférer','Enregistrer les données et travaux en attente dans le dossier monté. Appuyer à nouveau pour confirmer.','Créer et vérifier une copie complète, puis déplacer les blocs hors d’IndexedDB ; conserver index, historique et travail en attente. Appuyer à nouveau pour confirmer.','Préparation','Lecture / écriture','Vérification de l’intégrité','Libération d’IndexedDB','Terminé','Échec','Gestion du dossier'],
+ ja:['操作','検証','通常同期','移行同期','保留中のデータと作業を接続フォルダーに保存します。再度通常同期を押して確認します。','完全バックアップを検証して管理ブロックを移行します。索引・履歴・保留作業は保持されます。再度移行同期を押して確認します。','準備中','読み書き中','整合性を検証','IndexedDB の容量解放','完了','操作に失敗','フォルダー管理'],
+ es:['Acciones','Verificar','Sincronizar','Transferir','Guardar los datos y el trabajo pendientes en la carpeta montada. Pulsa de nuevo para confirmar.','Crear y verificar una copia completa y trasladar los bloques de IndexedDB; conservar índices, historial y trabajo pendiente. Pulsa de nuevo para confirmar.','Preparando','Lectura / escritura','Verificando integridad','Liberando espacio de IndexedDB','Completado','Error de operación','Gestión de carpeta'],
+ hi:['कार्रवाई','सत्यापित करें','सिंक','स्थानांतरण','लंबित डेटा और कार्य को माउंट किए गए फ़ोल्डर में सहेजें। पुष्टि के लिए फिर दबाएँ।','पूर्ण बैकअप सत्यापित करके IndexedDB से प्रबंधित ब्लॉक स्थानांतरित करें; इंडेक्स, इतिहास और लंबित कार्य सुरक्षित रखें। पुष्टि के लिए फिर दबाएँ।','तैयारी','डेटा पढ़ना / लिखना','अखंडता सत्यापन','IndexedDB स्थान खाली करना','पूर्ण','कार्रवाई विफल','फ़ोल्डर प्रबंधन']
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[recoveryWords,recoveryKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys],[branchWords,branchKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[recoveryWords,recoveryKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys],[branchWords,branchKeys],[storageActionWords,storageActionKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

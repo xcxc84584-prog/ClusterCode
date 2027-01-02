@@ -1130,7 +1130,7 @@ export function mountApp({
         if(epoch!==storageEpoch)return;
         if(state==='WRITING')storageJob??=inlineProgress.start(t('loading'));
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
-      },onEvent:(event,details)=>logger.emit(event,{},details),onMountChange:()=>{if(epoch===storageEpoch)accountData.refreshMount();}});
+      },onEvent:(event,details)=>logger.emit(event,{},details),onMountChange:()=>{if(epoch===storageEpoch)accountData.refreshMount();},onSyncChange:()=>{if(epoch===storageEpoch)accountData.refreshMount();}});
       const recovered=await model.hydrateIndex();let initialId=recovered.agents[0]?.id??null,firstRoom,missingRoom=null;
       try{firstRoom=await model.hydrateRoom(initialId);}catch(error){
         // An unavailable external attachment must not lock out account settings
