@@ -1135,7 +1135,7 @@ export function mountApp({
       try{firstRoom=await model.hydrateRoom(initialId);}catch(error){
         // An unavailable external attachment must not lock out account settings
         // or overwrite the unloaded room. Keep its index and open a fresh room.
-        if(!['MOUNT_REQUIRED','MOUNT_PERMISSION_REQUIRED','MOUNT_DATA_MISSING','MOUNT_CHANGED','MOUNT_IDENTITY_MISMATCH','HASH_MISMATCH','NotFoundError','TypeMismatchError'].includes(typeof error.code==='string'?error.code:error.name))throw error;
+        if(!['MOUNT_REQUIRED','MOUNT_PERMISSION_REQUIRED','MOUNT_DATA_MISSING','MOUNT_SOURCE_REQUIRED','MOUNT_SOURCE_DAMAGED','MOUNT_CHANGED','MOUNT_IDENTITY_MISMATCH','HASH_MISMATCH','NotFoundError','TypeMismatchError'].includes(typeof error.code==='string'?error.code:error.name))throw error;
         missingRoom=typeof error.code==='string'?error.code:error.name;initialId=null;
         if(!recovered.roomIndex.has(null))firstRoom={messages:new Map(),drafts:[]};
       }

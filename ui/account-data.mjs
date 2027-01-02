@@ -150,7 +150,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     else if(job?.status==='complete')feedback.textContent=t(storageActions.find(([op])=>op===job.op)?.[2]??'storageActions')+' · '+t('storageComplete')+(Number.isFinite(job.freed)?' · '+bytes(job.freed):'');
     else if(job?.status==='failed'){
       const hint={MOUNT_SOURCE_REQUIRED:'storageSourceRequired',MOUNT_SOURCE_DAMAGED:'storageSourceDamaged',MOUNT_BUSY:'storageMountRetry',MOUNT_PERMISSION_REQUIRED:'mountRecoverText',MOUNT_REQUIRED:'mountUnmounted',BACKUP_CATALOG_REQUIRED:'rebuildBackupCatalog'}[job.code];
-      feedback.textContent=t('storageFailed')+' · '+job.code+(hint?' · '+t(hint):'')+(job.sourceId?' · ClusterCode-'+job.sourceId:'');
+      feedback.textContent=(job.sourceId&&value?.status==='mounted'?t('storageMountHealthy'):t('storageFailed'))+' · '+job.code+(hint?' · '+t(hint):'')+(job.sourceId?' · ClusterCode-'+job.sourceId:'');
     }
     else feedback.textContent='';
     notice.classList.toggle('shown',!!feedback.textContent||running||!maintenance.hidden);

@@ -501,6 +501,31 @@ with sync_playwright() as pw:
         return true;
       }finally{folder.close();tx.close();}
     }""")
+    # Fresh write destination after a transfer: previous authorized parent is
+    # still a readable source. Transfer to the new folder updates actual LRF
+    # references, not just the backup catalog.
+    assert folder_page.evaluate("""async()=>{
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      const scope='rebind-fresh-'+crypto.randomUUID(),root=await navigator.storage.getDirectory(),a=await root.getDirectoryHandle(scope+'-a',{create:true}),b=await root.getDirectoryHandle(scope+'-b',{create:true});
+      let selected=a;window.showDirectoryPicker=async()=>selected;
+      const m=await createLocalStorageModel(scope),tx=await openIndexTrans(scope);
+      try{
+       const path='cluster/local/documents/old.md',old=await m.folder.mount();
+       await m.documents.create(path,'source survives relocation');
+       await m.storageSync.run('move',{confirm:true});
+       selected=b;const next=await m.folder.mount();
+       if(next.mountId===old.mountId||next.status!=='mounted'||m.storageSync.status().status!=='idle')throw Error('new target not mounted independently');
+       if((await m.documents.readWindow(path)).text!=='source survives relocation')throw Error('old authorized source unreachable');
+       const result=await m.storageSync.run('move',{confirm:true});
+       if(!result.rebound.moved||(await tx.mountRefs(old.mountId)).blocks.length)throw Error('external block location not transferred');
+       await root.removeEntry(scope+'-a',{recursive:true});
+       if((await m.documents.readWindow(path)).text!=='source survives relocation')throw Error('old source still required after verified transfer');
+       await m.documents.create('cluster/local/documents/new.md','new data');
+       if((await m.storageSync.run('sync',{confirm:true})).backup.status!=='VALID')throw Error('new data backup failed');
+       return true;
+      }finally{await m.close();tx.close();await root.removeEntry(scope+'-b',{recursive:true});}
+    }""")
     folder_context.close()
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")

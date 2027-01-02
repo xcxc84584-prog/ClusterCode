@@ -88,8 +88,22 @@ test('local storage verify, sync and transfer are background jobs with verified 
   await tx.setMount(id,{id:nextId,binding:nextBinding,owner:scope,directory:nextName},{binding});
   const afterRebind=(await model.storageSync.run('sync',{confirm:true})).backup;assert.equal(afterRebind.mountId,nextId);assert.equal(afterRebind.kind,'FULL');assert.equal((await model.backup.verify(afterRebind.id)).integrity,'PASS');
   root.dirs.delete(name);
-  await assert.rejects(model.storageSync.run('verify'),{code:'MOUNT_SOURCE_REQUIRED',sourceId:id});assert.equal(model.storageSync.status().sourceId,id);
+  // A verified copy on the new mount can supply bytes after the old physical
+  // source is gone; Transfer then rehomes the external references themselves.
+  assert.equal((await model.storageSync.run('verify')).integrity,'PASS');
+  const rehome=await model.storageSync.run('move',{confirm:true});assert.ok(rehome.rebound.moved>0);
+  assert.equal((await tx.mountRefs(id)).blocks.length,0);assert.ok((await tx.mountRefs(nextId)).blocks.length>0);
+  assert.equal((await model.documents.readWindow(path,doc.member)).text,'pending');
   assert.equal(model.folder.status().status,'mounted');assert.equal((await tx.getMount()).id,nextId);
+  const freshId=crypto.randomUUID(),freshBinding=crypto.randomUUID(),freshName='ClusterCode-'+freshId;
+  const freshDir=await root.getDirectoryHandle(freshName,{create:true});freshDir.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id:freshId,owner:scope})]));
+  await tx.setMount(nextId,{id:freshId,binding:freshBinding,owner:scope,directory:freshName},{binding:nextBinding});
+  root.dirs.delete(nextName);await model.folder.check();assert.equal(model.storageSync.status().status,'idle');
+  await assert.rejects(model.storageSync.run('sync',{confirm:true}),{code:'MOUNT_SOURCE_REQUIRED',sourceId:nextId});
+  assert.equal(model.folder.status().status,'mounted');
+  const fresh='cluster/local/documents/fresh.txt';await model.documents.create(fresh,'new data');
+  assert.equal((await model.documents.readWindow(fresh)).text,'new data');
+  root.dirs.set(nextName,nextDir);
   root.dirs.set(name,app);
   permission='denied';await assert.rejects(model.storageSync.run('sync',{confirm:true}),/MOUNT_REQUIRED|MOUNT_PERMISSION_REQUIRED/);assert.equal(model.storageSync.status().status,'failed');
  }finally{tx.close();await model.close();}
