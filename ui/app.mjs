@@ -814,7 +814,7 @@ export function mountApp({
     if(!file.file&&file.lazyBlobKey){const model=localStorageModel;if(!model?.loadAttachmentBlob)throw Error('STORAGE_UNAVAILABLE');return model.loadAttachmentBlob(file);}
     return file.file;
   }
-  async function downloadAttachment(file){const epoch=storageEpoch;try{const blob=await attachmentBlob(file);if(epoch===storageEpoch)downloadLocal(blob,file.name);}catch{if(epoch===storageEpoch)toast(t('batchFailed'));}}
+  async function downloadAttachment(file){const epoch=storageEpoch,job=inlineProgress.start(t('downloadMessage'));try{const blob=await attachmentBlob(file);if(epoch===storageEpoch)downloadLocal(blob,file.name);}catch{if(epoch===storageEpoch)toast(t('batchFailed'));}finally{job.finish();}}
   function findAttachment(id){return draftFiles().find(f=>f.id===id)||rooms.file(agentId,id)}
   function fileTarget(id){
     const room=agentId,messageId=rooms.attachmentOwner(room,id),file=findAttachment(id);
@@ -970,11 +970,12 @@ export function mountApp({
   const loader=createLoader();
   const globalConfig=createPublicConfig({enabled:authEnabled});globalConfig.start();
   const inlineProgress=createInlineProgress(globalThis.document?.getElementById?.('workspaceProgress'),{delayMs:()=>globalConfig.snapshot().uiProgressDelayMs});
-  const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,onChange:(old,next)=>{
+  let lastAuthPhase=null;
+  const auth=createAuthUI({enabled:authEnabled,locale:()=>lang,loader,offlineMaxHours:()=>globalConfig.snapshot().offlineUnlockMaxHours,onChange:(old,next)=>{
     // Account boundary still requires isolation. Membership/display updates
     // for the same principal must not wipe local draft/attachments.
     if(!next||old.id!==next.id||old.type!==next.type&&(old.type==='blacklist'||next.type==='blacklist')){
-      ++storageEpoch;++navigationEpoch;persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
+      ++storageEpoch;++navigationEpoch;persistedRooms=new Map();loadedRooms=new Set();roomLoads=new Map();roomWindows=new Map();storageReady=!persist;storageError=null;externalChange=false;storageJob?.finish();storageJob=null;
       const previous=localStorageModel;localStorageModel=null;accountData.closeRecovery();
       if(previous){
         const closing=previous.close();retiredStorage.set(old.id,{model:previous,closing});
@@ -984,8 +985,13 @@ export function mountApp({
       UI.close();$('#settingsDialog').replaceChildren();$('#agentCardPopup').replaceChildren();$('#agentCardPopup').hidden=true;releasePreviews();destroyLibrary();messageList?.dispose();messageList=null;
       agents=createAgentIndex([],{onChange:agentChanged});rooms=createRoomStore({onChange:roomChanged});agentId=null;work='chat';cardUI.close();render();
     }else if(old.type!==next.type)composer();
-  },onState:()=>{attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();}});
-  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readLocal:()=>localStorageModel});
+  },onState:()=>{
+    const phase=auth.state().phase;
+    if(phase==='offline-unlocked'&&lastAuthPhase!=='offline-unlocked')logger.emit('auth.offline.unlocked');
+    lastAuthPhase=phase;
+    attachTelemetry();accountData.refresh();if(bootSettled&&!localStorageModel&&auth.getIdentity())void initializeStorage();
+  }});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readLocal:()=>localStorageModel,progress:inlineProgress});
   function menu() {
     UI.modal(UI.item('language', t('language'), 'language') +
       UI.item('palette', L(7), 'palette') + UI.item('visitor', t('accountData'), 'accountData') + auth.markup(), true,'settings-menu');
@@ -993,7 +999,7 @@ export function mountApp({
   const actions = {
     retryStorage:()=>{void retryRetired();if(localStorageModel)void localStorageModel.retry().catch(()=>{});else void initializeStorage();},
     accountData:()=>{UI.close();cardUI.close();accountData.open();},
-    account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),
+    account:auth.show,authGoogle:()=>void auth.action('authGoogle'),authVisitor:()=>void auth.action('authVisitor'),authLogout:()=>void auth.action('authLogout'),authRetry:()=>void auth.action('authRetry'),authOffline:()=>void auth.action('authOffline'),
     close: UI.close,
     agentCard: cardUI.action,
     agentDelete:id=>{if(!agents.get(id))return;UI.close();const epoch=storageEpoch;void removeAgent(id).then(ok=>{if(ok&&epoch===storageEpoch)restoreCurrent();});},
@@ -1122,8 +1128,7 @@ export function mountApp({
   const attachTelemetry=()=>{
     if(!authEnabled)return;
     const identity=auth.getIdentity(),phase=auth.state().phase;
-    if(phase==='checking'){if(sinkPrincipal!==null){logger.setSink(null);sinkPrincipal=null;}return;}
-    if(!identity||auth.isBlocked()){if(sinkPrincipal!==null){logger.setSink(null);sinkPrincipal=null;}return;}
+    if(phase!=='verified'||!identity||auth.isBlocked()){if(sinkPrincipal!==null){logger.setSink(null);sinkPrincipal=null;}return;}
     if(sinkPrincipal!==identity.id||logger.stats().sinkErrors!==sinkErrors){sinkPrincipal=identity.id;sinkErrors=logger.stats().sinkErrors;logger.setSink(createTelemetrySink());}
   };
   let lastIdentityCheck=Date.now(),lastTouch=lastIdentityCheck;

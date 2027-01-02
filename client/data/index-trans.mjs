@@ -307,6 +307,27 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   async sameHashBlocks(hash,size){return (await ledger()).filter(r=>r.hash===hash&&r.size===size).map(r=>r.key);},
   async recordRecovery(record){return transact(['metadata'],'readwrite',s=>{s('metadata').put(record,'recovery:'+record.id);});},
   async recoveryLogs(){return transact(['metadata'],'readonly',s=>request(s('metadata').getAll(IDBKeyRange.bound('recovery:','recovery:\uffff'))));},
+  async recoveryEvidenceStatus(){
+   return transact(['metadata'],'readonly',s=>new Promise((ok,no)=>{
+    let count=0,bytes=0,oldestAt=null;
+    const r=s('metadata').openCursor(IDBKeyRange.bound('recovery-evidence:','recovery-evidence:\uffff'));
+    r.onerror=()=>no(r.error);
+    r.onsuccess=()=>{const c=r.result;if(!c){ok({count,bytes,oldestAt});return;}const v=c.value;count++;bytes+=Number.isSafeInteger(v?.bytes)&&v.bytes>=0?v.bytes:(v?.data?.size??0);const t=Number.isFinite(v?.createdAt)?v.createdAt:0;oldestAt=oldestAt===null?t:Math.min(oldestAt,t);c.continue();};
+   }));
+  },
+  async cleanRecoveryEvidence({maxAgeDays=30,confirm=false,now=Date.now()}={}){
+   const cutoff=now-Math.max(1,maxAgeDays)*86_400_000;
+   return transact(['metadata'],confirm?'readwrite':'readonly',async s=>{
+    const os=s('metadata'),range=IDBKeyRange.bound('recovery-evidence:','recovery-evidence:\uffff');
+    const expired=[];let bytes=0;
+    await new Promise((ok,no)=>{
+     const r=os.openCursor(range);r.onerror=()=>no(r.error);
+     r.onsuccess=()=>{const c=r.result;if(!c){ok();return;}const v=c.value,t=Number.isFinite(v?.createdAt)?v.createdAt:0;if(t<=cutoff){expired.push(c.primaryKey);bytes+=Number.isSafeInteger(v?.bytes)&&v.bytes>=0?v.bytes:(v?.data?.size??0);}c.continue();};
+    });
+    if(confirm)for(const key of expired)os.delete(key);
+    return {confirmed:confirm,count:expired.length,bytes,cutoff};
+   });
+  },
   async repairBlock(expected,row,data,id){
    if(!(data instanceof Blob)||data.size!==row.size||await sha256(await data.arrayBuffer())!==row.hash)throw Error('HASH_MISMATCH');
    const existing=await get('blockData',row.key);if(!existing)await ensureSpace(row.size);

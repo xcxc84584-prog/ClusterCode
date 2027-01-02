@@ -14,7 +14,7 @@ import {taskContracts} from '../contracts/public/task-apis.mjs';
 import {createCleanupTask} from '../modules/task/cleanup.mjs';
 import {createRuntimeCore} from './core.mjs';
 import {identityHandler} from '../modules/database/identity-capability.mjs';
-import {runtimePolicyDefaults as defaults,runtimePolicyFields} from '../contracts/public/iam-policy.mjs';
+import {runtimePolicyDefaults as defaults,runtimePolicyFields,publicRuntimePolicyFields} from '../contracts/public/iam-policy.mjs';
 import {iamContracts} from '../contracts/public/iam-apis.mjs';
 import {createNetwork} from '../modules/net/transport.mjs';
 import {createIam} from '../modules/iam/service.mjs';
@@ -80,7 +80,7 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
   const cleanup=(args,ctx)=>createCleanupTask({call:invoke,rounds:effective.cleanupRounds,batch:effective.cleanupBatch,leaseSeconds:effective.cleanupLeaseSeconds})(args,ctx);
   for(const c of taskContracts)registry.register(c,c.id.startsWith('database.task.')?dbObserved(c.id):c.id==='task.cleanup.run'?cleanup:(args,ctx)=>invoke('database.task.status',args,ctx));
   for(const c of runtimePolicyContracts){
-    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{const p=await invoke('database.runtime.get',{},ctx);return {revision:p.revision,uiProgressDelayMs:p.values.uiProgressDelayMs,localFlushMs:p.values.localFlushMs,localSnapshotEvery:p.values.localSnapshotEvery,localStorageWarningPercent:p.values.localStorageWarningPercent,localRoomCacheLimit:p.values.localRoomCacheLimit};}:dbObserved(c.id);
+    const handler=c.id==='iam.config.get'?async(_a,ctx)=>{const p=await invoke('database.runtime.get',{},ctx);return Object.fromEntries([['revision',p.revision],...publicRuntimePolicyFields.map(f=>[f.key,p.values[f.key]])]);}:dbObserved(c.id);
     registry.register(c,c.id==='database.runtime.configure'&&handler?async(args,ctx)=>{const v=await handler(args,ctx);refreshEpoch++;refreshAt=0;try{applyPolicy(v);}catch{try{audit?.({event:'runtime.policy.refresh',traceId:ctx.traceId,outcome:'failed',code:'POLICY_UNAVAILABLE'});}catch{}}return v;}:handler);
   }
   for(const c of controlContracts){
@@ -140,7 +140,8 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
   // pending queue. Successful samples are probabilistic; failures always qualify.
   async function flushObservations(traceId,rows){
     if(!rows.length)return;
-    if(writeActive>=effective.observationWriteConcurrency){try{audit?.({event:'observation.write.dropped',outcome:'rejected',code:'BACKPRESSURE',traceId});}catch{}return;}
+    const cap=Math.max(1,Math.min(effective.observationWriteConcurrency,Math.floor(effective.identityNodeMaxActive*0.25)));
+    if(writeActive>=cap){try{audit?.({event:'observation.write.dropped',outcome:'rejected',code:'BACKPRESSURE',traceId});}catch{}return;}
     writeActive++;
     try{const timeout=effective.observationWriteTimeoutMs;await appendObservation({traceId,kind:'provider',rows},{traceId,signal:AbortSignal.timeout(timeout),deadlineAt:Date.now()+timeout});}
     catch{try{audit?.({event:'observation.write.failed',outcome:'failed',code:'OBSERVATION_UNAVAILABLE',traceId});}catch{}}
@@ -158,5 +159,5 @@ export function createIamRuntime({store,origin,google,passwordHash,passwordProvi
     try{return await (edge?providerManifest.observe('edge.runtime',run,ctx,value=>value.status>=500?'failed':value.status>=400?'rejected':'ok'):run());}
     finally{sealed=true;if(rows.length){const pending=flushObservations(traceId,rows);if(waitUntil){try{waitUntil(pending);}catch{await pending;}}else await pending;}}
   },
-    async invokeExtension(principal,id,args,ctx={}){if(principal?.role==='blacklist'||principal?.type==='blacklist')throw Object.assign(Error('Blocked principal'),{code:'PERMISSION_DENIED'});if(sharedControl)registry.replaceState(await readControl(ctx));return registry.invokeExtension(principal,id,args,ctx);},async runScheduled(){await refreshPolicy();return invoke('task.cleanup.run',{});},invoke,stats:fabric.stats};
+    async invokeExtension(principal,id,args,ctx={}){if(principal?.role==='blacklist'||principal?.type==='blacklist')throw Object.assign(Error('Blocked principal'),{code:'PERMISSION_DENIED'});if(sharedControl)registry.replaceState(await readControl(ctx));return registry.invokeExtension(principal,id,args,ctx);},async runScheduled(){await refreshPolicy();return invoke('task.cleanup.run',{});},invoke,stats:fabric.stats,observationStats:()=>store.observationStats?.()??null};
 }

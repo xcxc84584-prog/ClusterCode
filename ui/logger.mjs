@@ -1,46 +1,19 @@
-// Version 1 of the local UI event catalog. String fields are closed enums.
+import {uiEventRegistry,safeEventCode,safeEventStage} from '../contracts/public/ui-telemetry.mjs';
+// Version 2 of the local UI event catalog, derived from the single uiEventRegistry.
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const boolean = value => typeof value === 'boolean';
 const oneOf = (...values) => value => values.includes(value);
 const outcomeValue = oneOf('ok', 'failed', 'cancelled', 'rejected');
-const specs = {
-  'ui.init': ['app', 'info', {}],
-  'ui.view.changed': ['app', 'info', {viewType:oneOf('chat', 'editor', 'module', 'images', 'documents', 'favorites')}],
-  'ui.sidebar.toggled': ['layout', 'info', {opened:boolean}],
-  'ui.sheet.resized': ['layout', 'info', {opened:boolean, height:count}],
-  'ui.theme.changed': ['app', 'info', {kind:oneOf('palette','style'), option:oneOf('0','1','2','3','4','5','6','7','8','custom')}],
-  'ui.language.changed': ['app', 'info', {language:oneOf('zh-TW', 'en', 'fr', 'ja', 'es', 'hi')}],
-  'agent.removed': ['agent', 'info', {count}],
-  'agent.renamed': ['agent', 'info', {}],
-  'agent.mode.changed': ['agent', 'info', {enabled:boolean}],
-  'agent.status.changed': ['agent', 'debug', {count}],
-  'chat.download.started': ['chat', 'info', {count}],
-  'chat.download.finished': ['chat', 'info', {count}],
-  'chat.created': ['chat', 'info', {}],
-  'chat.local_message.added': ['chat', 'info', {count}],
-  'chat.history.deleted': ['chat', 'info', {count}],
-  'binding.created': ['binding', 'info', {bindingType:oneOf('API Key','MCP','CLI')}],
-  'binding.removed': ['binding', 'info', {bindingType:oneOf('API Key','MCP','CLI')}],
-  'attachment.added': ['attachments', 'info', {count, bytes:count}],
-  'attachment.updated': ['attachments', 'info', {count}],
-  'attachment.removed': ['attachments', 'info', {count}],
-  'attachment.collection.opened':['attachments','info',{count}],
-  'image.document.opened':['attachments','info',{}],
-  'markdown.document.opened':['markdown','info',{}],
-  'markdown.render.failed':['markdown','error',{}],
-  'storage.read':['storage','info',{}],
-  'version.snapshot':['version','info',{}],
-  'version.branch':['version','info',{}],
-  'version.verify':['version','info',{}],
-  'storage.commit':['storage','info',{}],
-  'version.restore':['version','info',{}],
-  'ui.runtime.error': ['runtime', 'error', {source:oneOf('error','unhandledrejection')}]
-};
+const compileField = spec => spec === 'count' ? count : spec === 'boolean' ? boolean : oneOf(...spec.enum);
+const specs = Object.fromEntries(Object.entries(uiEventRegistry).map(([id, def]) => [
+  id,
+  [def.module, def.level, Object.fromEntries(Object.entries(def.fields).map(([k, v]) => [k, compileField(v)]))]
+]));
 export const logEvents = Object.freeze(Object.keys(specs));
 
 /**
  * @typedef {{write(batch: ReadonlyArray<Readonly<object>>): void | Promise<void>}} LogSink
- * @typedef {{queued:number,inFlight:number,emitted:number,delivered:number,dropped:number,sinkErrors:number}} LogStats
+ * @typedef {{queued:number,inFlight:number,emitted:number,delivered:number,dropped:number,unregistered:number,missingCode:number,sinkErrors:number}} LogStats
  * Creates an in-memory logger. The fixed event catalog bounds every record
  * below 512 bytes, so 1,024 records are also below the 1 MiB budget.
  */
@@ -53,7 +26,7 @@ export function createLogger({capacity = 1024, batchSize = 100, intervalMs = 250
   timeoutMs = bounded(timeoutMs, 10_000);
   const sessionId = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
   const blockedSinks = new WeakSet();
-  const totals = {emitted:0, delivered:0, dropped:0, sinkErrors:0};
+  const totals = {emitted:0, delivered:0, dropped:0, unregistered:0, missingCode:0, sinkErrors:0};
   let queue = [], active = null, timer = null, drain = null, inFlight = 0, disposed = false;
 
   function dropQueue() {
@@ -67,11 +40,17 @@ export function createLogger({capacity = 1024, batchSize = 100, intervalMs = 250
       timer = setTimeout(() => { timer = null; void flush(); }, intervalMs);
     }
   }
-  function emit(event, data = {}, {outcome, durationMs} = {}) {
-    if (disposed || typeof event !== 'string' || !catalog.has(event)) return;
+  function emit(event, data = {}, {outcome, durationMs, code, stage} = {}) {
+    if (disposed) return;
+    if (typeof event !== 'string' || !catalog.has(event)) { totals.unregistered++; return; }
     const seq = ++totals.emitted;
-    if (!active) { totals.dropped++; return; }
+    const rawCode = code ?? (data && Object.getOwnPropertyDescriptor(data, 'code')?.value);
+    const rawStage = stage ?? (data && Object.getOwnPropertyDescriptor(data, 'stage')?.value);
+    const safeCode = typeof rawCode === 'string' && safeEventCode.test(rawCode) ? rawCode : undefined;
+    const safeStage = typeof rawStage === 'string' && safeEventStage.test(rawStage) ? rawStage : undefined;
     const [module, level, fields] = catalog.get(event);
+    if ((outcome === 'failed' || level === 'error') && !safeCode) totals.missingCode++;
+    if (!active) { totals.dropped++; return; }
     const safe = {};
     for (const [key, check] of Object.entries(fields)) {
       // Read data properties only, without invoking user-provided getters.
@@ -88,6 +67,8 @@ export function createLogger({capacity = 1024, batchSize = 100, intervalMs = 250
     queue.push(Object.freeze({
       schemaVersion:1, ts:new Date().toISOString(), sessionId, seq, module, event, level,
       ...(outcomeValue(outcome) ? {outcome} : {}),
+      ...(safeCode ? {code:safeCode} : {}),
+      ...(safeStage ? {stage:safeStage} : {}),
       ...(Number.isFinite(durationMs) && durationMs >= 0 && durationMs <= 600_000 ? {durationMs:Math.round(durationMs)} : {}),
       ...(Object.keys(safe).length ? {data:Object.freeze(safe)} : {})
     }));

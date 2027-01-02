@@ -1,8 +1,9 @@
 import {sha256} from './stream.mjs';
+import {storageProtocolConstants} from '../../contracts/public/iam-policy.mjs';
 
 // Immutable, ordered Piece Tree for persisted byte ranges. New content uses
 // decimal byte limits; legacy Blob IDs remain valid for existing revisions.
-export const TEXT_BLOCK_BYTES=512_000,MAX_BLOCK_BYTES=1_000_000;
+export const TEXT_BLOCK_BYTES=storageProtocolConstants.TEXT_BLOCK_BYTES,MAX_BLOCK_BYTES=storageProtocolConstants.MAX_BLOCK_BYTES;
 const fail=code=>Object.assign(Error(code),{code});
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x);

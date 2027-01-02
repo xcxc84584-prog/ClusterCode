@@ -1,4 +1,5 @@
 import {pieces} from './block-tree.mjs';
+import {storageProtocolConstants} from '../../contracts/public/iam-policy.mjs';
 
 // Logical delta encoding v1: Data intervals counted with multiplicity,
 // shallow tree-node descriptors (both directions), immutable persistent Heads
@@ -9,7 +10,7 @@ const enc=new TextEncoder();
 const bytes=v=>enc.encode(JSON.stringify(v)).byteLength;
 const add=(map,key,value)=>map.has(key)?map.get(key):map.set(key,value).get(key);
 const EMPTY={size:0,type:'text/plain',root:null};
-export const thresholds=Object.freeze({pending:1_000_000,snapshot:256_000_000,diff:128_000_000,full:512_000_000});
+export const thresholds=storageProtocolConstants.DELTA_THRESHOLDS;
 
 class NodeHeap{
  constructor(){this.items=[];}

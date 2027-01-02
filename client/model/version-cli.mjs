@@ -9,6 +9,13 @@ export function renderFileDirectory(files){
  walk(root,'');return lines.join('\n');
 }
 export const isLocalCommand=line=>/^\s*(?:diagnosis\s+)?(?:version|storage)(?:\s|$)|^\s*(?:help|get-help|\?)\s+(?:diagnosis\s+)?(?:version|storage)(?:\s|$)/i.test(line);
+export const localCliCatalog=Object.freeze([
+ 'storage local recover','storage local history','storage local delete','storage local trash','storage local gc',
+ 'storage local document','storage local meter','storage local threshold','storage local snapshot',
+ 'storage local cache','storage local backup','storage local file','storage local identity','storage local version',
+ 'storage status','storage usage','storage verify','storage list','storage mount',
+ 'version list','version show','version files','version restore','version verify','version branch'
+].map(command=>Object.freeze({command,executionLocation:'browser-local',runtime:'browser-instance'})));
 function waitForScope(scope,signal){
  if(!signal)return scope({});
  signal.throwIfAborted();

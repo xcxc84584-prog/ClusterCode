@@ -5,12 +5,13 @@ const active=t=>!['COMPLETE','CANCELLED'].includes(t.status);
 const manualCode=code=>['RESTORE_REJECTED','STALE_RESTORE_PLAN','RESTORE_PATH_CONFLICT','RESTORE_ID_CONFLICT'].includes(code);
 const delay=attempt=>Math.min(60_000,1000*2**Math.min(attempt,6));
 
+const MAX_AUTO_RETRIES=12,VALIDATION_CACHE_MS=600_000;
 // Restore work is durable metadata; the successful file publication includes
 // its task revision in the SAME transaction. A crash after publication cannot
 // cause a second restore commit, even if another tab resumes the job.
 export function createRestoreJobs(it,{withBackup,validate,physicalBlock,previewRestore,restoreFiles,restoreLegacy,onEvent}){
  let closed=false,running=null,timer=null;
- const runner=crypto.randomUUID();
+ const runner=crypto.randomUUID(),validatedBackups=new Map();
  async function update(task,patch){const next={...task,...patch,revision:task.revision+1};return it.putRestoreTask(task.revision,next);}
  function progress(task,item){const items=task.items.map(row=>row.key===item.key?{...row,status:'COMPLETE',code:null,finished:Date.now()}:row);return {id:task.id,expected:task.revision,task:{...task,items,revision:task.revision+1,leaseUntil:Date.now()+600_000}};}
  async function touch(task){return update(task,{leaseUntil:Date.now()+600_000});}
@@ -37,8 +38,13 @@ export function createRestoreJobs(it,{withBackup,validate,physicalBlock,previewR
   try{
    if(!restoreFiles)throw fail('RESTORE_UNAVAILABLE');files=await restoreFiles('restore:'+id);
    return await withBackup(task.backupId,async(entry,base,readTouch)=>{
-    if((await it.getBackup(task.backupId)).hash!==task.hash)throw fail('STALE_BACKUP');
-    await validate(entry.body,entry.pool,base,async()=>{signal?.throwIfAborted();await readTouch();if(task.leaseUntil-Date.now()<300_000)task=await touch(task);});
+    const backupHash=(await it.getBackup(task.backupId)).hash;
+    if(backupHash!==task.hash)throw fail('STALE_BACKUP');
+    const cachedAt=validatedBackups.get(task.backupId+':'+backupHash);
+    if(force||!cachedAt||Date.now()-cachedAt>VALIDATION_CACHE_MS){
+     await validate(entry.body,entry.pool,base,async()=>{signal?.throwIfAborted();await readTouch();if(task.leaseUntil-Date.now()<300_000)task=await touch(task);});
+     validatedBackups.set(task.backupId+':'+backupHash,Date.now());
+    }
     const targets=new Map(entry.body.docs.map(f=>[f.path,f]));
     for(const original of task.items){
      signal?.throwIfAborted();if(closed)throw fail('STORAGE_CLOSED');let item=task.items.find(x=>x.key===original.key);if(item.status==='COMPLETE'||manualCode(item.code)&&(!force||item.code!=='RESTORE_REJECTED'))continue;
@@ -61,11 +67,12 @@ export function createRestoreJobs(it,{withBackup,validate,physicalBlock,previewR
      }
     }
     const complete=task.items.every(x=>x.status==='COMPLETE'),manual=task.items.some(x=>manualCode(x.code))&&!task.items.some(x=>x.status!=='COMPLETE'&&!manualCode(x.code)&&!x.remove),max=Math.max(0,...task.items.map(x=>x.attempt??0));
-    task=await update(task,{status:complete?'COMPLETE':'WAITING',runner:null,leaseUntil:0,nextRetry:complete||manual?null:Date.now()+delay(max)});
+    const exhausted=!complete&&!manual&&max>=MAX_AUTO_RETRIES;
+    task=await update(task,{status:complete?'COMPLETE':'WAITING',runner:null,leaseUntil:0,nextRetry:complete||manual||exhausted?null:Date.now()+delay(max),manualRetryRequired:exhausted||manual});
     onEvent?.(complete?'backup.restore.complete':'backup.restore.waiting',{id,completed:task.items.filter(x=>x.status==='COMPLETE').length,total:task.items.length});return task;
    });
   }catch(e){
-   const live=await it.getRestoreTask(id);if(live?.runner===runner){task=await update(live,{status:'WAITING',runner:null,leaseUntil:0,nextRetry:Date.now()+delay((live.attempt??0)+1),attempt:(live.attempt??0)+1,code:e.code??e.message??e.name});return task;}throw e;
+   const live=await it.getRestoreTask(id);if(live?.runner===runner){const nextAttempt=(live.attempt??0)+1,exhausted=nextAttempt>=MAX_AUTO_RETRIES;task=await update(live,{status:'WAITING',runner:null,leaseUntil:0,nextRetry:exhausted?null:Date.now()+delay(nextAttempt),manualRetryRequired:exhausted,attempt:nextAttempt,code:e.code??e.message??e.name});return task;}throw e;
   }finally{await files?.close();}
  }
  async function restore(id,{plan,signal}={}){

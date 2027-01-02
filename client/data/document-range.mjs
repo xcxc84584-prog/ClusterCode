@@ -1,7 +1,8 @@
 import {prepareBlockTree,spliceBlockTree,treeKey,verifyBlockTree,checkTreeKey} from './block-tree.mjs';
 import {sha256} from './stream.mjs';
+import {storageProtocolConstants} from '../../contracts/public/iam-policy.mjs';
 
-export const WINDOW_BYTES=128_000,MAX_WINDOW_BYTES=512_000;
+export const WINDOW_BYTES=storageProtocolConstants.WINDOW_BYTES,MAX_WINDOW_BYTES=storageProtocolConstants.MAX_WINDOW_BYTES;
 const fail=code=>Object.assign(Error(code),{code});
 const encode=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 const normalize=text=>text.replace(/\r\n?/g,'\n');

@@ -279,11 +279,12 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   const now=Date.now();if(!force&&now-lastMaintenance<60_000)return {deferred:true};
   maintenance=(async()=>{lastMaintenance=now;signal?.throwIfAborted();
    if((await it.getMount())?.needsCatalog)return {deferred:true,code:'CATALOG_RECOVERY_REQUIRED'};
-   const preview=await documents.cleanTrash();if(!preview.eligible.length)return {done:[],blocked:[]};
-   const result=await documents.cleanTrash({confirm:true});if(result.done.length)result.cleanup=await cleanupOrphans({confirm:true,signal});return result;
+   const evidence=await it.cleanRecoveryEvidence?.({maxAgeDays:policy().localRecoveryEvidenceRetentionDays??30,confirm:true});
+   const preview=await documents.cleanTrash();if(!preview.eligible.length)return {done:[],blocked:[],...(evidence?{recoveryEvidence:evidence}:{})};
+   const result=await documents.cleanTrash({confirm:true});if(result.done.length)result.cleanup=await cleanupOrphans({confirm:true,signal});return {...result,...(evidence?{recoveryEvidence:evidence}:{})};
   })().finally(()=>{maintenance=null;});return maintenance;
  }
- async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',cache:await cache.status(),backup:await backup.status(),account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
+ async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;const recoveryEvidence=await it.recoveryEvidenceStatus?.();return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',cache:await cache.status(),backup:await backup.status(),...(recoveryEvidence?{recoveryEvidence}:{}),account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
  // User-triggered local storage operations share the existing model and stay
  // alive when the account page is hidden. No cloud request or UI-owned timer.
  const progressMark=s=>s.total>0?Math.floor(100*s.done/s.total):null;
@@ -318,5 +319,5 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   })().finally(()=>{syncJob=null;});return syncJob;
  }};
  if(resumeSession)queueMicrotask(()=>{void backup.resume().catch(()=>{});});
- return {folder,cache,backup,storageSync,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,readKeysPage:opts=>it.readKeysPage(opts),readRawValues:(keys,opts)=>it.readRawValues(keys,opts),readBlob:key=>it.get('blobs',key),listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{syncClosing=true;await syncJob?.catch(()=>{});await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
+ return {folder,cache,backup,storageSync,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,recoveryEvidence:{status:()=>it.recoveryEvidenceStatus?.(),clean:opts=>it.cleanRecoveryEvidence?.(opts)},cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,readKeysPage:opts=>it.readKeysPage(opts),readRawValues:(keys,opts)=>it.readRawValues(keys,opts),readBlob:key=>it.get('blobs',key),listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{syncClosing=true;await syncJob?.catch(()=>{});await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
 }

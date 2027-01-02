@@ -1,6 +1,7 @@
 import {localApi} from './api-contract.mjs';
-import {runtimePolicyDefaults as defaults} from './iam-policy.mjs';
+import {runtimePolicyDefaults as defaults,publicRuntimePolicyFields} from './iam-policy.mjs';
 export const localStorageDefaults=Object.freeze({localFlushMs:defaults.localFlushMs,localSnapshotEvery:defaults.localSnapshotEvery,localStorageWarningPercent:defaults.localStorageWarningPercent});
+export const localStoragePolicyDefaults=Object.freeze(Object.fromEntries(publicRuntimePolicyFields.filter(f=>f.owner==='storage').map(f=>[f.key,f.value])));
 const spec=(id,method,description,request,response,options={})=>localApi(id,method,description,request,response,{},null,options);
 export const apiContracts=[
  spec('storage.local.stage','stage','Stage an owned local object change',{path:'string',value:'plain JSON-like data, undefined, Blob or File; null deletes'},'void'),
