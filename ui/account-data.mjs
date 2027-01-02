@@ -290,5 +290,5 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   });
   window.addEventListener('popstate',syncRoute);
   window.addEventListener('hashchange',syncRoute);
-  return {open,back,syncRoute,refresh,refreshMount,offerRecovery,closeRecovery,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;storageOpen=el('account-local-folder').open;usageDetailsOpen=el('account-usage-details')?.open??usageDetailsOpen;markup();refresh();}}};
+  return {open,back,syncRoute,refresh,refreshMount,refreshLocalUsage,offerRecovery,closeRecovery,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;storageOpen=el('account-local-folder').open;usageDetailsOpen=el('account-usage-details')?.open??usageDetailsOpen;markup();refresh();}}};
 }
