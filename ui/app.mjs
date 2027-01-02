@@ -1,4 +1,3 @@
-import {mountLocalEditor} from './local-editor.mjs';
 import {createPreferenceStore} from './preference-store.mjs';
 import { $, esc, icon, UI } from './components.mjs';
 import { translations, locales } from './locale.mjs';
@@ -287,9 +286,7 @@ export function mountApp({
       layout.hide();
     }
   }
-  let disposeLocalEditor;
   function render() {
-    disposeLocalEditor?.();disposeLocalEditor=null;
     UI.localize(t);
     storageNotice();
     renderToolbar();
@@ -302,7 +299,6 @@ export function mountApp({
       destroyLibrary();
       messageList = null;
       $('#workspace').innerHTML = '';
-      if(work==='editor'&&localStorageModel)disposeLocalEditor=mountLocalEditor($('#workspace'),localStorageModel.documents,{t,toast});
       sky();
     }
     layout.updateSideVisibility();
@@ -507,7 +503,7 @@ export function mountApp({
   async function runDownload(items,signal,progress,count=items.length){
     const start=performance.now();let outcome='ok';
     logger.emit('chat.download.started',{count});
-    try{await downloadMessages(items,t,L,{signal,onProgress:progress.update});}
+    try{await downloadMessages(items,t,L,{signal,onProgress:progress.update,resolveFile:attachmentBlob});}
     catch(error){outcome=error.name==='AbortError'?'cancelled':'failed';throw error;}
     finally{logger.emit('chat.download.finished',{count},{outcome,durationMs:performance.now()-start});}
   }
@@ -789,6 +785,11 @@ export function mountApp({
       if(collectionContext===c&&c.room===agentId)openAttachmentCollection(c.messageId);
     }
   }
+  async function attachmentBlob(file){
+    if(file.documentPath||canPreviewMarkdown(file)&&localStorageModel){const model=localStorageModel;if(!model)throw Error('STORAGE_UNAVAILABLE');return model.attachmentDocuments.blob(file);}
+    return file.file;
+  }
+  async function downloadAttachment(file){const epoch=storageEpoch;try{const blob=await attachmentBlob(file);if(epoch===storageEpoch)downloadLocal(blob,file.name);}catch{if(epoch===storageEpoch)toast(t('batchFailed'));}}
   function findAttachment(id){return draftFiles().find(f=>f.id===id)||rooms.file(agentId,id)}
   function fileTarget(id){
     const room=agentId,messageId=rooms.attachmentOwner(room,id),file=findAttachment(id);
@@ -812,7 +813,7 @@ export function mountApp({
     if(kind==='markdown')items.push(item('edit','editFile','edit',!canEdit));
     items.push(item('trash','historyDelete','delete',!canEdit),item('download','downloadMessage','download'));
     if(messageId!==null)items.push(item('bookmark','favorite','favorite',!canEdit,!!file.favorite));
-    if(kind==='markdown'||file.file.type==='text/plain'||imageMime(file)==='image/png')items.push(item('copy','copyFile','copy'));
+    if(kind==='markdown'||file.file?.type==='text/plain'||imageMime(file)==='image/png')items.push(item('copy','copyFile','copy'));
     items.push(item('rename','renameFile','rename',!canEdit));
     UI.modal('<div class="message-ops">'+UI.title(esc(t('fileActions')+' · '+file.name))+operationGrid(items)+'</div>',false,'modal-stage-file-actions');
     if(context)$('#settingsDialog .row button').onclick=e=>{e.stopPropagation();back();};
@@ -820,33 +821,35 @@ export function mountApp({
       if(target.room!==agentId||findAttachment(id)!==file){toast(t('fileChanged'));return;}
       switch(btn.dataset.fileAction){
         case 'view':case 'edit':openAttachment(id,false,btn.dataset.fileAction==='edit',context);break;
-        case 'download':downloadLocal(file.file,file.name);break;
+        case 'download':void downloadAttachment(file);break;
         case 'favorite':if(changeFile(target,{...file,favorite:!file.favorite}))back();break;
         case 'delete':
           UI.modal(UI.title(esc(file.name))+'<p>'+esc(t('removeAttachment'))+'?</p><div class="history-actions compact-actions">'+UI.btn('back',t('cancel'),'close','attachment-control')+'<button type="button" id="fileRemoveConfirm" class="attachment-control" title="'+esc(t('historyConfirm'))+'" aria-label="'+esc(t('historyConfirm'))+'">'+icon('trash-check')+'</button></div>',false,'modal-stage-file-delete');
           $('#fileRemoveConfirm').onclick=()=>{if(changeFile(target,null)){logger.emit('attachment.removed',{count:1});if(context&&!openAttachmentCollection(context.messageId))UI.close();else if(!context)UI.close();}};break;
         case 'rename':
           UI.modal(UI.title(esc(t('renameFile')))+'<form id="fileRenameForm" class="agent-rename-form"><input id="fileRename" type="text" maxlength="240" required aria-label="'+esc(t('renameFile'))+'"><div class="history-actions compact-actions">'+UI.btn('back',t('cancel'),'close','attachment-control')+'<button type="submit" class="attachment-control" title="'+esc(t('save'))+'" aria-label="'+esc(t('save'))+'">'+icon('check')+'</button></div></form>',false,'modal-stage-file-rename');
-          $('#fileRename').value=file.name;$('#fileRenameForm').onsubmit=e=>{e.preventDefault();const name=$('#fileRename').value.trim();if(!name||/[\\/\u0000-\u001f]/.test(name))return;if(changeFile(target,{...file,name,file:new File([file.file],name,{type:file.file.type,lastModified:file.file.lastModified})}))back();};break;
-        case 'copy':{const epoch=storageEpoch;try{if(imageMime(file)==='image/png'){const data=await validateImage(file);if(epoch!==storageEpoch)return;await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else{const data=await file.file.text();if(epoch!==storageEpoch)return;await navigator.clipboard.writeText(data);}if(epoch===storageEpoch)toast(t('copiedMessage'));}catch{if(epoch===storageEpoch)toast(t('copyFailed'))}break;}
+          $('#fileRename').value=file.name;$('#fileRenameForm').onsubmit=e=>{e.preventDefault();const name=$('#fileRename').value.trim();if(!name||/[\\/\u0000-\u001f]/.test(name))return;if(changeFile(target,{...file,name,...(file.documentPath?{}:{file:new File([file.file],name,{type:file.file.type,lastModified:file.file.lastModified})})}))back();};break;
+        case 'copy':{const epoch=storageEpoch;try{if(imageMime(file)==='image/png'){const data=await validateImage(file);if(epoch!==storageEpoch)return;await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else{const data=await (await attachmentBlob(file)).text();if(epoch!==storageEpoch)return;await navigator.clipboard.writeText(data);}if(epoch===storageEpoch)toast(t('copiedMessage'));}catch{if(epoch===storageEpoch)toast(t('copyFailed'))}break;}
       }
     };
   }
   function openAttachment(id,fromCollection=false,edit=false,priorContext=null){
     if(work!=='chat'||selection)return false;
-    const target=fileTarget(id);if(!target?.file?.file)return false;
+    const target=fileTarget(id);if(!target?.file?.file&&!target?.file?.documentPath)return false;
     const {file,room,messageId}=target;
     const context=priorContext||(fromCollection&&collectionContext?.room===agentId?collectionContext:null);
     const back=context?()=>{if(agentId===room&&!openAttachmentCollection(context.messageId))UI.close()}:null;
     const kind=attachmentKind(file);
     if(kind==='markdown'){
-      const save=editable()?updated=>{const ok=changeFile(target,{...target.file,file:updated});if(ok){target.file=findAttachment(id);toast(t('fileSaved'));}return ok;}:null;
-      void openMarkdownFile(file,{t,logger,toast,back,locale:lang,save,edit});
+      const model=localStorageModel,epoch=storageEpoch;
+      const allowed=()=>epoch===storageEpoch&&model===localStorageModel&&editable()&&findAttachment(id)===target.file;
+      const save=model&&editable()?updated=>{if(!allowed())return false;const ok=changeFile(target,updated);if(ok){target.file=findAttachment(id);toast(t('fileSaved'));}return ok;}:null;
+      void openMarkdownFile(file,{t,logger,toast,back,locale:lang,save,edit,allowed,storage:model?.attachmentDocuments});
     }else if(kind==='image'){
       const source=context?.files||(messageId===null?draftFiles():viewOf(agentId)==='images'?rooms.files(agentId):filesFor(messageId));
       const images=source.filter(f=>attachmentKind(f)==='image');
       openImageViewer(images,images.findIndex(f=>f.id===id),{t,locale:lang,back,logger});
-    }else downloadLocal(file.file,file.name);
+    }else void downloadAttachment(file);
     return true;
   }
   function composer() {
@@ -1000,7 +1003,7 @@ export function mountApp({
     attachmentDraft:()=>openAttachmentCollection(null),
     attachmentCollection:id=>openAttachmentCollection(id),
     collectionFile:id=>openAttachment(id,true),
-    attachmentDownload:id=>{const f=findAttachment(id);if(f)downloadLocal(f.file,f.name)},
+    attachmentDownload:id=>{const f=findAttachment(id);if(f)void downloadAttachment(f)},
     collectionAdd:()=>{const c=collectionContext;if(!c||c.room!==agentId||!editable())return;pickerEpoch=storageEpoch;pickerRoom=agentId;pickerMessage=c.messageId;$('#files').click()},
     collectionMode:mode=>{const c=collectionContext;if(c?.room===agentId&&['remove','download'].includes(mode))openAttachmentCollection(c.messageId,mode)},
     collectionAll:()=>{const c=collectionContext;if(c?.room===agentId&&c.mode)openAttachmentCollection(c.messageId,c.mode,c.selected.size===c.files.length?new Set():new Set(c.files.map(f=>f.id)))},
@@ -1013,7 +1016,7 @@ export function mountApp({
     downloadFile: id => {
       if (!['images','documents'].includes(viewOf(agentId))) return;
       const file = rooms.file(agentId, id);
-      if (file) downloadLocal(file.file, file.name);
+      if (file) void downloadAttachment(file);
     },
     file: () => {pickerEpoch=storageEpoch;pickerRoom=agentId;pickerMessage=undefined;$('#files').click()},
     enter: () => {

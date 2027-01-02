@@ -98,18 +98,22 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
    m.meter.snapshotBaseline=m.meter.committed;
   }
  }
- async function create(path,text='',{signal}={}){
+ async function create(path,text='',{signal,readOnly=false}={}){
   path=pathKey(path);const prepared=await createDocumentTree(text,{signal});
   return mutate(path,async ctx=>{
    signal?.throwIfAborted();if(ctx.file||ctx.projection!==undefined)throw fail('FILE_EXISTS');
    const memberId=id(),v=await newVersion(memberId,prepared.hash,null,ctx.now),m=newMember(ctx.now,v.id,null,memberId);
-   grant(m,ctx.deviceId,ctx.now);ctx.file={id:id(),main:m.id,members:[m]};ctx.versions.push(v);add(ctx,prepared);
-   countCommit(ctx,m,v,measureDelta(undefined,prepared.tree.manifest),prepared);ctx.projection=v.value;ctx.result={member:m.id,head:v.id,epoch:m.lease.epoch,size:prepared.tree.manifest.size};
+   if(!readOnly)grant(m,ctx.deviceId,ctx.now);ctx.file={id:id(),main:m.id,members:[m]};ctx.versions.push(v);add(ctx,prepared);
+   countCommit(ctx,m,v,measureDelta(undefined,prepared.tree.manifest),prepared);ctx.projection=v.value;ctx.result={member:m.id,head:v.id,epoch:m.lease?.epoch??null,size:prepared.tree.manifest.size};
   });
  }
  async function list(){ensureOpen();return (await it.entries('managedFiles')).filter(([,f])=>f.deletedAt==null).map(([p])=>'cluster/local/'+p).sort();}
  async function info(path){path=pathKey(path);const f=await state(path,{allowDeleted:true}),members=[];for(const m of f.members)members.push({...await view(m),main:m.id===f.main,identity:identity(m,clock())});return {id:f.id,main:f.main,members,deletedAt:f.deletedAt??null};}
  async function read(path,member,version){path=pathKey(path);const f=await state(path),m=activeMember(byId(f,member)),v=version?await retainedVersion(m,version):await head(m);return {member:m.id,head:v.id,blob:await loadValue(v.value)};}
+ async function stat(path,member){
+  path=pathKey(path);const f=await state(path),m=activeMember(byId(f,member)),v=await head(m);
+  const ref=await documentRef(it,v.value,{rangeOnly:true});return {member:m.id,head:v.id,size:ref.manifest.size};
+ }
  async function readWindow(path,member,{version,start=0,end,limit=WINDOW_BYTES,working=true,signal}={}){
   path=pathKey(path);const f=await state(path),m=activeMember(byId(f,member)),v=version?await retainedVersion(m,version):await head(m);
   const work=!version&&working?await it.get('memberWork',workKey(path,m.id,session)):null;
@@ -506,5 +510,5 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
   }
   return {done,blocked};
  }
- return {session,device:getDevice,create,list,info,read,readWindow,copyTo,request,status,reject,cancel,advance,release,lock,unlock,draft,draftInfo,stage,stageWindow,commit,meter,autoCommit,createSub,switchMain,versions,restore,restoreFile,pruneHistory,markDeleted,trash,restoreDeleted,purge,purgeFolder,cleanTrash,folderAccess,verify,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},receive:emit,async close(){closed=true;listeners.clear();await autoDrain?.catch(()=>{});}};
+ return {session,device:getDevice,create,list,info,read,stat,readWindow,copyTo,request,status,reject,cancel,advance,release,lock,unlock,draft,draftInfo,stage,stageWindow,commit,meter,autoCommit,createSub,switchMain,versions,restore,restoreFile,pruneHistory,markDeleted,trash,restoreDeleted,purge,purgeFolder,cleanTrash,folderAccess,verify,subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);},receive:emit,async close(){closed=true;listeners.clear();await autoDrain?.catch(()=>{});}};
 }

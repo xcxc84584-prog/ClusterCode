@@ -35,3 +35,30 @@ test('V1 chat migrates without changing identifiers, original branch and attachm
   assert.equal((await model.verify()).integrity,'PASS');
  }finally{tx.close();await model.close();}
 });
+
+test('attachment viewer uses a shared managed identity, range tokens and metadata-only persistence',async()=>{
+ const scope='viewer-'+crypto.randomUUID();let now=1000;
+ const a=await createChatStorage(scope,{fileSession:'A',clock:()=>now}),b=await createChatStorage(scope,{fileSession:'B',clock:()=>now});
+ const file={id:'attachment',name:'large.md',file:new File(['# Intro\n','x'.repeat(22_000_000),'END'],'large.md',{type:'text/markdown'})};
+ try{
+  a.agent('room',{id:'room',name:'Test'});a.room('room','m',{id:'m',files:[file],text:'attachment',persistOrder:0});await a.flush();
+  const x=await a.attachmentDocuments.open(file),y=await b.attachmentDocuments.open(file);
+  const initial=await x.read({working:false});assert.ok(initial.text.length<=128000);assert.equal((await x.status()).status,'FREE');
+  await assert.rejects(x.stage(null,initial,'invalid'),/IDENTITY_NOT_HELD/);
+  const owner=await x.request();assert.equal(owner.status,'EDITING');
+  const work=await x.stage(owner.epoch,initial,'# Changed\n'+initial.text.slice(8));assert.ok(work.dirty);
+  const request=await y.request();assert.equal(request.status,'PENDING');assert.equal((await x.status()).role,'owner');
+  await assert.rejects(y.stage(owner.epoch,initial,'invalid'),/IDENTITY_NOT_HELD/);
+  await x.reject(request.requestId);assert.equal((await x.status()).status,'EDITING');
+  const again=await y.request();now+=10001;const granted=await y.advance(again.requestId);assert.equal(granted.status,'EDITING');
+  await assert.rejects(x.commit(owner.epoch,work.revision),/IDENTITY_NOT_HELD/);
+  const tail=await y.read({start:file.file.size-3});assert.equal(tail.text,'END');
+  const changed=await y.stage(granted.epoch,tail,'TAIL');assert.equal((await y.commit(granted.epoch,changed.revision)).dirty,false);
+  const linked=await y.currentFile();assert.equal(linked.file,undefined);assert.equal(linked.size,file.file.size+1);
+  b.room('room','m',{id:'m',files:[linked],text:'attachment',persistOrder:0},{files:[file]});await b.flush();
+  const loaded=(await b.hydrateRoom('room')).messages.get('room')[0].files[0];assert.equal(loaded.documentPath,linked.documentPath);assert.equal(loaded.file,undefined);
+  const verified=await b.attachmentDocuments.blob(loaded);assert.equal(await verified.slice(-4).text(),'TAIL');
+  assert.equal((await y.info()).members.length,2);
+  await x.close();await y.close();assert.equal((await b.documents.status(linked.documentPath)).status,'FREE');
+ }finally{await a.close();await b.close();}
+});
