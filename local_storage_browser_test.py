@@ -427,6 +427,32 @@ with sync_playwright() as pw:
         inputbox=folder_page.locator("#account-cache-capacity").bounding_box()
         savebox=folder_page.locator("[data-cache-save]").bounding_box()
         assert inputbox["x"]+inputbox["width"]<=savebox["x"]+1 and savebox["x"]+savebox["width"]<=form["x"]+form["width"]+1
+    # Exercise the actual CLI entry point with persistent IndexedDB and physical
+    # OPFS handles. A confirmed eviction must finish before the model closes.
+    assert folder_page.evaluate("""async()=>{
+      const {openIndexTrans}=await import('./client/data/index-trans.mjs');
+      const {createVersionCLI}=await import('./client/model/version-cli.mjs');
+      const {createLocalFolder}=await import('./client/model/local-folder.mjs');
+      const scope='cli-lifetime-'+crypto.randomUUID(),id=crypto.randomUUID(),binding=crypto.randomUUID();
+      const root=await navigator.storage.getDirectory(),name='ClusterCode-'+id;
+      const dir=await root.getDirectoryHandle(name,{create:true});
+      const marker=await (await dir.getFileHandle('mount.json',{create:true})).createWritable();
+      await marker.write(JSON.stringify({schemaVersion:1,id,owner:scope}));await marker.close();
+      const tx=await openIndexTrans(scope),folder=createLocalFolder(tx);
+      try{
+        await tx.setMount(null,{id,binding,owner:scope,directory:name,handle:root});
+        const cli=createVersionCLI(()=>scope);
+        const {meta}=await tx.state();await tx.apply(meta.generation,{meta,blobs:[['example',new Blob(['persist me'],{type:'text/plain'})]]});
+        await new Promise(resolve=>setTimeout(resolve,20));
+        const preview=await cli('storage local cache clean 0day');if(!preview.preview||preview.bytes!==10)throw Error('unexpected cache preview');
+        const result=await cli('storage local cache clean 0day -Confirm');if(result.status!=='complete'||result.freed!==10)throw Error('cache relocation failed');
+        if((await cli('storage local cache status')).evictedBytes!==10)throw Error('cache ledger not durable');
+        tx.setBlockSource({read:folder.readBlock,write:folder.writeBlock});
+        if(await (await tx.readBlobRange('example',{start:0,end:10})).text()!=='persist me')throw Error('evicted bytes did not survive');
+        if((await cli('storage local cache capacity 1B')).capacity!==1|| (await cli('storage local cache capacity auto')).capacity!==null)throw Error('capacity did not persist');
+        return true;
+      }finally{folder.close();tx.close();}
+    }""")
     folder_context.close()
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
