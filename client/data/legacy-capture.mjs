@@ -66,11 +66,12 @@ export async function verifyLegacyBlobIds(legacy,load){
 // Restore only non-managed projection rows using the existing global branch/CAS
 // semantics. Retain both this device's immutable history and imported history.
 // The caller restores managed files independently using member identities.
-export async function restoreLegacyBackup(it,legacy,{readBlock,backupId,restoreTask,signal,expectedSignature}={}){
+export async function restoreLegacyBackup(it,legacy,{readBlock,backupId,restoreTask,signal,expectedSignature,lazyBackup}={}){
  await validateLegacyBackup(legacy);const values=[],trees=[];
  for(const {value,data} of legacy.values){signal?.throwIfAborted();const existing=await it.get('values',value);if(existing===undefined)values.push([value,data]);else if(await sha256(JSON.stringify(existing))!==value)throw fail('CORRUPT_VALUE');}
  const cached=new Map();
  for(const {key,manifest} of legacy.blobs){signal?.throwIfAborted();
+  if(lazyBackup){trees.push({key,manifest,blocks:[],lazyBackup});continue;}
   if(await it.has('blobs',key)){try{await it.ensureRecordTree('blobs',key);await it.verifyBlob(key,{deep:true,signal});if(!key.startsWith('tree:')&&await blobDigest(await it.get('blobs',key),{signal})!==key)throw fail('HASH_MISMATCH');continue;}catch(e){signal?.throwIfAborted();}}
   const blocks=[],seen=new Set();for(const p of pieces(manifest.root)){const h=p.head;if(seen.has(h.key))continue;seen.add(h.key);let data=cached.get(h.key);if(!data){data=await readBlock({key:h.key,hash:h.hash,size:h.length});if(!(data instanceof Blob)||data.size!==h.length||await sha256(await data.arrayBuffer())!==h.hash)throw fail('HASH_MISMATCH');cached.set(h.key,data);}blocks.push([h.key,data]);}
   // Old blob IDs are the original content digest, not tree identifiers.
@@ -93,7 +94,7 @@ export async function restoreLegacyBackup(it,legacy,{readBlock,backupId,restoreT
   const parents=new Set(legacy.versions.map(v=>v.parent));for(const v of legacy.versions)if(!parents.has(v.hash)&&!heads.has(v.hash)){pin(v.hash);}
   for(const v of legacy.versions)if(!await it.has('versions',v.hash))versions.push(v);else if(!await verifyRevision(await it.get('versions',v.hash)))throw fail('CORRUPT_VERSION');
   if(changes.length){const node=await revision(meta.head,changes,{branch:meta.main});versions.push(node);next.head=node.hash;next.branches[next.main].head=node.hash;next.depth++;}
-  try{await it.apply(meta.generation,{meta:next,changes:changes.map(c=>[c.key,c.after]),values,versions,importTrees:trees,legacyDelta:changes,restoreTask});return {backup:backupId,changed:changes.length,head:next.head};}
+  try{await it.apply(meta.generation,{meta:next,changes:changes.map(c=>[c.key,c.after]),values,versions,importTrees:trees,legacyDelta:lazyBackup?[]:changes,restoreTask});return {backup:backupId,changed:changes.length,head:next.head};}
   catch(e){if(e.code!=='REVISION_CONFLICT'||i===7)throw e;}
  }
 }

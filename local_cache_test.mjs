@@ -32,7 +32,7 @@ test('LRF persists then evicts strictly by last access; reads restored Data; fai
 
 test('authorized independent physical blocks pool rechecks marker and verifies exact Data',async()=>{
  let record,permission='granted';
- function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,queryPermission:async()=>permission,requestPermission:async()=>permission,
+ function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,async *values(){yield* dirs.values();},queryPermission:async()=>permission,requestPermission:async()=>permission,
   async getDirectoryHandle(n,{create=false}={}){if(!dirs.has(n)){if(!create)throw Error('not found');dirs.set(n,dir(n));}return dirs.get(n);},
   async getFileHandle(n,{create=false}={}){if(!files.has(n)){if(!create)throw Error('not found');files.set(n,new Blob([]));}return {getFile:async()=>files.get(n),createWritable:async()=>{let data;return {write:async b=>{data=b instanceof Blob?b:new Blob([b]);},close:async()=>files.set(n,data),abort:async()=>{}};}};}
  };}
@@ -51,7 +51,7 @@ test('authorized independent physical blocks pool rechecks marker and verifies e
 test('replacing the active folder never deletes detached files, rejects foreign repositories, and detaches missing committed data',async()=>{
  const owner='mount-owner',filesystems=new Map();
  const notFound=()=>new DOMException('missing','NotFoundError');
- function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,queryPermission:async()=> 'granted',
+ function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,async *values(){yield* dirs.values();},queryPermission:async()=> 'granted',
   async getDirectoryHandle(n,{create=false}={}){if(!dirs.has(n)){if(!create)throw notFound();dirs.set(n,dir(n));}return dirs.get(n);},
   async getFileHandle(n,{create=false}={}){if(!files.has(n)){if(!create)throw notFound();files.set(n,new Blob([]));}return {getFile:async()=>{if(!files.has(n))throw notFound();return files.get(n);},createWritable:async()=>{let data;return {write:async b=>{data=b instanceof Blob?b:new Blob([b]);},close:async()=>files.set(n,data),abort:async()=>{}};}};}
  };}
@@ -146,7 +146,7 @@ test('Diagnosis cache commands keep their IndexedDB connection alive through pre
 test('reselecting the same parent preserves mount identity and old owned blocks can be read under its authorization',async()=>{
  const scope='same-parent-owner',owner=scope;let record=null,selected;
  const missing=()=>new DOMException('missing','NotFoundError');
- function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,queryPermission:async()=> 'granted',
+ function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,async *values(){yield* dirs.values();},queryPermission:async()=> 'granted',
   async getDirectoryHandle(n,{create=false}={}){if(!dirs.has(n)){if(!create)throw missing();dirs.set(n,dir(n));}return dirs.get(n);},
   async getFileHandle(n,{create=false}={}){if(!files.has(n)){if(!create)throw missing();files.set(n,new Blob([]));}return {getFile:async()=>files.get(n),createWritable:async()=>{let data;return {write:async b=>{data=b instanceof Blob?b:new Blob([b]);},close:async()=>files.set(n,data),abort:async()=>{}};}};}
  };}
@@ -159,7 +159,14 @@ test('reselecting the same parent preserves mount identity and old owned blocks 
   await folder.mount();assert.equal(record.id,original.id);assert.notEqual(record.binding,original.binding);assert.equal(parent.dirs.size,1);
   // Reproduce PR57 behavior: another ID under C4 is active, old blocks are
   // referenced by the immutable old repository ID, not the active ID.
-  const oldId=original.id;await folder.unmount();await folder.mount();const activeId=record.id;assert.notEqual(activeId,oldId);assert.equal(parent.dirs.size,2);
+  const oldId=original.id;await folder.unmount();await folder.mount();assert.equal(record.id,oldId);assert.equal(parent.dirs.size,1);
+  // Simulate a duplicate produced by an older version, without asking the
+  // current mount implementation to create an unnecessary repository.
+  const activeId=crypto.randomUUID(),sibling=await parent.getDirectoryHandle('ClusterCode-'+activeId,{create:true});
+  sibling.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id:activeId,owner})]));
+  await folder.unmount();await assert.rejects(folder.mount(),{code:'MOUNT_SELECTION_REQUIRED'});
+  record={id:activeId,directory:sibling.name,handle:parent,owner,binding:crypto.randomUUID()};
+  await folder.check();
   const persisted={...row,location:{mountId:oldId,pool:'blocks'}};
   assert.equal(await (await folder.readBlock(persisted)).text(),'old data');assert.equal(record.id,activeId);
   // Binding-bearing in-flight receipts may never use historical fallback.
@@ -172,8 +179,8 @@ test('reselecting the same parent preserves mount identity and old owned blocks 
   old.dirs.get('blocks').files.set(row.key+'.bin',data);
   selected=other;await folder.mount();assert.equal(await (await folder.readBlock(persisted)).text(),'old data');assert.equal(folder.status().status,'mounted');
   const otherId=record.id;selected=parent;await folder.mount();assert.equal(record.id,activeId);assert.equal(await (await folder.readBlock(persisted)).text(),'old data');selected=other;await folder.mount();assert.equal(record.id,otherId);
-  const newId=record.id;await folder.unmount();await folder.mount();assert.notEqual(record.id,newId);await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldId});
-  selected=parent;await folder.mount();assert.equal(await(await folder.readBlock(persisted)).text(),'old data');
+  const newId=record.id;await folder.unmount();await folder.mount();assert.equal(record.id,newId);await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldId});
+  selected=parent;await assert.rejects(folder.mount(),{code:'MOUNT_SELECTION_REQUIRED'});selected=old;await folder.mount();assert.equal(await(await folder.readBlock(persisted)).text(),'old data');
   await folder.unmount();await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_REQUIRED'});
  }finally{folder.close();}
 });

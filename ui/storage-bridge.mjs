@@ -175,9 +175,49 @@ export function createStorageBridge({
     try {
       const result = await model.folder.check({claimPrompt: true});
       if (model === localStorageModel && result.prompt) accountData.offerRecovery(model);
+      if (model === localStorageModel && result.status === 'catalog-required') void accountData.resumeMountRecovery(model);
     } catch {}
   }
 
+  async function hydrateModel(model,scope,epoch) {
+      const recovered = await model.hydrateIndex();
+      let initialId = recovered.agents[0]?.id ?? null, firstRoom, missingRoom = null;
+      const limit = globalConfig.snapshot().chatWindowSize ?? 50;
+      try {
+        firstRoom = model.hydrateRoomWindow ? await model.hydrateRoomWindow(initialId, {limit, lazyBlobs: true}) : await model.hydrateRoom(initialId);
+      } catch (error) {
+        if (!['MOUNT_REQUIRED', 'MOUNT_PERMISSION_REQUIRED', 'MOUNT_DATA_MISSING', 'MOUNT_SOURCE_REQUIRED', 'MOUNT_SOURCE_DAMAGED', 'MOUNT_CHANGED', 'MOUNT_IDENTITY_MISMATCH', 'HASH_MISMATCH', 'NotFoundError', 'TypeMismatchError'].includes(typeof error.code === 'string' ? error.code : error.name)) throw error;
+        missingRoom = typeof error.code === 'string' ? error.code : error.name;
+        initialId = null;
+        if (!recovered.roomIndex.has(null)) firstRoom = {messages: new Map(), drafts: []};
+      }
+      if (epoch !== storageEpoch || (authEnabled && (auth.getIdentity()?.id !== scope || auth.isBlocked()))) {
+        return false;
+      }
+      localStorageModel = model;
+      storageError = null;
+      externalChange = false;
+      persistedRooms = recovered.roomIndex;
+      loadedRooms = new Set();
+      roomLoads = new Map();
+      roomWindows = new Map();
+      if (missingRoom) storageError = missingRoom;
+      storageReady = true;
+      onHydrated({agents: recovered.agents, initialId, firstRoom, importRoom, markLoaded: id => loadedRooms.add(id), setWindow: (id, w) => roomWindows.set(id, w)});
+    return true;
+  }
+
+  async function refreshRestored(model){
+    if(model!==localStorageModel)return;
+    const epoch=storageEpoch,scope=authEnabled?auth.getIdentity()?.id:'static-preview';
+    hydrating=true;
+    try{await hydrateModel(model,scope,epoch);}
+    finally{hydrating=false;}
+  }
+  function setRecoveryBusy(model,busy){
+    if(model!==localStorageModel)return;
+    storageReady=!busy;onRenderChat();
+  }
   async function initializeStorage() {
     if (!persist || localStorageModel || hydrating) return;
     const identity = auth.getIdentity();
@@ -225,29 +265,7 @@ export function createStorageBridge({
           }
         }
       });
-      const recovered = await model.hydrateIndex();
-      let initialId = recovered.agents[0]?.id ?? null, firstRoom, missingRoom = null;
-      const limit = globalConfig.snapshot().chatWindowSize ?? 50;
-      try {
-        firstRoom = model.hydrateRoomWindow ? await model.hydrateRoomWindow(initialId, {limit, lazyBlobs: true}) : await model.hydrateRoom(initialId);
-      } catch (error) {
-        if (!['MOUNT_REQUIRED', 'MOUNT_PERMISSION_REQUIRED', 'MOUNT_DATA_MISSING', 'MOUNT_SOURCE_REQUIRED', 'MOUNT_SOURCE_DAMAGED', 'MOUNT_CHANGED', 'MOUNT_IDENTITY_MISMATCH', 'HASH_MISMATCH', 'NotFoundError', 'TypeMismatchError'].includes(typeof error.code === 'string' ? error.code : error.name)) throw error;
-        missingRoom = typeof error.code === 'string' ? error.code : error.name;
-        initialId = null;
-        if (!recovered.roomIndex.has(null)) firstRoom = {messages: new Map(), drafts: []};
-      }
-      if (epoch !== storageEpoch || (authEnabled && (auth.getIdentity()?.id !== scope || auth.isBlocked()))) {
-        await model.close();
-        return;
-      }
-      localStorageModel = model;
-      persistedRooms = recovered.roomIndex;
-      loadedRooms = new Set();
-      roomLoads = new Map();
-      roomWindows = new Map();
-      if (missingRoom) storageError = missingRoom;
-      storageReady = true;
-      onHydrated({agents: recovered.agents, initialId, firstRoom, importRoom, markLoaded: id => loadedRooms.add(id), setWindow: (id, w) => roomWindows.set(id, w)});
+      if(!await hydrateModel(model,scope,epoch)){await model.close();return;}
       accountData.refresh();
       void model.documents.autoCommit().catch(() => {});
       void model.maintain().catch(() => {});
@@ -318,6 +336,7 @@ export function createStorageBridge({
     trimRooms,
     prepareRoomDeletion,
     initializeStorage,
+    refreshRestored,setRecoveryBusy,
     resetOnAuthChange,
     bindWindowHooks,
     retryStorage: () => { void retryRetired(); if (localStorageModel) void localStorageModel.retry().catch(() => {}); else void initializeStorage(); },

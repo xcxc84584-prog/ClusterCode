@@ -66,7 +66,7 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
      if(manifestCheckCache.size>=128)manifestCheckCache.delete(manifestCheckCache.keys().next().value);
      manifestCheckCache.set(cacheKey,{hash:row.hash,size:manifest.size,lastModified:manifest.lastModified,localBlocks});
     }
-    if(localBlocks.length){
+    if(localBlocks.length&&row.dataVerification!=='DEFERRED'){
      const data=await dir.getDirectoryHandle('blocks');
      await runBatch(localBlocks,4,async block=>{
       if(!/^[a-f0-9-]{36}$/.test(block.key)||!Number.isSafeInteger(block.size)||block.size<0)throw fail('MOUNT_DATA_MISSING');
@@ -104,19 +104,44 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
    }catch(e){if(!live())return {...state};if(candidate&&damaged(e)){await invalidate(candidate,e);return {...state};}return update('unavailable',code(e));}
   })();checking=job;try{return await job;}finally{if(checking===job){checking=null;if(refreshPending&&!busy&&!closed){refreshPending=false;void check().catch(()=>{});}}}
  }
+ // Discover only the explicitly selected parent's immediate repositories.
+ async function discover(handle){
+  const owned=[],foreign=[],invalid=[];
+  for await(const child of handle.values()){
+   if(child.kind!=='directory'||!dedicated.test(child.name))continue;
+   try{
+    const value=await marker(child);
+    if(value?.schemaVersion!==1||value.id!==dedicated.exec(child.name)[1])throw fail('MOUNT_IDENTITY_MISMATCH');
+    if(value.owner!==it.scope){foreign.push(child.name);continue;}
+    let hasBackups=false;
+    try{await child.getDirectoryHandle('backups');hasBackups=true;}catch(e){if(e.name!=='NotFoundError')throw e;}
+    owned.push({id:value.id,directory:child.name,hasBackups});
+   }catch(e){if(!damaged(e))throw e;invalid.push(child.name);}
+  }
+  if(owned.length>1){
+   const backed=owned.filter(x=>x.hasBackups);
+   if(backed.length===1)return backed[0]; // empty duplicate from an older release
+   throw fail('MOUNT_SELECTION_REQUIRED');
+  }
+  if(owned.length)return owned[0];
+  if(invalid.length)throw fail('MOUNT_IDENTITY_MISMATCH');
+  if(foreign.length)throw fail('MOUNT_OWNER_MISMATCH');
+  return null;
+ }
  async function bind(adoptOnly=false){
   assertOpen();if(busy)throw fail('MOUNT_BUSY');if(!picker)throw fail('MOUNT_UNSUPPORTED');
   // Start the picker in the user's gesture. Cancellation does not alter the
   // current binding. Validation precedes the one atomic replacement.
   busy=true;++operation;checking=null;
   try{
-   const selected=picker({mode:'readwrite'});const [previous,handle]=await Promise.all([it.getMount(),selected]);assertOpen();
+   const handle=await picker({mode:'readwrite'});assertOpen();
+   const bindSelected=async()=>{const previous=await it.getMount();
    if(handle?.kind!=='directory'||await handle.queryPermission(permission)!=='granted')throw fail('MOUNT_PERMISSION_REQUIRED');
    const existing=dedicated.exec(handle.name);let next;
-   if(adoptOnly||existing){
+   if(existing){
     const value=await marker(handle);
     if(value?.schemaVersion!==1||!existing||value.id!==existing[1]||value.owner!==it.scope||!it.scope)throw fail('MOUNT_OWNER_MISMATCH');
-    next={id:value.id,directory:handle.name,handle,direct:true,prompted:false,owner:it.scope,needsCatalog:!(await it.mountRefs?.(value.id))?.backups?.length,binding:crypto.randomUUID(),...(previous?.id===value.id?{sources:previous.sources??[]}: {})};
+    next={id:value.id,directory:handle.name,handle,direct:true,prompted:false,owner:it.scope,needsCatalog:previous?.id===value.id&&previous.needsCatalog||!(await it.mountRefs?.(value.id))?.backups?.length,binding:crypto.randomUUID(),...(previous?.id===value.id?{sources:previous.sources??[]}: {})};
    }else if(previous&&!previous.direct&&(previous.owner===undefined||previous.owner===it.scope)&&await sameFolder(handle,previous.handle)){
     // Selecting the same parent must not silently allocate a different mount
     // identity. Fence existing writers while preserving the verified location.
@@ -126,10 +151,17 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
      for(const source of historical)if(await sameFolder(source.handle,handle)){known=source;break;}
      if(known){next={...known,handle,owner:it.scope,prompted:false,binding:crypto.randomUUID()};}
      else{
-     const id=crypto.randomUUID(),directory='ClusterCode-'+id,folder=await handle.getDirectoryHandle(directory,{create:true});
-    const file=await folder.getFileHandle(markerName,{create:true}),writer=await file.createWritable();
-    try{await writer.write(JSON.stringify({schemaVersion:1,id,owner:it.scope}));await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}
-    next={id,directory,handle,prompted:false,owner:it.scope,binding:crypto.randomUUID()};
+     const found=it.scope?await discover(handle):null;
+     if(found){
+      const {hasBackups,...identity}=found;
+      next={...identity,handle,prompted:false,owner:it.scope,binding:crypto.randomUUID(),needsCatalog:hasBackups&&!(await it.mountRefs?.(found.id))?.backups?.length};
+     }else{
+      if(adoptOnly)throw fail('MOUNT_SOURCE_REQUIRED');
+      const id=crypto.randomUUID(),directory='ClusterCode-'+id,folder=await handle.getDirectoryHandle(directory,{create:true});
+      const file=await folder.getFileHandle(markerName,{create:true}),writer=await file.createWritable();
+      try{await writer.write(JSON.stringify({schemaVersion:1,id,owner:it.scope}));await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}
+      next={id,directory,handle,prompted:false,owner:it.scope,binding:crypto.randomUUID()};
+     }
      }
     }
    // A new write destination does not make previously relocated bytes disappear.
@@ -143,6 +175,8 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
     }
    }
    try{await inspect(next);}catch(e){if(previous?.id===next.id&&damaged(e))await invalidate(previous,e);throw e;}await publish(previous,next);return update(next.needsCatalog?'catalog-required':'mounted');
+   };
+   return globalThis.navigator?.locks&&it.scope?await navigator.locks.request('cc-mount:'+it.scope,bindSelected):await bindSelected();
   }catch(e){if(e.name==='AbortError')return {...state};if(!record)update(picker?'unmounted':'unsupported',code(e));throw e;}
   finally{release();}
  }
@@ -225,7 +259,7 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
  async function resolveSourceRoot(current,mountId){
   if(current.id===mountId)return {root:await validated(current),historical:false};
   if(!/^[a-f0-9-]{36}$/.test(mountId)||!it.scope||current.owner!==it.scope)throw fail('MOUNT_REQUIRED');
-  for(const source of current.sources??[]){
+  for(const source of [current,...current.sources??[]]){
    if(source.direct&&source.id!==mountId)continue;
    try{
     if(await source.handle.queryPermission(permission)!=='granted')continue;
