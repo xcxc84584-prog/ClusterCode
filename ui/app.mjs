@@ -66,21 +66,22 @@ export function mountApp({
   });
   let localStorageModel,hydrating=false,storageReady=!persist,storageJob,bootSettled=false,storageEpoch=0,storageError=null,externalChange=false,retiredError=false;
   const retiredStorage=new Map();
-  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
+  let persistedRooms=new Map(),loadedRooms=new Set(),roomLoads=new Map(),roomWindows=new Map(),navigationEpoch=0,importingRoom=false,trimmingRooms=false;
   const storageLabels={
-    'zh-TW':['本機儲存失敗，尚未保存：','其他分頁已更新資料，請先保存再重新整理。','重試'],
-    en:['Local storage not saved: ','Data changed in another tab. Save before refreshing.','Retry'],
-    fr:['Enregistrement local échoué : ','Données modifiées dans un autre onglet. Enregistrez avant de recharger.','Réessayer'],
-    ja:['ローカル保存に失敗：','別のタブで更新されました。保存してから再読み込みしてください。','再試行'],
-    es:['No se guardaron los datos locales: ','Datos modificados en otra pestaña. Guarda antes de recargar.','Reintentar'],
-    hi:['स्थानीय डेटा सहेजा नहीं गया: ','दूसरे टैब में डेटा बदला है। रीफ़्रेश से पहले सहेजें।','फिर कोशिश करें']
+    'zh-TW':['本機儲存失敗，尚未保存：','其他分頁已更新資料，請先保存再重新整理。','重試','此聊天室在另一分頁已更新，本地變更已保留至衝突分支，請重新整理後檢視。'],
+    en:['Local storage not saved: ','Data changed in another tab. Save before refreshing.','Retry','This room changed in another tab. Local edits were saved to a conflict branch; reload to review.'],
+    fr:['Enregistrement local échoué : ','Données modifiées dans un autre onglet. Enregistrez avant de recharger.','Réessayer','Ce salon a été modifié dans un autre onglet. Les modifications locales sont conservées sur une branche de conflit ; rechargez pour vérifier.'],
+    ja:['ローカル保存に失敗：','別のタブで更新されました。保存してから再読み込みしてください。','再試行','このチャットは別のタブで更新されました。ローカル変更は競合ブランチに保存されました。再読み込みして確認してください。'],
+    es:['No se guardaron los datos locales: ','Datos modificados en otra pestaña. Guarda antes de recargar.','Reintentar','Esta sala cambió en otra pestaña. Los cambios locales se guardaron en una rama de conflicto; recarga para revisar.'],
+    hi:['स्थानीय डेटा सहेजा नहीं गया: ','दूसरे टैब में डेटा बदला है। रीफ़्रेश से पहले सहेजें।','फिर कोशिश करें','यह कक्ष दूसरे टैब में बदला है। स्थानीय बदलाव संघर्ष शाखा में सहेजे गए हैं; समीक्षा के लिए रीलोड करें।']
   };
   function storageNotice(){
     const el=$('#storageNotice');if(!persist||!el?.querySelector)return;
-    const [fail,changed,retry]=storageLabels[lang]??storageLabels.en;
+    const [fail,changed,retry,conflict]=storageLabels[lang]??storageLabels.en;
+    const isConflict=storageError==='ROOM_CONFLICT';
     el.hidden=!storageError&&!externalChange&&!retiredError;
-    el.querySelector('span').textContent=storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):changed;
-    el.querySelector('button').hidden=!storageError&&!retiredError;el.querySelector('button').textContent=retry;
+    el.querySelector('span').textContent=isConflict?conflict:storageError||retiredError?fail+(storageError??'PREVIOUS_SCOPE_PENDING'):changed;
+    el.querySelector('button').hidden=isConflict||(!storageError&&!retiredError);el.querySelector('button').textContent=retry;
   }
   const agentChanged=(id,value)=>{if(!hydrating)localStorageModel?.agent(id,value);};
   const roomChanged=(...args)=>{if(!hydrating&&!importingRoom)localStorageModel?.room(...args);};
@@ -245,10 +246,26 @@ export function mountApp({
   async function ensureRoom(id){
     if(!needsRoom(id))return true;if(roomLoads.has(id))return roomLoads.get(id);
     const scope=storageEpoch,model=localStorageModel,job=inlineProgress.start(t('loading'));
-    const pending=(async()=>{try{await model.flush();const recovered=await model.hydrateRoom(id);if(scope!==storageEpoch||model!==localStorageModel||roomLoads.get(id)!==pending)return false;importRoom(recovered);loadedRooms.add(id);return true;}
+    const limit=globalConfig.snapshot().chatWindowSize??50;
+    const pending=(async()=>{try{await model.flush();const recovered=model.hydrateRoomWindow?await model.hydrateRoomWindow(id,{limit,lazyBlobs:true}):await model.hydrateRoom(id);if(scope!==storageEpoch||model!==localStorageModel||roomLoads.get(id)!==pending)return false;importRoom(recovered);if(recovered.hasMore!==undefined)roomWindows.set(id,{hasMore:recovered.hasMore,oldestCursor:recovered.oldestCursor,loading:false});loadedRooms.add(id);return true;}
       catch(error){if(scope===storageEpoch){if(error?.code==='ROOM_VERSION_CHANGED')externalChange=true;else storageError=error?.code??error?.name??'ERROR';storageNotice();}return false;}
       finally{job.finish();if(scope===storageEpoch&&roomLoads.get(id)===pending)roomLoads.delete(id);}})();
     roomLoads.set(id,pending);return pending;
+  }
+  async function loadOlder(id=agentId){
+    const model=localStorageModel,win=roomWindows.get(id);
+    if(!model?.hydrateRoomWindow||!win?.hasMore||win.loading)return;
+    const epoch=storageEpoch,limit=globalConfig.snapshot().chatWindowSize??50;
+    win.loading=true;const job=inlineProgress.start(t('loading'));
+    try{
+      const older=await model.hydrateRoomWindow(id,{limit,before:win.oldestCursor,lazyBlobs:true});
+      if(epoch!==storageEpoch||model!==localStorageModel)return;
+      const items=older.messages.get(id)??[];
+      if(items.length)rooms.prepend(id,items);
+      roomWindows.set(id,{hasMore:older.hasMore,oldestCursor:older.oldestCursor,loading:false});
+      if(work==='chat'&&agentId===id)chat();
+    }catch(error){if(epoch===storageEpoch){win.loading=false;storageError=error?.code??error?.name??'ERROR';storageNotice();}}
+    finally{job.finish();}
   }
   function noteRoom(id){if(!localStorageModel)return;loadedRooms.delete(id);loadedRooms.add(id);void trimRooms();}
   async function trimRooms(){
@@ -413,7 +430,7 @@ export function mountApp({
       .sort((a,b)=>(b.at||0)-(a.at||0)||(b.order||0)-(a.order||0));
   }
   function clearRoom(id) {
-    persistedRooms.delete(id);loadedRooms.delete(id);roomLoads.delete(id);
+    persistedRooms.delete(id);loadedRooms.delete(id);roomLoads.delete(id);roomWindows.delete(id);
     execution?.remove?.(id);
     if (id === agentId) releasePreviews();
     activeStreams.delete(id);rooms.delete(id);
@@ -549,8 +566,8 @@ export function mountApp({
       previews.set(file.id, cached);
       return cached.url;
     }
-    const size = file.file.size, budget = 32 * 1024 * 1024;
-    if (size > budget) return null;
+    const size = blob?.size ?? file.size ?? file.file?.size ?? 0, budget = 32 * 1024 * 1024;
+    if (!blob || size > budget) return null;
     while (previews.size && (previews.size >= 48 || previewBytes + size > budget)) {
       const [id, item] = previews.entries().next().value;
       URL.revokeObjectURL(item.url);
@@ -573,14 +590,15 @@ export function mountApp({
         observer.unobserve(img);
         const file = rooms.file(room, img.dataset.preview);
         if(!file)continue;
-        const attach=blob=>{if(room!==agentId||!img.isConnected||rooms.file(room,file.id)?.file!==file.file)return;const url=previewURL(file,blob);if(url)img.src=url;};
-        if(imageMime(file))void validateImage(file).then(data=>attach(data.blob),()=>{});
-        else if(file.file.type==='image/svg+xml'&&file.file.size<=2097152)attach(file.file);
+        const attach=blob=>{const cur=rooms.file(room,file.id);if(room!==agentId||!img.isConnected||cur?.file!==file.file||cur?.lazyBlobKey!==file.lazyBlobKey)return;const url=previewURL(file,blob);if(url)img.src=url;};
+        const resolve=file.file?Promise.resolve(file.file):file.lazyBlobKey?attachmentBlob(file):Promise.reject(Error('FILE_UNAVAILABLE'));
+        if(imageMime(file))void resolve.then(blob=>validateImage({...file,file:blob})).then(data=>attach(data.blob),()=>{});
+        else if((file.file?.type||file.type)==='image/svg+xml'&&(file.size??file.file?.size??0)<=2097152)void resolve.then(attach,()=>{});
       }
     }, {root:$('.messages'), rootMargin:'160px'});
     for (const img of host.querySelectorAll('[data-preview]')) previewObserver.observe(img);
   }
-  const isImage=f=>!!imageMime(f)||f.file?.type.startsWith('image/');
+  const isImage=f=>!!imageMime(f)||(f.file?.type||f.type||'').startsWith('image/');
   function libraryFiles(a,view){
     const q = normalizeQuery(queryOf(a?.id ?? null, view));
     return rooms.files(a?.id ?? null).filter(f => (view === 'images' ? isImage(f) : !isImage(f)) && normalizeQuery(f.name).includes(q));
@@ -591,7 +609,7 @@ export function mountApp({
       normalizeQuery([messageText(m), ...(m.files ?? []).map(f=>f.name)].join(' ')).includes(query));
   }
   function fileMarkup(file) {
-    const preview = (imageMime(file)||file.file?.type==='image/svg+xml') ? '<img data-preview="'+esc(file.id)+'" alt="">' : '';
+    const preview = (imageMime(file)||(file.file?.type||file.type)==='image/svg+xml') ? '<img data-preview="'+esc(file.id)+'" alt="">' : '';
     return '<button type="button" data-act="'+(canPreviewMarkdown(file)?'previewMarkdown:':attachmentKind(file)==='image'?'openAttachment:':'downloadFile:')+esc(file.id)+'" data-file-operation="'+esc(file.id)+'" title="'+esc(file.name)+
       '" aria-label="'+esc(t(attachmentKind(file)==='download'?'downloadMessage':'viewAttachment')+': '+file.name)+'">'+preview+
       attachmentContent(file,lang)+'</button>';
@@ -649,7 +667,7 @@ export function mountApp({
       messageList?.dispose();
       $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas>' +
         '<div class="messages"><div class="chatinner">' +
-        '<div id="messageList"></div><div id="libraryResults"></div></div></div>' +
+        '<div id="loadOlderHost" hidden></div><div id="messageList"></div><div id="libraryResults"></div></div></div>' +
         composerMarkup({t,L})+'<div id="messageControls"></div></div>';
       messageList = createVirtualList($('#messageList'), $('.messages'), 96, {measure:true, threshold:80, onUnmount:node=>{if(previewObserver)for(const img of node.querySelectorAll('[data-preview]'))previewObserver.unobserve(img)},onMount:node=>{observePreviews(node);void hydrateMarkdown(node,{t,toast,onResize:()=>messageList?.render(),onResult:ok=>{if(!ok)logger.emit('markdown.render.failed',{}, {outcome:'failed'})}})}});
       chatLanguage = lang;
@@ -663,6 +681,12 @@ export function mountApp({
     $('.composerwrap').hidden = !!selection;
     $('#messageList').hidden = !['chat','favorites'].includes(view);
     $('#libraryResults').hidden = view === 'chat';
+    const olderHost = $('#loadOlderHost');
+    if (olderHost) {
+      const canLoadOlder = view === 'chat' && !!roomWindows.get(id)?.hasMore;
+      olderHost.hidden = !canLoadOlder;
+      olderHost.innerHTML = canLoadOlder ? '<button type="button" class="choice" data-act="loadOlder">' + esc(t('loading')) + ' ↑</button>' : '';
+    }
     if (changedRoom || changedView) {
       releasePreviews();
       destroyLibrary();
@@ -786,7 +810,8 @@ export function mountApp({
     }
   }
   async function attachmentBlob(file){
-    if(file.documentPath||canPreviewMarkdown(file)&&localStorageModel){const model=localStorageModel;if(!model)throw Error('STORAGE_UNAVAILABLE');return model.attachmentDocuments.blob(file);}
+    if(file.documentPath||canPreviewMarkdown(file)&&localStorageModel&&!file.lazyBlobKey){const model=localStorageModel;if(!model)throw Error('STORAGE_UNAVAILABLE');return model.attachmentDocuments.blob(file);}
+    if(!file.file&&file.lazyBlobKey){const model=localStorageModel;if(!model?.loadAttachmentBlob)throw Error('STORAGE_UNAVAILABLE');return model.loadAttachmentBlob(file);}
     return file.file;
   }
   async function downloadAttachment(file){const epoch=storageEpoch;try{const blob=await attachmentBlob(file);if(epoch===storageEpoch)downloadLocal(blob,file.name);}catch{if(epoch===storageEpoch)toast(t('batchFailed'));}}
@@ -813,7 +838,7 @@ export function mountApp({
     if(kind==='markdown')items.push(item('edit','editFile','edit',!canEdit));
     items.push(item('trash','historyDelete','delete',!canEdit),item('download','downloadMessage','download'));
     if(messageId!==null)items.push(item('bookmark','favorite','favorite',!canEdit,!!file.favorite));
-    if(kind==='markdown'||file.file?.type==='text/plain'||imageMime(file)==='image/png')items.push(item('copy','copyFile','copy'));
+    if(kind==='markdown'||(file.file?.type||file.type)==='text/plain'||imageMime(file)==='image/png')items.push(item('copy','copyFile','copy'));
     items.push(item('rename','renameFile','rename',!canEdit));
     UI.modal('<div class="message-ops">'+UI.title(esc(t('fileActions')+' · '+file.name))+operationGrid(items)+'</div>',false,'modal-stage-file-actions');
     if(context)$('#settingsDialog .row button').onclick=e=>{e.stopPropagation();back();};
@@ -822,20 +847,20 @@ export function mountApp({
       switch(btn.dataset.fileAction){
         case 'view':case 'edit':openAttachment(id,false,btn.dataset.fileAction==='edit',context);break;
         case 'download':void downloadAttachment(file);break;
-        case 'favorite':if(changeFile(target,{...file,favorite:!file.favorite}))back();break;
+        case 'favorite':{const loaded=file.lazyBlobKey&&!file.file&&!file.documentPath?{...file,file:await attachmentBlob(file)}:file;if(changeFile(target,{...loaded,favorite:!file.favorite}))back();break;}
         case 'delete':
           UI.modal(UI.title(esc(file.name))+'<p>'+esc(t('removeAttachment'))+'?</p><div class="history-actions compact-actions">'+UI.btn('back',t('cancel'),'close','attachment-control')+'<button type="button" id="fileRemoveConfirm" class="attachment-control" title="'+esc(t('historyConfirm'))+'" aria-label="'+esc(t('historyConfirm'))+'">'+icon('trash-check')+'</button></div>',false,'modal-stage-file-delete');
           $('#fileRemoveConfirm').onclick=()=>{if(changeFile(target,null)){logger.emit('attachment.removed',{count:1});if(context&&!openAttachmentCollection(context.messageId))UI.close();else if(!context)UI.close();}};break;
         case 'rename':
           UI.modal(UI.title(esc(t('renameFile')))+'<form id="fileRenameForm" class="agent-rename-form"><input id="fileRename" type="text" maxlength="240" required aria-label="'+esc(t('renameFile'))+'"><div class="history-actions compact-actions">'+UI.btn('back',t('cancel'),'close','attachment-control')+'<button type="submit" class="attachment-control" title="'+esc(t('save'))+'" aria-label="'+esc(t('save'))+'">'+icon('check')+'</button></div></form>',false,'modal-stage-file-rename');
-          $('#fileRename').value=file.name;$('#fileRenameForm').onsubmit=e=>{e.preventDefault();const name=$('#fileRename').value.trim();if(!name||/[\\/\u0000-\u001f]/.test(name))return;if(changeFile(target,{...file,name,...(file.documentPath?{}:{file:new File([file.file],name,{type:file.file.type,lastModified:file.file.lastModified})})}))back();};break;
-        case 'copy':{const epoch=storageEpoch;try{if(imageMime(file)==='image/png'){const data=await validateImage(file);if(epoch!==storageEpoch)return;await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else{const data=await (await attachmentBlob(file)).text();if(epoch!==storageEpoch)return;await navigator.clipboard.writeText(data);}if(epoch===storageEpoch)toast(t('copiedMessage'));}catch{if(epoch===storageEpoch)toast(t('copyFailed'))}break;}
+          $('#fileRename').value=file.name;$('#fileRenameForm').onsubmit=async e=>{e.preventDefault();const name=$('#fileRename').value.trim();if(!name||/[\\/\u0000-\u001f]/.test(name))return;const srcBlob=file.documentPath?null:await attachmentBlob(file);if(changeFile(target,{...file,name,...(file.documentPath?{}:{file:new File([srcBlob],name,{type:srcBlob.type,lastModified:srcBlob.lastModified})})}))back();};break;
+        case 'copy':{const epoch=storageEpoch;try{if(imageMime(file)==='image/png'){const blob=await attachmentBlob(file);const data=await validateImage({...file,file:blob});if(epoch!==storageEpoch)return;await navigator.clipboard.write([new ClipboardItem({'image/png':data.blob})]);}else{const data=await (await attachmentBlob(file)).text();if(epoch!==storageEpoch)return;await navigator.clipboard.writeText(data);}if(epoch===storageEpoch)toast(t('copiedMessage'));}catch{if(epoch===storageEpoch)toast(t('copyFailed'))}break;}
       }
     };
   }
   function openAttachment(id,fromCollection=false,edit=false,priorContext=null){
     if(work!=='chat'||selection)return false;
-    const target=fileTarget(id);if(!target?.file?.file&&!target?.file?.documentPath)return false;
+    const target=fileTarget(id);if(!target?.file?.file&&!target?.file?.documentPath&&!target?.file?.lazyBlobKey)return false;
     const {file,room,messageId}=target;
     const context=priorContext||(fromCollection&&collectionContext?.room===agentId?collectionContext:null);
     const back=context?()=>{if(agentId===room&&!openAttachmentCollection(context.messageId))UI.close()}:null;
@@ -844,11 +869,16 @@ export function mountApp({
       const model=localStorageModel,epoch=storageEpoch;
       const allowed=()=>epoch===storageEpoch&&model===localStorageModel&&editable()&&findAttachment(id)===target.file;
       const save=model&&editable()?updated=>{if(!allowed())return false;const ok=changeFile(target,updated);if(ok){target.file=findAttachment(id);toast(t('fileSaved'));}return ok;}:null;
-      void openMarkdownFile(file,{t,logger,toast,back,locale:lang,save,edit,allowed,storage:model?.attachmentDocuments});
+      const openMd=resolved=>openMarkdownFile(resolved,{t,logger,toast,back,locale:lang,save,edit,allowed,storage:model?.attachmentDocuments});
+      if(!file.file&&!file.documentPath&&file.lazyBlobKey)void attachmentBlob(file).then(blob=>{if(epoch===storageEpoch)void openMd({...file,file:blob});},()=>{if(epoch===storageEpoch)toast(t('batchFailed'));});
+      else void openMd(file);
     }else if(kind==='image'){
       const source=context?.files||(messageId===null?draftFiles():viewOf(agentId)==='images'?rooms.files(agentId):filesFor(messageId));
       const images=source.filter(f=>attachmentKind(f)==='image');
-      openImageViewer(images,images.findIndex(f=>f.id===id),{t,locale:lang,back,logger});
+      if(images.some(f=>!f.file&&f.lazyBlobKey)){
+        const epoch=storageEpoch;
+        void Promise.all(images.map(async f=>f.file||!f.lazyBlobKey?f:{...f,file:await attachmentBlob(f)})).then(resolved=>{if(epoch===storageEpoch)openImageViewer(resolved,resolved.findIndex(f=>f.id===id),{t,locale:lang,back,logger});},()=>{if(epoch===storageEpoch)toast(t('batchFailed'));});
+      }else openImageViewer(images,images.findIndex(f=>f.id===id),{t,locale:lang,back,logger});
     }else void downloadAttachment(file);
     return true;
   }
@@ -1000,6 +1030,7 @@ export function mountApp({
     },
     previewMarkdown: id => openAttachment(id),
     openAttachment:id=>openAttachment(id),
+    loadOlder:()=>void loadOlder(),
     attachmentDraft:()=>openAttachmentCollection(null),
     attachmentCollection:id=>openAttachmentCollection(id),
     collectionFile:id=>openAttachment(id,true),
@@ -1132,7 +1163,8 @@ export function mountApp({
         else if(state==='SAVED'||state==='ERROR'){storageJob?.finish();storageJob=null;storageError=state==='ERROR'?(code??'ERROR'):null;storageNotice();}
       },onEvent:(event,details)=>logger.emit(event,{},details),onMountChange:()=>{if(epoch===storageEpoch)accountData.refreshMount();},onSyncChange:state=>{if(epoch===storageEpoch){accountData.refreshMount();if(state.status!=='running')void accountData.refreshLocalUsage();}}});
       const recovered=await model.hydrateIndex();let initialId=recovered.agents[0]?.id??null,firstRoom,missingRoom=null;
-      try{firstRoom=await model.hydrateRoom(initialId);}catch(error){
+      const limit=globalConfig.snapshot().chatWindowSize??50;
+      try{firstRoom=model.hydrateRoomWindow?await model.hydrateRoomWindow(initialId,{limit,lazyBlobs:true}):await model.hydrateRoom(initialId);}catch(error){
         // An unavailable external attachment must not lock out account settings
         // or overwrite the unloaded room. Keep its index and open a fresh room.
         if(!['MOUNT_REQUIRED','MOUNT_PERMISSION_REQUIRED','MOUNT_DATA_MISSING','MOUNT_SOURCE_REQUIRED','MOUNT_SOURCE_DAMAGED','MOUNT_CHANGED','MOUNT_IDENTITY_MISMATCH','HASH_MISMATCH','NotFoundError','TypeMismatchError'].includes(typeof error.code==='string'?error.code:error.name))throw error;
@@ -1143,8 +1175,8 @@ export function mountApp({
       localStorageModel=model;
       agents=createAgentIndex(recovered.agents,{onChange:agentChanged});
       rooms=createRoomStore({onChange:roomChanged});
-      persistedRooms=recovered.roomIndex;loadedRooms=new Set();roomLoads=new Map();
-      if(firstRoom){loadedRooms.add(initialId);importRoom(firstRoom);agentId=initialId;}
+      persistedRooms=recovered.roomIndex;loadedRooms=new Set();roomLoads=new Map();roomWindows=new Map();
+      if(firstRoom){loadedRooms.add(initialId);importRoom(firstRoom);if(firstRoom.hasMore!==undefined)roomWindows.set(initialId,{hasMore:firstRoom.hasMore,oldestCursor:firstRoom.oldestCursor,loading:false});agentId=initialId;}
       else{agentId=emptyRoom().id;loadedRooms.add(agentId);}
       if(missingRoom)storageError=missingRoom;
       storageReady=true;render();accountData.refresh();void model.documents.autoCommit().catch(()=>{});void model.maintain().catch(()=>{});void checkLocalFolder();

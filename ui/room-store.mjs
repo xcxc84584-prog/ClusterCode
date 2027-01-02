@@ -97,6 +97,26 @@ export function createRoomStore({onChange=()=>{}}={}) {
     files: id => Array.from(rooms.get(id)?.filesById.values() ?? []),
     file: (id, fileId) => rooms.get(id)?.filesById.get(fileId),
     append, updateMessages,
+    prepend(id, items) {
+      const room = state(id);
+      const added = [];
+      for (const message of items) {
+        if (room.messagesById.has(message.id)) continue;
+        const ids = (message.files ?? []).map(f => f.id).filter(Boolean);
+        if (new Set(ids).size !== ids.length || ids.some(fid => room.filesById.has(fid))) continue;
+        const record = messageRecord({ ...message, persistOrder: message.persistOrder ?? room.nextOrder++ });
+        room.nextOrder = Math.max(room.nextOrder, record.persistOrder + 1);
+        room.messagesById.set(record.id, record);
+        for (const file of record.files ?? []) if (file.id) { room.filesById.set(file.id, file); room.fileOwners.set(file.id, record.id); }
+        added.push(record);
+      }
+      if (!added.length) return 0;
+      room.messages = [...added, ...room.messages].sort((a, b) => a.persistOrder - b.persistOrder);
+      room.messageView = protect(room.messages);
+      room.positions.clear();
+      room.messages.forEach((m, index) => room.positions.set(m.id, index));
+      return added.length;
+    },
     removeMessages(id, ids) {
       const room = rooms.get(id);
       if (!room) return;

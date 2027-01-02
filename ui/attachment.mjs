@@ -4,13 +4,13 @@ import {isMarkdown} from './markdown-index.mjs';
 const ext=f=>String(f.name||'').match(/\.([a-z0-9]{1,10})$/i)?.[1].toUpperCase()||'';
 const tones={PDF:'red',DOC:'blue',DOCX:'blue',XLS:'green',XLSX:'green',CSV:'green',PPT:'orange',PPTX:'orange',HTML:'orange',HTM:'orange',MD:'purple',MARKDOWN:'purple',ZIP:'gold',RAR:'gold','7Z':'gold',PNG:'blue',JPG:'blue',JPEG:'blue',GIF:'blue',WEBP:'blue',SVG:'purple'};
 export function attachmentKind(f){
- const name=f.name, mime=f.file?.type||'';
+ const name=f.name, mime=f.file?.type||f.type||'';
  if(f.documentPath||isMarkdown({kind:'file',name,mime}))return 'markdown';
  if(imageMime(f))return 'image';
  return 'download';
 }
 export function imageMime(f){
- const type=f.file?.type||'', e=ext(f), mime=e==='PNG'?'image/png':e==='JPG'||e==='JPEG'?'image/jpeg':'';
+ const type=f.file?.type||f.type||'', e=ext(f), mime=e==='PNG'?'image/png':e==='JPG'||e==='JPEG'?'image/jpeg':'';
  return mime&&(!type||type==='application/octet-stream'||type===mime)?mime:'';
 }
 export function attachmentSize(bytes,locale){

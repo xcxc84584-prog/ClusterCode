@@ -21,9 +21,14 @@ async function verify(record){
 }
 export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bind(globalThis),onChange=()=>{},onBindingChange=()=>{}}={}){
  let record,state={status:'loading'},busy=false,closed=false,checking,refreshPending=false,operation=0;
+ const manifestCheckCache=new Map();
+ async function runBatch(items,limit,fn){
+  let i=0;const workers=Array.from({length:Math.min(limit,items.length)},async()=>{while(i<items.length){const item=items[i++];await fn(item);}});
+  await Promise.all(workers);
+ }
  const update=(status,code)=>{state={status,name:record?.handle?.name??null,mountId:record?.id??null,code,binding:record?.binding};if(!closed)try{onChange({...state});}catch{}return {...state};};
  const publish=async(previous,next,fault)=>{
-  assertOpen();await it.setMount(previous?.id??null,next,{binding:previous?.binding??null,fault});record=next;
+  assertOpen();await it.setMount(previous?.id??null,next,{binding:previous?.binding??null,fault});record=next;manifestCheckCache.clear();
   try{onBindingChange();}catch{}
  };
  function assertOpen(){if(closed)throw fail('STORAGE_CLOSED');}
@@ -37,36 +42,46 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
  }
  // Inspect committed references, not file bodies. Missing or truncated data is
  // detected on startup/focus; hashes are still checked on each actual read.
- async function checkRefs(current,root){
+ // Repeated non-deep checks skip re-hashing unchanged manifest.json files.
+ async function checkRefs(current,root,{deep=false}={}){
   const refs=await it.mountRefs?.(current.id);if(!refs)return;
   if(refs.blocks.length){
    const pool=await root.getDirectoryHandle('blocks');
-   for(const row of refs.blocks){const file=await (await pool.getFileHandle(row.key+'.bin')).getFile();if(file.size!==row.size)throw fail('MOUNT_DATA_MISSING');}
+   await runBatch(refs.blocks,4,async row=>{const file=await (await pool.getFileHandle(row.key+'.bin')).getFile();if(file.size!==row.size)throw fail('MOUNT_DATA_MISSING');});
   }
   if(refs.backups.length){
    const backups=await root.getDirectoryHandle('backups');
-   for(const row of refs.backups){
+   await runBatch(refs.backups,4,async row=>{
     const group=await backups.getDirectoryHandle(row.kind.toLowerCase()),dir=await group.getDirectoryHandle(row.id);
     const manifest=await (await dir.getFileHandle('manifest.json')).getFile();
-    // Verify the committed manifest and each expected physical block's size;
-    // no attachment contents are read during the background health check.
-    let saved;try{saved=JSON.parse(await manifest.text());}catch{throw fail('MOUNT_DATA_MISSING');}
-    if(saved.hash!==row.hash||await sha256(JSON.stringify(saved.body))!==row.hash||!Array.isArray(saved.body?.localBlocks))throw fail('MOUNT_DATA_MISSING');
-    if(saved.body.localBlocks.length){
-     const data=await dir.getDirectoryHandle('blocks');for(const block of saved.body.localBlocks){
+    const cacheKey=current.id+':'+(current.binding??'')+':'+row.id;
+    const cached=manifestCheckCache.get(cacheKey);
+    let localBlocks;
+    if(!deep&&cached&&cached.hash===row.hash&&cached.size===manifest.size&&typeof manifest.lastModified==='number'&&cached.lastModified===manifest.lastModified){
+     localBlocks=cached.localBlocks;
+    }else{
+     let saved;try{saved=JSON.parse(await manifest.text());}catch{throw fail('MOUNT_DATA_MISSING');}
+     if(saved.hash!==row.hash||await sha256(JSON.stringify(saved.body))!==row.hash||!Array.isArray(saved.body?.localBlocks))throw fail('MOUNT_DATA_MISSING');
+     localBlocks=saved.body.localBlocks.map(b=>({key:b.key,size:b.size}));
+     if(manifestCheckCache.size>=128)manifestCheckCache.delete(manifestCheckCache.keys().next().value);
+     manifestCheckCache.set(cacheKey,{hash:row.hash,size:manifest.size,lastModified:manifest.lastModified,localBlocks});
+    }
+    if(localBlocks.length){
+     const data=await dir.getDirectoryHandle('blocks');
+     await runBatch(localBlocks,4,async block=>{
       if(!/^[a-f0-9-]{36}$/.test(block.key)||!Number.isSafeInteger(block.size)||block.size<0)throw fail('MOUNT_DATA_MISSING');
       if((await (await data.getFileHandle(block.key+'.bin')).getFile()).size!==block.size)throw fail('MOUNT_DATA_MISSING');
-     }
+     });
     }
-   }
+   });
   }
  }
- async function inspect(current){
+ async function inspect(current,{deep=false}={}){
   const root=await verify(current);
-  try{await checkRefs(current,root);}catch(e){if(!damaged(e))throw e;await checkRefs(current,root);}
+  try{await checkRefs(current,root,{deep});}catch(e){if(deep||!damaged(e))throw e;await checkRefs(current,root,{deep:true});}
  }
  function release(){busy=false;if(refreshPending&&!closed){refreshPending=false;void check().catch(()=>{});}}
- async function check({claimPrompt=false}={}){
+ async function check({claimPrompt=false,deep=false}={}){
   assertOpen();if(busy){refreshPending=true;return {...state};}if(checking)return checking;
   const epoch=operation,live=()=>!closed&&!busy&&epoch===operation;let candidate;
   const job=(async()=>{
@@ -81,7 +96,7 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
      if(claimPrompt&&await it.claimMountPrompt(candidate.id)&&live())result.prompt=true;
      return result;
     }
-    await inspect(candidate);if(!live())return {...state};
+    await inspect(candidate,{deep});if(!live())return {...state};
     const current=await it.getMount();if(!live())return {...state};
     if(current?.id!==candidate.id||(current?.binding??null)!==(candidate.binding??null)){record=current;refreshPending=!!current;return update(record?'checking':picker?'unmounted':'unsupported','MOUNT_CHANGED');}
     if(candidate.owner!==undefined&&!candidate.binding){await publish(candidate,{...candidate,binding:crypto.randomUUID()});}
@@ -207,24 +222,55 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
   const {directory}=await pool(mountId,false);
   try{await directory.removeEntry(key+'.bin');}catch(e){if(e.name!=='NotFoundError')throw e;}
  }
+ async function resolveSourceRoot(current,mountId){
+  if(current.id===mountId)return {root:await validated(current),historical:false};
+  if(!/^[a-f0-9-]{36}$/.test(mountId)||!it.scope||current.owner!==it.scope)throw fail('MOUNT_REQUIRED');
+  for(const source of current.sources??[]){
+   if(source.direct&&source.id!==mountId)continue;
+   try{
+    if(await source.handle.queryPermission(permission)!=='granted')continue;
+    const root=source.direct?source.handle:await source.handle.getDirectoryHandle('ClusterCode-'+mountId);
+    const value=await marker(root);
+    if(value?.schemaVersion===1&&value.id===mountId&&value.owner===it.scope)return {root,historical:true};
+   }catch(e){if(damaged(e)||e.name==='NotAllowedError')continue;throw e;}
+  }
+  throw fail('MOUNT_REQUIRED');
+ }
  async function backupDirectory(kind,id,{create=false,mountId}={}){
   if(!['FULL','DIFF'].includes(kind)||! /^[a-f0-9-]{36}$/.test(id))throw fail('INVALID_BACKUP_ID');
-  const current=await it.getMount();if(!current)throw fail('MOUNT_REQUIRED');if(mountId&&mountId!==current.id)throw fail('MOUNT_REQUIRED');if(create&&current.needsCatalog)throw fail('BACKUP_CATALOG_REQUIRED');
+  const current=await it.getMount();if(!current)throw fail('MOUNT_REQUIRED');
+  const targetMountId=mountId??current.id;
+  if(create&&targetMountId!==current.id)throw fail('MOUNT_REQUIRED');
+  if(create&&current.needsCatalog)throw fail('BACKUP_CATALOG_REQUIRED');
   if(await current.handle.queryPermission(permission)!=='granted')throw fail('MOUNT_PERMISSION_REQUIRED');
-  const root=await validated(current),backups=await root.getDirectoryHandle('backups',{create}),group=await backups.getDirectoryHandle(kind.toLowerCase(),{create}),directory=await group.getDirectoryHandle(id,{create});
-  return {mountId:current.id,binding:current.binding,directory};
+  const {root,historical}=await resolveSourceRoot(current,targetMountId);
+  const backups=await root.getDirectoryHandle('backups',{create}),group=await backups.getDirectoryHandle(kind.toLowerCase(),{create}),directory=await group.getDirectoryHandle(id,{create});
+  return {mountId:targetMountId,binding:current.binding,directory,historical};
  }
  async function openBackup(kind,id,options={}){
-  const {mountId,binding}=await backupDirectory(kind,id,options);
-  async function file(key,create){
-   // Recheck permission and marker before every read/write, including recovery.
-   const found=await backupDirectory(kind,id,{create:false,mountId});if(found.binding!==binding)throw fail('MOUNT_CHANGED');const {directory}=found;
-   if(key==='manifest.json')return directory.getFileHandle(key,{create});
-   if(!/^[a-f0-9-]{36}$/.test(key))throw fail('INVALID_BLOCK_KEY');
-   return (await directory.getDirectoryHandle('blocks',{create})).getFileHandle(key+'.bin',{create});
+  const initial=await backupDirectory(kind,id,options);
+  const {mountId,binding,historical}=initial;
+  let cachedDir=initial.directory,cachedBlocks=null,cachedBlocksCreated=false,checkedAt=Date.now();
+  async function ensureValid(){
+   const current=await it.getMount();
+   if(!current||current.binding!==binding)throw fail('MOUNT_CHANGED');
+   if(!historical&&current.id!==mountId)throw fail('MOUNT_CHANGED');
+   if(await current.handle.queryPermission(permission)!=='granted')throw fail('MOUNT_PERMISSION_REQUIRED');
+   if(Date.now()-checkedAt>1000){
+    if(!historical)await validated(current);
+    checkedAt=Date.now();
+   }
   }
-  return {mountId,binding,async read(key){try{return await (await file(key,false)).getFile();}catch(e){const current=await it.getMount();if(current?.id===mountId&&current.binding===binding&&e.name==='NotFoundError')await invalidate(current,fail('MOUNT_DATA_MISSING'));throw e;}},
-   async write(key,data){const handle=await file(key,true),writer=await handle.createWritable();try{await writer.write(data);await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}}};
+  async function file(key,create){
+   if(create&&historical)throw fail('MOUNT_CHANGED');
+   await ensureValid();
+   if(key==='manifest.json')return cachedDir.getFileHandle(key,{create});
+   if(!/^[a-f0-9-]{36}$/.test(key))throw fail('INVALID_BLOCK_KEY');
+   if(!cachedBlocks||create&&!cachedBlocksCreated){cachedBlocks=await cachedDir.getDirectoryHandle('blocks',{create});cachedBlocksCreated=cachedBlocksCreated||create;}
+   return cachedBlocks.getFileHandle(key+'.bin',{create});
+  }
+  return {mountId,binding,historical,async read(key){try{return await (await file(key,false)).getFile();}catch(e){cachedBlocks=null;cachedBlocksCreated=false;const current=await it.getMount();if(!historical&&current?.id===mountId&&current.binding===binding&&e.name==='NotFoundError')await invalidate(current,fail('MOUNT_DATA_MISSING'));throw e;}},
+   async write(key,data){if(historical)throw fail('MOUNT_CHANGED');const handle=await file(key,true),writer=await handle.createWritable();try{await writer.write(data);await writer.close();}catch(e){await writer.abort().catch(()=>{});cachedBlocks=null;cachedBlocksCreated=false;throw e;}}};
  }
  async function finishCatalog(expected){const current=await it.getMount();if(expected&&(current?.id!==expected.mountId||current?.binding!==expected.binding))throw fail('MOUNT_CHANGED');if(!current?.needsCatalog)return;await validated(current);const next={...current,needsCatalog:false};await publish(current,next);return update('mounted');}
  async function listBackups(){
