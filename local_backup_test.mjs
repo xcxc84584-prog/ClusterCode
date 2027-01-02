@@ -81,6 +81,16 @@ test('local storage verify, sync and transfer are background jobs with verified 
   assert.equal((await model.storageSync.run('verify')).integrity,'PASS');
   assert.ok(progress.some(s=>s.phase==='write'&&s.done===s.total));assert.ok(progress.some(s=>s.phase==='evict'&&s.done>0));
   assert.equal(model.storageSync.status().status,'complete');
+  // A new logical mount under the same selected parent must be able to
+  // back up older immutable data still in its former LRF repository.
+  const nextId=crypto.randomUUID(),nextBinding=crypto.randomUUID(),nextName='ClusterCode-'+nextId;
+  const nextDir=await root.getDirectoryHandle(nextName,{create:true});nextDir.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id:nextId,owner:scope})]));
+  await tx.setMount(id,{id:nextId,binding:nextBinding,owner:scope,directory:nextName},{binding});
+  const afterRebind=(await model.storageSync.run('sync',{confirm:true})).backup;assert.equal(afterRebind.mountId,nextId);assert.equal(afterRebind.kind,'FULL');assert.equal((await model.backup.verify(afterRebind.id)).integrity,'PASS');
+  root.dirs.delete(name);
+  await assert.rejects(model.storageSync.run('verify'),{code:'MOUNT_SOURCE_REQUIRED',sourceId:id});assert.equal(model.storageSync.status().sourceId,id);
+  assert.equal(model.folder.status().status,'mounted');assert.equal((await tx.getMount()).id,nextId);
+  root.dirs.set(name,app);
   permission='denied';await assert.rejects(model.storageSync.run('sync',{confirm:true}),/MOUNT_REQUIRED|MOUNT_PERMISSION_REQUIRED/);assert.equal(model.storageSync.status().status,'failed');
  }finally{tx.close();await model.close();}
 });

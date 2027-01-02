@@ -148,7 +148,10 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       feedback.innerHTML='<div class="row account-sync-status"><span class="grow">'+esc(label)+'</span>'+(measured?'<span>'+esc(percent(ratio))+'</span>':'')+'</div><progress class="account-sync-progress" max="100" '+(measured?'value="'+ratio*100+'"':'')+' aria-label="'+esc(label)+'"></progress>';
     }else if(pendingAction)feedback.textContent=t(pendingAction==='sync'?'storageConfirmSync':'storageConfirmMove');
     else if(job?.status==='complete')feedback.textContent=t(storageActions.find(([op])=>op===job.op)?.[2]??'storageActions')+' · '+t('storageComplete')+(Number.isFinite(job.freed)?' · '+bytes(job.freed):'');
-    else if(job?.status==='failed')feedback.textContent=t('storageFailed')+' · '+job.code;
+    else if(job?.status==='failed'){
+      const hint={MOUNT_SOURCE_REQUIRED:'storageSourceRequired',MOUNT_SOURCE_DAMAGED:'storageSourceDamaged',MOUNT_BUSY:'storageMountRetry',MOUNT_PERMISSION_REQUIRED:'mountRecoverText',MOUNT_REQUIRED:'mountUnmounted',BACKUP_CATALOG_REQUIRED:'rebuildBackupCatalog'}[job.code];
+      feedback.textContent=t('storageFailed')+' · '+job.code+(hint?' · '+t(hint):'')+(job.sourceId?' · ClusterCode-'+job.sourceId:'');
+    }
     else feedback.textContent='';
     notice.classList.toggle('shown',!!feedback.textContent||running||!maintenance.hidden);
   }

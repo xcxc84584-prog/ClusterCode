@@ -240,7 +240,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   phase('prepare');
   syncJob=(async()=>{
    try{
-    const mount=await folder.check();if(mount.status!=='mounted')throw error(mount.code??'MOUNT_REQUIRED');
+    const mount=await folder.check();if(mount.status!=='mounted')throw error(mount.code??({checking:'MOUNT_BUSY','permission-required':'MOUNT_PERMISSION_REQUIRED','catalog-required':'BACKUP_CATALOG_REQUIRED',unavailable:'MOUNT_UNAVAILABLE',unsupported:'MOUNT_UNSUPPORTED'}[mount.status]??'MOUNT_REQUIRED'));
     const expectedMount={id:mount.mountId,binding:mount.binding??null};
     const assertMount=async()=>{const current=await it.getMount();if(current?.id!==expectedMount.id||(current?.binding??null)!==expectedMount.binding)throw error('MOUNT_CHANGED');};
     await assertMount();await flush();await assertMount();
@@ -256,7 +256,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     let relocated=null;
     if(op==='move'){phase('evict');relocated=await it.transferResident(expectedMount,plan,p=>phase('evict',p));await assertMount();}
     updateSync({status:'complete',op,freed:relocated?.freed,backupId:result.id});return {backup:result,relocated};
-   }catch(e){updateSync({status:'failed',op,code:typeof e.code==='string'?e.code:e.name??'ERROR'});throw e;}
+   }catch(e){updateSync({status:'failed',op,code:typeof e.code==='string'?e.code:e.name??'ERROR',sourceId:e.sourceId});throw e;}
   })().finally(()=>{syncJob=null;});return syncJob;
  }};
  if(resumeSession)queueMicrotask(()=>{void backup.resume().catch(()=>{});});

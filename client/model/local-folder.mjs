@@ -1,11 +1,12 @@
 import {sha256} from '../data/stream.mjs';
 // A single active, replaceable binding. Detached physical data and its immutable
 // references are retained; only a user-picked directory can be attached again.
-const fail=code=>Object.assign(Error(code),{code});
+const fail=(code,sourceId)=>Object.assign(Error(code),{code,...(sourceId?{sourceId}:{})});
 const permission={mode:'readwrite'};
 const markerName='mount.json';
 const dedicated=/^ClusterCode-([a-f0-9-]{36})$/;
 const code=e=>typeof e.code==='string'?e.code:e.name;
+const sameFolder=async(a,b)=>{if(a===b)return true;try{return !!await a?.isSameEntry?.(b);}catch{return false;}};
 const damaged=e=>['NotFoundError','TypeMismatchError','MOUNT_IDENTITY_MISMATCH','MOUNT_DATA_MISSING'].includes(code(e));
 async function marker(folder){
  const file=await (await folder.getFileHandle(markerName)).getFile();
@@ -101,13 +102,17 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
     const value=await marker(handle);
     if(value?.schemaVersion!==1||!existing||value.id!==existing[1]||value.owner!==it.scope||!it.scope)throw fail('MOUNT_OWNER_MISMATCH');
     next={id:value.id,directory:handle.name,handle,direct:true,prompted:false,owner:it.scope,needsCatalog:true,binding:crypto.randomUUID()};
+   }else if(previous&&!previous.direct&&(previous.owner===undefined||previous.owner===it.scope)&&await sameFolder(handle,previous.handle)){
+    // Selecting the same parent must not silently allocate a different mount
+    // identity. Fence existing writers while preserving the verified location.
+    next={...previous,handle,prompted:false,binding:crypto.randomUUID()};
    }else{
     const id=crypto.randomUUID(),directory='ClusterCode-'+id,folder=await handle.getDirectoryHandle(directory,{create:true});
     const file=await folder.getFileHandle(markerName,{create:true}),writer=await file.createWritable();
     try{await writer.write(JSON.stringify({schemaVersion:1,id,owner:it.scope}));await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}
     next={id,directory,handle,prompted:false,owner:it.scope,binding:crypto.randomUUID()};
    }
-   await inspect(next);await publish(previous,next);return update(next.needsCatalog?'catalog-required':'mounted');
+   try{await inspect(next);}catch(e){if(previous?.id===next.id&&damaged(e))await invalidate(previous,e);throw e;}await publish(previous,next);return update(next.needsCatalog?'catalog-required':'mounted');
   }catch(e){if(e.name==='AbortError')return {...state};if(!record)update(picker?'unmounted':'unsupported',code(e));throw e;}
   finally{release();}
  }
@@ -136,8 +141,32 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
   const root=await validated(current),directory=await root.getDirectoryHandle('blocks',{create});return {mountId:current.id,binding:current.binding,current,directory};
  }
  const name=row=>{if(!/^[a-f0-9-]{36}$/.test(row.key)||! /^[a-f0-9]{64}$/.test(row.hash))throw fail('INVALID_BLOCK_KEY');return row.key+'.bin';};
+ // A previously relocated block may still live in another dedicated
+ // repository under the same explicitly picked parent. That is an authorized
+ // read-only source, not a second active mount. Never search outside it.
+ async function readHistorical(current,row){
+  const sourceId=row.location.mountId;
+  if(row.location.binding!==undefined)throw fail('MOUNT_CHANGED');
+  if(!/^[a-f0-9-]{36}$/.test(sourceId)||current.direct||!it.scope||current.owner!==it.scope)throw fail('MOUNT_SOURCE_REQUIRED',sourceId);
+  if(await current.handle.queryPermission(permission)!=='granted')throw fail('MOUNT_PERMISSION_REQUIRED');
+  await validated(current);
+  let data;
+  try{
+   const source=await current.handle.getDirectoryHandle('ClusterCode-'+sourceId),value=await marker(source);
+   if(value?.schemaVersion!==1||value.id!==sourceId||value.owner!==it.scope)throw fail('MOUNT_SOURCE_REQUIRED',sourceId);
+   data=await (await (await source.getDirectoryHandle('blocks')).getFileHandle(name(row))).getFile();
+  }catch(e){
+   if(e.code==='MOUNT_SOURCE_REQUIRED'||e.code==='MOUNT_SOURCE_DAMAGED')throw e;
+   if(damaged(e))throw fail(e.code==='MOUNT_IDENTITY_MISMATCH'?'MOUNT_SOURCE_DAMAGED':'MOUNT_SOURCE_REQUIRED',sourceId);
+   throw e;
+  }
+  if(data.size!==row.size||await sha256(await data.arrayBuffer())!==row.hash)throw fail('MOUNT_SOURCE_DAMAGED',sourceId);
+  const live=await it.getMount();if(live?.id!==current.id||(live?.binding??null)!==(current.binding??null))throw fail('MOUNT_CHANGED');
+  return data;
+ }
  async function readBlock(row){
   const current=await it.getMount();
+  if(current&&row.location?.mountId&&row.location.mountId!==current.id)return readHistorical(current,row);
   try{const found=await pool(row.location?.mountId,false);if(row.location?.binding!==undefined&&found.binding!==row.location.binding)throw fail('MOUNT_CHANGED');
    const data=await (await found.directory.getFileHandle(name(row))).getFile();
    if(data.size!==row.size||await sha256(await data.arrayBuffer())!==row.hash)throw fail('HASH_MISMATCH');return data;
