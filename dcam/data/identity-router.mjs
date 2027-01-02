@@ -89,7 +89,7 @@ export function createIdentityRouter({placement,routing,directory,global,policy,
  };
  adapter.observationStats=()=>({...obs,cap:obsCap()});
  adapter.setRuntimePolicy=p=>{activePolicy(p);for(const g of groups)for(const n of [g.primary,...g.replicas])n.store.setRuntimePolicy?.(p);};
- adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',writeFailover:'external-fenced-promotion-required',singlePointsOfFailure:groups.map(g=>g.primary.id),observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id),circuit:halfOpen.has(n.id)?'half-open':routing.state(n.id).until>now()?'open':routing.state(n.id).until>0?'recovery-ready':'closed'})))});
+ adapter.identityTopology=()=>({...placement.describe(),mode:multi?'directory-routed':'single-authority',activePrimary:groups[0]?.primary?.id??'db02-primary',horizontalScalingReady:multi,writeFailover:'external-fenced-promotion-required',singlePointsOfFailure:groups.map(g=>g.primary.id),observations:groups.flatMap(g=>[g.primary,...g.replicas].map(n=>({id:n.id,role:n.role,...routing.state(n.id),circuit:halfOpen.has(n.id)?'half-open':routing.state(n.id).until>now()?'open':routing.state(n.id).until>0?'recovery-ready':'closed'})))});
  adapter.identityPlan=args=>placement.plan(args);
  // Host-only provider observations (never caller assertions). Unknown/stale lag
  // cannot admit a replica. Primary remains pinned even if saturated/unavailable.

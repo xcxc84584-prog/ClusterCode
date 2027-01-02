@@ -329,3 +329,53 @@ test('F16: recoveryEvidence cleans only expired metadata without touching live b
   assert.equal(storedTask.manualRetryRequired, true);
   await jobs.close();
 });
+
+test('F12, F17, F20: UI sub-layer DAG rules, honest single-authority topology, and bindings honesty', async () => {
+  const {readFileSync} = await import('node:fs');
+  const {allowed, inspect} = await import('./scripts/check-architecture.mjs');
+  const result = inspect();
+  assert.deepEqual(result.errors, []);
+  assert.ok(result.serverFiles > 0 && result.clientFiles > 0);
+  // Reverse edges across UI sub-layers must be rejected
+  assert.equal(allowed('ui/components.mjs', 'ui/app.mjs'), false);
+  assert.equal(allowed('ui/message-ui.mjs', 'ui/auth.mjs'), false);
+  assert.equal(allowed('ui/auth.mjs', 'ui/app.mjs'), false);
+  assert.equal(allowed('ui/components.mjs', 'client/data/index-trans.mjs'), false);
+  // Downward edges from ui-entry to new controllers must be allowed
+  assert.equal(allowed('ui/app.mjs', 'ui/storage-bridge.mjs'), true);
+  assert.equal(allowed('ui/app.mjs', 'ui/attachment-controller.mjs'), true);
+
+  // F12: honest single-authority topology in router and control status
+  const store = makeFakeStore();
+  const placement = createIdentityPlacement({
+    revision: 0, control: 'db02-main', buckets: Array(256).fill('db02-main'),
+    groups: [{id: 'db02-main', provider: 'neon', primary: {id: 'db02-primary', store}, replicas: []}]
+  });
+  const router = createIdentityRouter({placement, routing: createRouting(), policy: () => runtimePolicyDefaults});
+  const topo = router.identityTopology();
+  assert.equal(topo.mode, 'single-authority');
+  assert.equal(topo.activePrimary, 'db02-primary');
+  assert.equal(topo.horizontalScalingReady, false);
+  assert.deepEqual(topo.singlePointsOfFailure, ['db02-primary']);
+
+  const control = createGlobalControl({
+    call: async () => ({revision: 1, runtimeRevision: 1, apiRevision: 1, disabled: {}, selected: {}, identities: {}}),
+    registry: {replaceState() {}, list: () => []},
+    providers: {list: () => [], metrics: () => []},
+    probe: async () => {},
+    stats: () => ({}),
+    topology: () => topo,
+    manifest: () => ({}),
+    commands: [],
+    effective: () => ({runtimeRevision: 1, apiRevision: 1})
+  });
+  const sysStatus = await control['diagnosis.system.config.status']({}, {});
+  assert.equal(sysStatus.authorityTopology.mode, 'single-authority');
+  assert.equal(sysStatus.authorityTopology.activePrimary, 'db02-primary');
+  assert.equal(sysStatus.authorityTopology.horizontalScalingReady, false);
+  assert.deepEqual(sysStatus.authorityTopology.singlePointsOfFailure, ['db02-primary']);
+
+  // F20: bindings UI must preserve honest executionUnavailable messaging
+  const bindingsSource = readFileSync(new URL('./ui/bindings.mjs', import.meta.url), 'utf8');
+  assert.ok(bindingsSource.includes("t('executionUnavailable')"));
+});

@@ -527,6 +527,85 @@ with sync_playwright() as pw:
       }finally{await m.close();tx.close();await root.removeEntry(scope+'-b',{recursive:true});}
     }""")
     folder_context.close()
+    # F01 real Chromium E2E: disjoint rooms coexist on MAIN; same-room conflict saves side branch and raises ROOM_CONFLICT.
+    assert page.evaluate("""async()=>{
+      const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');
+      const scope='f01-e2e-'+crypto.randomUUID();
+      const tabA=await createLocalStorageModel(scope);
+      const tabB=await createLocalStorageModel(scope);
+      try{
+        tabA.stage('chat/r1/messages/m1',{id:'m1',text:'a1',persistOrder:0});
+        await tabA.flush();
+        tabB.stage('chat/r2/messages/m2',{id:'m2',text:'b2',persistOrder:0});
+        await tabB.flush();
+        const branches=await tabA.branch('list');
+        if(Object.values(branches).filter(b=>b.state==='MAIN').length!==1)throw Error('disjoint rooms must keep single MAIN');
+        const all=new Map(await tabA.readAll());
+        if(!all.has('chat/r1/messages/m1')||!all.has('chat/r2/messages/m2'))throw Error('disjoint rooms missing message');
+
+        const tabC=await createLocalStorageModel(scope);
+        const tabD=await createLocalStorageModel(scope);
+        try{
+          tabC.stage('chat/r1/messages/m3',{id:'m3',text:'c3',persistOrder:1});
+          await tabC.flush();
+          tabD.stage('chat/r1/messages/m4',{id:'m4',text:'d4',persistOrder:1});
+          let conflictErr=null;
+          try{await tabD.flush();}catch(e){conflictErr=e;}
+          if(!conflictErr||conflictErr.code!=='ROOM_CONFLICT'||!conflictErr.branch?.startsWith('conflict-'))throw Error('expected ROOM_CONFLICT side branch');
+          const after=await tabC.branch('list');
+          if(!after[conflictErr.branch]||after[conflictErr.branch].state!=='ACTIVE')throw Error('conflict side branch not ACTIVE');
+          const mainMsgs=new Map(await tabC.readAll());
+          if(!mainMsgs.has('chat/r1/messages/m3')||mainMsgs.has('chat/r1/messages/m4'))throw Error('MAIN overwritten by conflict');
+          return true;
+        }finally{await tabC.close();await tabD.close();}
+      }finally{await tabA.close();await tabB.close();}
+    }""")
+    # F04 real Chromium E2E: real IDB + non-extractable WebCrypto HMAC-SHA256 offline unlock, spoof rejection, logout wipe.
+    assert page.evaluate("""async()=>{
+      const {createAuthClient,identityRecordKey}=await import('./ui/auth-client.mjs');
+      const dbName='cluster-code.offline-auth.v1';
+      await new Promise(ok=>{const r=indexedDB.deleteDatabase(dbName);r.onsuccess=ok;r.onerror=ok;r.onblocked=ok;});
+      localStorage.setItem(identityRecordKey,JSON.stringify({id:'forged-user',type:'user'}));
+      const spoof=createAuthClient({enabled:true,fetcher:async()=>{throw new TypeError('offline');},events:null});
+      if(await spoof.hasOfflineSnapshot())throw Error('spoofed localStorage must not unlock offline');
+      let rejected=false;try{await spoof.unlockOffline();}catch(e){rejected=e.code==='OFFLINE_UNAVAILABLE';}
+      if(!rejected)throw Error('expected OFFLINE_UNAVAILABLE for spoofed localStorage');
+
+      let mode='online';
+      const fetcher=async path=>{
+        if(mode==='offline')throw new TypeError('offline');
+        if(path==='/api/auth/session')return Response.json({identity:{id:'real-user',type:'user',name:'Real'}});
+        if(path==='/api/auth/logout')return Response.json({identity:{id:'visitor-after',type:'visitor'}});
+        return Response.json({identity:{id:'visitor-after',type:'visitor'}});
+      };
+      const online=createAuthClient({enabled:true,fetcher,events:null});
+      await online.ensure();
+      if(!(await online.hasOfflineSnapshot()))throw Error('verified online session must persist signed snapshot');
+      mode='offline';
+      const off=createAuthClient({enabled:true,fetcher,events:null});
+      await off.ensure();
+      const unlocked=await off.unlockOffline();
+      if(unlocked.id!=='real-user'||off.state().phase!=='offline-unlocked'||!off.state().offline)throw Error('offline unlock failed');
+      mode='online';
+      await online.logout();
+      if(await online.hasOfflineSnapshot())throw Error('logout must clear offline snapshot');
+      return true;
+    }""")
+    # F10 real Chromium E2E: concurrent progress jobs keep #workspaceProgress visible until all finish.
+    assert page.evaluate("""async()=>{
+      const {createInlineProgress}=await import('./ui/progress.mjs');
+      const host=document.getElementById('workspaceProgress');
+      const mgr=createInlineProgress(host,{delayMs:20});
+      const jobA=mgr.start('Job A',100);
+      const jobB=mgr.start('Job B',50);
+      await new Promise(r=>setTimeout(r,60));
+      if(host.hidden||mgr.activeCount()!==2)throw Error('concurrent progress should be visible with 2 active jobs');
+      jobB.finish();
+      if(host.hidden||mgr.activeCount()!==1)throw Error('finishing job B must keep job A visible');
+      jobA.finish();
+      if(!host.hidden||mgr.activeCount()!==0)throw Error('progress should hide when all jobs finish');
+      return true;
+    }""")
     page.goto(url+"diagnosis/")
     result=page.evaluate("""async()=>{const {createVersionCLI}=await import('../client/model/version-cli.mjs');return createVersionCLI(()=> 'static-preview')('version list')}""")
     assert "TIME" in result and "HASH" in result and "FILES" in result
