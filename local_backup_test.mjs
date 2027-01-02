@@ -22,7 +22,7 @@ test('Full captures one timestamp, Diff always references Full, Dirty is extra, 
   assert.equal(full.kind,'FULL');assert.equal(full.status,'VALID');assert.equal((await backups.verify(full.id)).integrity,'PASS');
   const manifest=JSON.parse(await physical.get(full.id).get('manifest.json').text()).body;
   assert.equal(manifest.docs[0].members[0].version.id,created.head);
-  assert.equal((await model.documents.meter()).fullBaseline,full.counter);assert.ok(BigInt((await model.documents.meter()).committed)>BigInt(full.counter));
+  assert.equal((await backups.status()).meter.fullBaseline,full.counter);assert.ok(BigInt((await model.documents.meter()).committed)>BigInt(full.counter));
   const diff1=await backups.create('DIFF');assert.equal(diff1.base,full.id);assert.equal((await backups.verify(diff1.id)).integrity,'PASS');
   await edit('third');
   const w=await model.documents.readWindow(path,sub.member);await model.documents.stageWindow(path,sub.member,sub.epoch,w,'dirty sub');
@@ -33,8 +33,8 @@ test('Full captures one timestamp, Diff always references Full, Dirty is extra, 
   const preview=await backups.previewRestore(full.id);assert.deepEqual(preview.changed,[path]);assert.equal(preview.previewOnly,true);
   const recovered='cluster/local/documents/recovered.txt';await backups.extract(diff2.id,path,recovered);assert.equal(await (await model.documents.read(recovered)).blob.text(),'third');
   await assert.rejects(backups.extract(diff2.id,path,recovered),{code:'FILE_EXISTS'});
-  const before=(await model.documents.meter()).diffBaseline;await edit('fourth');
-  blocked=true;await assert.rejects(backups.create('FULL'),/DISK_FULL/);assert.equal((await model.documents.meter()).diffBaseline,before);blocked=false;
+  const before=(await backups.status()).meter.diffBaseline;await edit('fourth');
+  blocked=true;await assert.rejects(backups.create('FULL'),/DISK_FULL/);assert.equal((await backups.status()).meter.diffBaseline,before);blocked=false;
   assert.ok((await backups.list()).some(r=>r.status==='FAILED'));
   const local=JSON.parse(await physical.get(diff2.id).get('manifest.json').text()).body.localBlocks[0];
   physical.get(diff2.id).set(local.key,new Blob(['corrupted']));await assert.rejects(backups.verify(diff2.id),{code:'HASH_MISMATCH'});
@@ -99,7 +99,7 @@ test('local storage verify, sync and transfer are background jobs with verified 
   const freshDir=await root.getDirectoryHandle(freshName,{create:true});freshDir.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id:freshId,owner:scope})]));
   await tx.setMount(nextId,{id:freshId,binding:freshBinding,owner:scope,directory:freshName},{binding:nextBinding});
   root.dirs.delete(nextName);await model.folder.check();assert.equal(model.storageSync.status().status,'idle');
-  await assert.rejects(model.storageSync.run('sync',{confirm:true}),{code:'MOUNT_SOURCE_REQUIRED',sourceId:nextId});
+  const partial=(await model.storageSync.run('sync',{confirm:true})).backup;assert.equal(partial.status,'PARTIAL');assert.ok(partial.missing.some(r=>r.sourceId===nextId));assert.equal((await model.backup.verify(partial.id)).integrity,'PARTIAL');assert.equal((await model.backup.status()).meter.fullBaseline,'0');await assert.rejects(model.backup.previewRestore(partial.id),{code:'BACKUP_INCOMPLETE'});
   assert.equal(model.folder.status().status,'mounted');
   const fresh='cluster/local/documents/fresh.txt';await model.documents.create(fresh,'new data');
   assert.equal((await model.documents.readWindow(fresh)).text,'new data');
@@ -107,4 +107,35 @@ test('local storage verify, sync and transfer are background jobs with verified 
   root.dirs.set(name,app);
   permission='denied';await assert.rejects(model.storageSync.run('sync',{confirm:true}),/MOUNT_REQUIRED|MOUNT_PERMISSION_REQUIRED/);assert.equal(model.storageSync.status().status,'failed');
  }finally{tx.close();await model.close();}
+});
+
+test('Fold change captures IndexedDB latest checkpoint only, retains old history and safely publishes partial coverage',async()=>{
+ const {createLocalFiles}=await import('./client/model/local-files.mjs'),{documentRef}=await import('./client/data/document-range.mjs'),{pieces}=await import('./client/data/block-tree.mjs');
+ const scope='four-layer-'+crypto.randomUUID(),tx=await openIndexTrans(scope),docs=createLocalFiles(tx),physical=new Map(),oldFold=crypto.randomUUID(),newFold=crypto.randomUUID();
+ let active=oldFold;const inaccessible=new Set();
+ const folder={status:()=>({status:'mounted',mountId:active}),async openBackup(kind,id,{create=false,mountId=active}={}){
+  if(mountId!==active)throw Error('MOUNT_REQUIRED');if(create)physical.set(id,{mountId,files:new Map()});
+  const p=physical.get(id);if(!p||p.mountId!==mountId)throw Error('MISSING_BACKUP');
+  return {mountId,read:async k=>p.files.get(k),write:async(k,v)=>p.files.set(k,v)};
+ }};
+ const backup=createLocalBackup({...tx,readBlock:key=>{if(inaccessible.has(key))throw Object.assign(Error('MOUNT_SOURCE_REQUIRED'),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldFold});return tx.readBlock(key);}},folder,{restoreDocument:(...a)=>docs.create(...a)});
+ const path='cluster/local/documents/checkpoint',other='cluster/local/documents/independent';
+ async function keys(version){const ref=await documentRef(tx,(await tx.get('memberVersions',version)).value);return [...pieces(ref.manifest.root)].map(p=>p.head.key);}
+ try{
+  const first=await docs.create(path,'OLD-AAA');const old=await backup.create('FULL',{latestOnly:false});
+  const win=await docs.readWindow(path,first.member),draft=await docs.stageWindow(path,first.member,first.epoch,win,'latest content'),commit=await docs.commit(path,first.member,first.epoch,draft.revision);
+  const otherDoc=await docs.create(other,'independent');for(const k of await keys(first.head))inaccessible.add(k);
+  active=newFold;assert.equal((await backup.status()).meter.fullBaseline,'0');const full=await backup.create('FULL');assert.equal(full.status,'VALID');assert.equal(full.scope,'account-latest');
+  const body=JSON.parse(await physical.get(full.id).files.get('manifest.json').text()).body;
+  assert.equal(body.docs.find(f=>f.path===path).members[0].history.length,1);assert.equal(body.docs.find(f=>f.path===path).members[0].version.id,commit.head);
+  assert.equal((await docs.versions(path)).length,2);assert.equal((await backup.status()).meter.fullBaseline,full.counter);
+  // A fresh independently readable file is still backed up when another tip is missing.
+  const third=crypto.randomUUID();active=third;for(const k of await keys(commit.head))inaccessible.add(k);
+  const partial=await backup.create('FULL');assert.equal(partial.status,'PARTIAL');assert.ok(partial.missing.length>0);assert.deepEqual(partial.affectedPaths,[path]);assert.equal((await backup.status()).meter.fullBaseline,'0');
+  assert.equal((await backup.verify(partial.id)).integrity,'PARTIAL');await assert.rejects(backup.previewRestore(partial.id),{code:'BACKUP_INCOMPLETE'});
+  assert.ok((await keys(otherDoc.head)).every(k=>partial.availableBlocks.includes(k)));
+  await backup.extract(partial.id,other,'cluster/local/documents/extracted');assert.equal((await docs.readWindow('cluster/local/documents/extracted')).text,'independent');
+  active=oldFold;assert.equal((await backup.verify(old.id)).integrity,'PASS');assert.equal((await backup.status()).meter.fullBaseline,old.counter);assert.equal((await docs.readWindow(path)).text,'latest content');
+  active=third;inaccessible.clear();const repaired=await backup.create('FULL');assert.equal(repaired.status,'VALID');assert.equal((await backup.status()).meter.fullBaseline,repaired.counter);
+ }finally{await backup.close();await docs.close();tx.close();}
 });

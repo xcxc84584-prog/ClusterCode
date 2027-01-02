@@ -296,7 +296,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
   return rows;
  }
  async function meter(){
-  const {meta}=await it.state({metadataOnly:true}),rows=await pendingRows(),m=meta.deltaMeter??{};
+  const {meta}=await it.state({metadataOnly:true}),rows=await pendingRows(),m={...meta.deltaMeter,...await it.backupMeter((await it.getMount())?.id??null)};
   return {pending:rows.reduce((n,w)=>n+w.delta.total,0),pendingCount:rows.length,committed:m.committed??'0',legacyCommitted:m.legacyCommitted??'0',diffBaseline:m.diffBaseline??'0',fullBaseline:m.fullBaseline??'0',backupDue:backupDue(m),thresholds,scope:'account-local'};
  }
  async function autoCommit(){
@@ -383,7 +383,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
       m=newMember(desired.createdAt,v.id,history.length||desired.sourceVersion?.value===v.value?desired.source:null,desired.id);if(desired.deletedAt)m.deletedAt=desired.deletedAt;if(history.length){m.boundary=desired.boundary??undefined;m.snapshots=desired.snapshots??[];m.meter=desired.meter??undefined;}
       result.members.push(m);countCommit(ctx,m,v,measureDelta(undefined,ref.manifest),ref);
      }
-     if(desired.sourceVersion&&!ctx.versions.some(x=>x.id===desired.sourceVersion.id))ctx.versions.push(desired.sourceVersion);
+     if(desired.sourceVersion&&!await it.has('memberVersions',desired.sourceVersion.id)&&!ctx.versions.some(x=>x.id===desired.sourceVersion.id))ctx.versions.push(desired.sourceVersion);
      m.lease=null;m.request=null;
     }
     for(const m of result.members)if(!wanted.has(m.id)&&!m.deletedAt){m.deletedAt=ctx.now;m.lease=null;m.request=null;}

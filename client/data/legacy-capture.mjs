@@ -8,10 +8,11 @@ const safePath=x=>{if(typeof x!=='string'||!x||x.length>2048||x.endsWith('/'))re
 // Capture all effective projections and the original immutable global chain;
 // historical managed projections are necessary to authenticate old node hashes.
 // No Data payload is loaded inside the short IndexedDB capture transaction.
-export async function captureLegacy(s,meta,pins){
- const os=s('objects'),[paths,hashes,versions]=await Promise.all([req(os.getAllKeys()),req(os.getAll()),req(s('versions').getAll())]);
+export async function captureLegacy(s,meta,pins,{latestOnly=false,time}={}){
+ const os=s('objects'),[paths,hashes,versions]=await Promise.all([req(os.getAllKeys()),req(os.getAll()),latestOnly?Promise.resolve([]):req(s('versions').getAll())]);
  const refs=paths.map((path,i)=>[path,hashes[i]]),managed=[...new Set([...(meta.managedPaths??[]),...await req(s('managedFiles').getAllKeys())])],owned=new Set(managed);
  const legacyPins=new Set(refs.filter(([key])=>!owned.has(key)).map(([,hash])=>hash));
+ if(latestOnly){for(const hash of legacyPins)pins.add(hash);return {refs,managed,time,pins:[...legacyPins],latestOnly:true};}
  for(const v of versions)for(const c of v.changes){if(owned.has(c.key))continue;if(c.before)legacyPins.add(c.before);if(c.after)legacyPins.add(c.after);}
  const snapshot=meta.full?(Array.isArray(meta.full.refs)?meta.full:await req(s('metadata').get('full'))):null;
  for(const [key,hash] of snapshot?.refs??[])if(!owned.has(key))legacyPins.add(hash);
@@ -23,7 +24,7 @@ export function legacyBlocks(legacy){
  return [...rows.values()].sort((a,b)=>a.key.localeCompare(b.key));
 }
 export async function prepareLegacyBackup(it,capture,baseLegacy){
- const {pins,...legacy}=capture,refs=new Set(),values=[],blobs=[],localData=new Map(),prior=new Map((baseLegacy?.blobs??[]).map(b=>[b.key,b.manifest]));
+ const {pins,latestOnly,time,...legacy}=capture,refs=new Set(),values=[],blobs=[],localData=new Map(),prior=new Map((baseLegacy?.blobs??[]).map(b=>[b.key,b.manifest]));
  for(const value of pins){const data=await it.get('values',value);if(!data||await sha256(JSON.stringify(data))!==value)throw fail('CORRUPT_VALUE');blobRefs(data,refs);values.push({value,data});}
  for(const key of refs){let manifest;try{manifest=await it.ensureRecordTree('blobs',key);}catch(e){
    if(!['WRITE_EXCEEDS_CACHE_CAPACITY','INSUFFICIENT_CACHE_DATA','MOUNT_REQUIRED','QuotaExceededError'].includes(e.code??(e.name==='QuotaExceededError'?e.name:e.message)))throw e;
@@ -34,6 +35,8 @@ export async function prepareLegacyBackup(it,capture,baseLegacy){
    manifest=prior.get(key);if(manifest){let offset=0;for(const p of pieces(manifest.root)){if(p.offset!==0||p.length!==p.head.length)throw fail('INVALID_TREE');localData.set(p.head.key,raw.slice(offset,offset+p.length));offset+=p.length;}}
    else{const tree=await prepareBlockTree(raw);manifest=tree.manifest;for(const [k,b] of tree.blocks)localData.set(k,b);}
   }blobs.push({key,manifest});}
+ if(latestOnly){const rows=new Map(legacy.refs),checkpoint=rows.size?await revision(null,difference(new Map(),rows),{time}):null;
+  Object.assign(legacy,{head:checkpoint?.hash??null,main:'main',branches:{main:{head:checkpoint?.hash??null,state:'MAIN'}},full:null,snapshot:null,versions:checkpoint?[checkpoint]:[]});}
  const result={...legacy,values,blobs};await validateLegacyBackup(result);return {legacy:result,blocks:legacyBlocks(result),localData};
 }
 // Authenticate both the global DAG and its referenced immutable payloads. The

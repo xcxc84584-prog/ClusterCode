@@ -101,17 +101,22 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
    if(adoptOnly||existing){
     const value=await marker(handle);
     if(value?.schemaVersion!==1||!existing||value.id!==existing[1]||value.owner!==it.scope||!it.scope)throw fail('MOUNT_OWNER_MISMATCH');
-    next={id:value.id,directory:handle.name,handle,direct:true,prompted:false,owner:it.scope,needsCatalog:true,binding:crypto.randomUUID(),...(previous?.id===value.id?{sources:previous.sources??[]}: {})};
+    next={id:value.id,directory:handle.name,handle,direct:true,prompted:false,owner:it.scope,needsCatalog:!(await it.mountRefs?.(value.id))?.backups?.length,binding:crypto.randomUUID(),...(previous?.id===value.id?{sources:previous.sources??[]}: {})};
    }else if(previous&&!previous.direct&&(previous.owner===undefined||previous.owner===it.scope)&&await sameFolder(handle,previous.handle)){
     // Selecting the same parent must not silently allocate a different mount
     // identity. Fence existing writers while preserving the verified location.
     next={...previous,handle,prompted:false,binding:crypto.randomUUID()};
    }else{
-    const id=crypto.randomUUID(),directory='ClusterCode-'+id,folder=await handle.getDirectoryHandle(directory,{create:true});
+     const historical=(previous?.sources??[]).filter(x=>!x.direct);let known;
+     for(const source of historical)if(await sameFolder(source.handle,handle)){known=source;break;}
+     if(known){next={...known,handle,owner:it.scope,prompted:false,binding:crypto.randomUUID()};}
+     else{
+     const id=crypto.randomUUID(),directory='ClusterCode-'+id,folder=await handle.getDirectoryHandle(directory,{create:true});
     const file=await folder.getFileHandle(markerName,{create:true}),writer=await file.createWritable();
     try{await writer.write(JSON.stringify({schemaVersion:1,id,owner:it.scope}));await writer.close();}catch(e){await writer.abort().catch(()=>{});throw e;}
     next={id,directory,handle,prompted:false,owner:it.scope,binding:crypto.randomUUID()};
-   }
+     }
+    }
    // A new write destination does not make previously relocated bytes disappear.
    // Keep the prior explicitly selected handles, without retaining nested records.
    if(previous&&it.scope&&previous.owner===it.scope&&next.owner===it.scope&&next.id!==previous.id){
@@ -155,7 +160,7 @@ export function createLocalFolder(it,{picker=globalThis.showDirectoryPicker?.bin
  // A source is only a directory the account explicitly selected before or now.
  async function readHistorical(current,row){
   const sourceId=row.location.mountId;
-  if(row.location.binding!==undefined)throw fail('MOUNT_CHANGED');
+   if(row.location.binding!==undefined)throw fail('MOUNT_CHANGED');
   if(!/^[a-f0-9-]{36}$/.test(sourceId)||!it.scope||current.owner!==it.scope)throw fail('MOUNT_SOURCE_REQUIRED',sourceId);
   if(await current.handle.queryPermission(permission)!=='granted')throw fail('MOUNT_PERMISSION_REQUIRED');
   await validated(current);

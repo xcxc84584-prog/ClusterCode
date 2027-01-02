@@ -134,3 +134,54 @@ storage local gc -Confirm
 The historical and permanent delete commands still require appropriate editing identities. GC does not erase independent physical backups. Native OS permission dialogs require supported devices and explicit user interaction. Tests use deterministic fake-IDB, Chromium IndexedDB/OPFS integration, and existing GitHub CI; device-native OS prompts and catastrophic disk/media loss are not simulated as successful real-device tests.
 
 The original 50PRD also describes further parser/content-format capabilities, Folder identity arbitration, hit-rate-based cache policy and arbitrary format-dependent mixed-root partial publication. Do not interpret this follow-up as proof that every unrelated A01–A50 edge case is implemented or all system-wide transaction costs are logarithmic.
+
+## Four logical responsibilities — Fold rebinding
+
+IndexedDB remains the only authority for live document heads and the account's
+committed increment counter. Existing Piece Tree and document identity code is
+not replaced. The responsibilities are:
+
+- Data: immutable Block and version/manifest identities.
+- Location: resident IndexedDB, verified LRF primary and alternate physical
+  locations, then exact independently verified backup Data. The binding token
+  fences writes; persisted physical locations are indexed by stable mount ID.
+- Work: Dirty pointers, existing incremental commits, pending recovery. A
+  failure to load a block is not an empty document or a version rollback.
+- Backup: a fixed capture, independent per-Fold catalog and committed counter
+  baseline; partial records never qualify as a Full/Diff base.
+
+New/rebound Fold backups default to `account-latest` (manifest schema 3).
+The fixed capture includes the latest member checkpoints, current legacy
+projection, and Dirty work. Historical Data beyond this scope are not read.
+Fixed SUB source version identity can be retained as metadata when its old
+Data are not in the latest capture. Restoring from this checkpoint after IDB
+loss creates a truthful history boundary; it cannot recreate omitted history.
+Re-selecting a previously authorized Fold does not move any live head. Choose
+its existing dedicated directory to reattach after an explicit detach.
+
+A missing source block contributes to the manifest's `missing` list with
+Key, Hash, size and available source/error details. Other blocks are written
+and reread independently. A verified `PARTIAL` archive can provide exact
+blocks or extract a fully readable member; account-wide restore is refused.
+Physical write/manifest verification failure is still FAILED, with no baseline
+advance. Transfer only evicts/rehomes covered Data after a VALID backup.
+Previously committed history and old Fold archives are not removed on rebind.
+Partial records are kept outside normal Full/Diff rotation and count toward
+the active Fold's physical usage. Inspect and retry through Diagnosis.
+
+```
+storage local backup full
+storage local backup full -Latest
+storage local backup full -History -IncludeDirty
+storage local backup status
+storage local backup list
+storage local backup info <id>
+storage local backup verify <id>
+```
+
+`-History` is an explicit request for retained history; it can be incomplete
+if historical sources are unavailable. The 128/256/512 MB thresholds remain;
+only the Full and Diff baselines are derived per Fold. The UI folder verification reports backup coverage. The global live/history
+audit remains a separate Diagnosis operation. If a legacy pending flush fails,
+the durable IndexedDB checkpoint can still be backed up, but the operation
+reports unsaved work and does not evict any data.

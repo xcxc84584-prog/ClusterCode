@@ -147,7 +147,9 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const measured=Number.isFinite(job.done)&&Number.isFinite(job.total)&&job.total>0,ratio=measured?Math.min(1,job.done/job.total):null;
       feedback.innerHTML='<div class="row account-sync-status"><span class="grow">'+esc(label)+'</span>'+(measured?'<span>'+esc(percent(ratio))+'</span>':'')+'</div><progress class="account-sync-progress" max="100" '+(measured?'value="'+ratio*100+'"':'')+' aria-label="'+esc(label)+'"></progress>';
     }else if(pendingAction)feedback.textContent=t(pendingAction==='sync'?'storageConfirmSync':'storageConfirmMove');
-    else if(job?.status==='complete')feedback.textContent=t(storageActions.find(([op])=>op===job.op)?.[2]??'storageActions')+' · '+t('storageComplete')+(Number.isFinite(job.freed)?' · '+bytes(job.freed):'');
+    else if(job?.status==='complete')feedback.textContent=t(storageActions.find(([op])=>op===job.op)?.[2]??'storageActions')+' · '+t('storageComplete')+(Number.isFinite(job.freed)?' · '+bytes(job.freed):'')+(job.liveCode?' · '+t('storageAuditIncomplete')+' · '+job.liveCode:'');
+    else if(job?.status==='partial')feedback.textContent=t('storagePartial')+' · '+t('storageMissingBlocks')+': '+(job.missing??0)+(job.liveCode?' · '+t('storagePendingWork')+': '+(job.pendingWork??0)+' · '+job.liveCode:'');
+    else if(job?.status==='unbacked')feedback.textContent=t('storageUnbacked');
     else if(job?.status==='failed'){
       const hint={MOUNT_SOURCE_REQUIRED:'storageSourceRequired',MOUNT_SOURCE_DAMAGED:'storageSourceDamaged',MOUNT_BUSY:'storageMountRetry',MOUNT_PERMISSION_REQUIRED:'mountRecoverText',MOUNT_REQUIRED:'mountUnmounted',BACKUP_CATALOG_REQUIRED:'rebuildBackupCatalog'}[job.code];
       feedback.textContent=(job.sourceId&&value?.status==='mounted'?t('storageMountHealthy'):t('storageFailed'))+' · '+job.code+(hint?' · '+t(hint):'')+(job.sourceId?' · ClusterCode-'+job.sourceId:'');
