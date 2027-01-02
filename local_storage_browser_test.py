@@ -393,6 +393,8 @@ with sync_playwright() as pw:
     expect(detach).not_to_be_visible()
     expect(mount).to_be_enabled()
     assert folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{return !(await tx.getMount());}finally{tx.close();}}""")
+    # Reload resets the picker stand-in; deliberately reselect the damaged B directory.
+    folder_page.evaluate("window.testFolderName='repository-b'")
     mount.click()
     expect(folder_page.locator("#account-catalog-result")).to_contain_text("MOUNT_IDENTITY_MISMATCH")
     folder_page.evaluate("window.testFolderName='repository-c'")
