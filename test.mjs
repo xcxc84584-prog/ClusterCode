@@ -3,7 +3,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {locales,translations,localizationIssues} from './ui/locale.mjs';
 import {balancedRows} from './ui/message-ui.mjs';
-import {selectTokenRecords,tokenTotals,tokenCsv} from './ui/account-data.mjs';
+import {selectTokenRecords,tokenTotals,tokenCsv,storageUsageRatio,storageUsageSegments} from './ui/account-data.mjs';
 import {authLocalizationIssues} from './ui/auth.mjs';
 import {diagnosisLocalizationIssues} from './ui/diagnosis-ui.mjs';
 import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent,isWorking,isWaiting,projectWork,flattenWork} from './ui/work-mode.mjs';
@@ -236,6 +236,8 @@ test('absolute palette roles remain readable at all lightness levels', () => {
         }
         assert.ok(contrast(v.muted,v.raised) >= 4.5);
         assert.ok(contrast(v.accent,v.raised) >= 4.5);
+        assert.ok(contrast(v["storage-local"],v.raised)>=4.5);
+        assert.ok(contrast(v["storage-browser"],v.raised)>=4.5);
       }
     }
   }
@@ -406,4 +408,17 @@ test('attachment image validation rejects disguised files and excessive dimensio
  assert.equal(attachmentKind({name:'vector.svg',file:new Blob(['<svg/>'],{type:'image/svg+xml'})}),'download');
  assert.equal(attachmentKind({name:'note.md',file:new Blob(['# test'])}),'markdown');
  assert.equal(attachmentSize(1024,'en'),'1 KB');
+});
+
+test('local storage dual track uses independent endpoints and unknown values',()=>{
+  assert.deepEqual(storageUsageSegments(.43,.66),[{kind:'local',width:43},{kind:'browser',width:23}]);
+  assert.deepEqual(storageUsageSegments(.66,.43),[{kind:'browser',width:43},{kind:'local',width:23}]);
+  assert.deepEqual(storageUsageSegments(null,.66),[{kind:'browser',width:66}]);
+  assert.deepEqual(storageUsageSegments(.43,null),[{kind:'local',width:43}]);
+  assert.deepEqual(storageUsageSegments(null,null),[]);
+  assert.deepEqual(storageUsageSegments(.43,.43),[{kind:'both',width:43}]);
+  assert.deepEqual(storageUsageSegments(1.2,1.3),[{kind:'both',width:100}]);
+  for(const limit of [null,undefined,0,-1,Infinity])assert.equal(storageUsageRatio(430,limit),null);
+  assert.equal(storageUsageRatio(430,1000),.43);
+  assert.equal(storageUsageRatio(0,1000),0);
 });

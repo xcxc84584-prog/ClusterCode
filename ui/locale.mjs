@@ -158,10 +158,19 @@ const cacheWords={
  es:['Límite local (MB)','Bloques IndexedDB','Datos locales evacuados','Auto','Copias válidas','Capacidad (MB)','Almacenamiento web','Límite local','Detalles'],
  hi:['स्थानीय डेटा सीमा (MB)','IndexedDB ब्लॉक डेटा','स्थानीय निकासी पूल','स्वतः','मान्य बैकअप डेटा','क्षमता (MB)','ब्राउज़र स्टोरेज','स्थानीय डेटा सीमा','विवरण']
 };
+const branchKeys=['documentBranches','documentBranchSearch','documentBranchEmpty'];
+const branchWords={
+ 'zh-TW':['文件版本分支','搜尋主／子文件','找不到符合的文件'],
+ en:['Document version branches','Search main/subfiles','No matching files'],
+ fr:['Branches de version','Rechercher les fichiers','Aucun fichier correspondant'],
+ ja:['文書バージョン分岐','メイン／サブファイルを検索','一致するファイルがありません'],
+ es:['Ramas de versión','Buscar archivos principales y secundarios','No hay archivos coincidentes'],
+ hi:['दस्तावेज़ संस्करण शाखाएँ','मुख्य/उपफ़ाइलें खोजें','कोई मेल खाती फ़ाइल नहीं']
+};
 export const locales = Object.keys(langs);
 const groups=[
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
- [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[recoveryWords,recoveryKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys]
+ [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[recoveryWords,recoveryKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys],[branchWords,branchKeys]
 ];
 const catalogs=Object.fromEntries(locales.map(locale=>[locale,{
  ...langs[locale],...Object.assign({},...groups.map(([table,names])=>pack(table[locale]||[],names))),

@@ -1,5 +1,5 @@
 *{box-sizing:border-box}
- :root{color-scheme:dark;--bg:#101217;--panel:#171a21;--menu:#242730;--dialog:#30343e;--scrim:#0006;--raised:#20242d;--line:#2b303b;--text:#e6e9f0;--muted:#9199ab;--accent:#8b9cff;--accent-rgb:139,156,255;--green:#55cf92;--yellow:#e8b854;--red:#ef747b;--side:288px;--top:54px}
+ :root{color-scheme:dark;--bg:#101217;--panel:#171a21;--menu:#242730;--dialog:#30343e;--scrim:#0006;--raised:#20242d;--line:#2b303b;--text:#e6e9f0;--muted:#9199ab;--accent:#8b9cff;--accent-rgb:139,156,255;--storage-local:#b9dce9;--storage-browser:#ad9acb;--green:#55cf92;--yellow:#e8b854;--red:#ef747b;--side:288px;--top:54px}
 
 body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-size:13px;height:var(--visible-height,100dvh);margin-block-start:var(--visible-top,0px);overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}

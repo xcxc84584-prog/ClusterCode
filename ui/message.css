@@ -238,11 +238,21 @@
 .md-range button{flex:none;min-width:36px;min-height:36px;border:1px solid var(--line);border-radius:8px}
 .md-range span{flex:1;min-width:0;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
 .md-range form{display:flex;min-width:0;gap:4px;flex:0 1 132px}
-.md-range input,.md-range select{min-width:0;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px;height:36px;font:inherit}
-.md-range input{width:0;flex:1}.md-range select{flex:1}
+.md-range input{min-width:0;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px;height:36px;font:inherit}
+.md-range input{width:0;flex:1}
 .document-freeze{position:absolute;inset:0;z-index:4;background:#0006;display:grid;place-items:center;padding:12px}
 .document-freeze-card{display:grid;justify-items:center;gap:15px;max-width:min(310px,100%);width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:26px 18px;text-align:center}
 .document-freeze-card strong{font-size:clamp(23px,6vw,42px);font-variant-numeric:tabular-nums}
 .document-freeze-card p{margin:0;color:var(--muted)}
 .document-freeze-card button{color:var(--text);border:1px solid var(--line);min-width:44px;min-height:44px;border-radius:999px}
 .document-freeze-card button{padding:8px 16px;color:var(--danger,#e55);border-color:currentColor}
+
+/* Nested branch picker keeps the viewer mounted and reuses history rows. */
+.document-branches{position:fixed;margin:0;color:var(--text);max-width:calc(100% - 24px)}
+.document-branches::backdrop{background:var(--scrim);backdrop-filter:blur(4px)}
+.document-branches .md-branch-search{margin-top:12px;gap:8px}
+.document-branches .history-filter{min-width:0;flex:1;width:0;height:44px;color:var(--text);font:inherit}
+.document-branches .iconbtn{flex:none;width:44px;height:44px}
+.document-branches .history-results{margin-top:8px}
+.document-branches .md-branch-child{padding-inline-start:30px;background-image:linear-gradient(var(--line),var(--line));background-repeat:no-repeat;background-position:15px 0;background-size:1px 100%}
+.document-branches .history-row[aria-current=true]{background-color:var(--raised)}
