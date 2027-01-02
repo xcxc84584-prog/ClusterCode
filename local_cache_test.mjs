@@ -44,7 +44,7 @@ test('authorized independent physical blocks pool rechecks marker and verifies e
  permission='denied';await assert.rejects(folder.readBlock({...row,location}),{code:'MOUNT_PERMISSION_REQUIRED'});permission='granted';
  app.dirs.get('blocks').files.set(row.key+'.bin',new Blob(['corrupt']));await assert.rejects(folder.readBlock({...row,location}),{code:'HASH_MISMATCH'});
  assert.equal(record,null);assert.equal(folder.status().status,'unmounted');assert.equal(await app.dirs.get('blocks').files.get(row.key+'.bin').text(),'corrupt');
- await folder.mount();assert.notEqual(folder.status().mountId,location.mountId);await assert.rejects(folder.readBlock({...row,location}),{code:'MOUNT_REQUIRED'});
+ await folder.mount();assert.notEqual(folder.status().mountId,location.mountId);await assert.rejects(folder.readBlock({...row,location}),{code:'MOUNT_CHANGED'});
  const replacement=await folder.writeBlock(row,data);assert.equal(await (await folder.readBlock({...row,location:replacement})).text(),'some Data');
 });
 
@@ -66,7 +66,7 @@ test('replacing the active folder never deletes detached files, rejects foreign 
  cancel=true;assert.equal((await model.mount()).mountId,old.id);cancel=false;
  selected=second;await model.mount();const replacement=record;assert.notEqual(replacement.id,old.id);
  assert.equal(await app.dirs.get('blocks').files.get(row.key+'.bin').text(),'preserve');
- await assert.rejects(model.readBlock({...row,location:loc}),{code:'MOUNT_REQUIRED'});assert.equal(record.id,replacement.id);
+ await assert.rejects(model.readBlock({...row,location:{mountId:loc.mountId}}),{code:'MOUNT_SOURCE_REQUIRED'});assert.equal(record.id,replacement.id);
  await model.unmount();assert.equal(record,null);assert.equal(model.status().mountId,null);assert.ok(second.dirs.has(replacement.directory));
  selected=app;await model.adopt();assert.equal(record.id,old.id);assert.notEqual(record.binding,old.binding);await model.finishCatalog();
  assert.equal(await (await model.readBlock({...row,location:{mountId:old.id}})).text(),'preserve');
@@ -141,4 +141,37 @@ test('Diagnosis cache commands keep their IndexedDB connection alive through pre
   assert.equal(await (await tx.readBlobRange('three',{start:0,end:5})).text(),'third');
   assert.equal(opened,closed);
  }finally{tx.close();}
+});
+
+test('reselecting the same parent preserves mount identity and old owned blocks can be read under its authorization',async()=>{
+ const scope='same-parent-owner',owner=scope;let record=null,selected;
+ const missing=()=>new DOMException('missing','NotFoundError');
+ function dir(name){const dirs=new Map(),files=new Map();return {kind:'directory',name,dirs,files,queryPermission:async()=> 'granted',
+  async getDirectoryHandle(n,{create=false}={}){if(!dirs.has(n)){if(!create)throw missing();dirs.set(n,dir(n));}return dirs.get(n);},
+  async getFileHandle(n,{create=false}={}){if(!files.has(n)){if(!create)throw missing();files.set(n,new Blob([]));}return {getFile:async()=>files.get(n),createWritable:async()=>{let data;return {write:async b=>{data=b instanceof Blob?b:new Blob([b]);},close:async()=>files.set(n,data),abort:async()=>{}};}};}
+ };}
+ const parent=dir('C4'),other=dir('Other');selected=parent;
+ const it={scope,getMount:async()=>record,setMount:async(expected,next,{binding})=>{assert.equal(expected,record?.id??null);assert.equal(binding,record?.binding??null);record=next;},clearMountPrompt:async()=>{},mountRefs:async()=>({blocks:[],backups:[]})};
+ const folder=createLocalFolder(it,{picker:async()=>selected});
+ try{
+  await folder.mount();const original=record;const data=new Blob(['old data']),row={key:crypto.randomUUID(),size:data.size,hash:await sha256(await data.arrayBuffer())};
+  await folder.writeBlock(row,data);
+  await folder.mount();assert.equal(record.id,original.id);assert.notEqual(record.binding,original.binding);assert.equal(parent.dirs.size,1);
+  // Reproduce PR57 behavior: another ID under C4 is active, old blocks are
+  // referenced by the immutable old repository ID, not the active ID.
+  const oldId=original.id;await folder.unmount();await folder.mount();const activeId=record.id;assert.notEqual(activeId,oldId);assert.equal(parent.dirs.size,2);
+  const persisted={...row,location:{mountId:oldId,pool:'blocks'}};
+  assert.equal(await (await folder.readBlock(persisted)).text(),'old data');assert.equal(record.id,activeId);
+  // Binding-bearing in-flight receipts may never use historical fallback.
+  await assert.rejects(folder.readBlock({...persisted,location:{mountId:oldId,binding:original.binding}}),{code:'MOUNT_CHANGED'});
+  const old=parent.dirs.get('ClusterCode-'+oldId),oldMarker=old.files.get('mount.json');
+  old.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id:oldId,owner:'foreign'})]));
+  await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldId});assert.equal(record.id,activeId);
+  old.files.set('mount.json',oldMarker);old.dirs.get('blocks').files.set(row.key+'.bin',new Blob(['tampered']));
+  await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_DAMAGED',sourceId:oldId});assert.equal(record.id,activeId);
+  old.dirs.get('blocks').files.set(row.key+'.bin',data);
+  selected=other;await folder.mount();await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldId});assert.equal(folder.status().status,'mounted');
+  selected=parent;await folder.mount();assert.equal(await(await folder.readBlock(persisted)).text(),'old data');
+  await folder.unmount();await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_REQUIRED'});
+ }finally{folder.close();}
 });

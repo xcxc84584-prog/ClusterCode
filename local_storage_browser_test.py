@@ -374,6 +374,10 @@ with sync_playwright() as pw:
     expect(detach).to_be_visible()
     folder_page.locator("#account-folder-toggle").click()
     binding=folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{return (await tx.getMount()).id;}finally{tx.close();}}""")
+    # Re-select the same native parent; repository identity must not change.
+    mount.click()
+    expect(mount).to_be_enabled()
+    assert folder_page.evaluate("""async id=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{return (await tx.getMount()).id===id;}finally{tx.close();}}""",binding)
     folder_page.evaluate("window.testFolderName='repository-b'")
     mount.click()
     expect(folder_page.locator("#account-folder-status")).to_contain_text("repository-b")
@@ -487,6 +491,12 @@ with sync_playwright() as pw:
         if((await cli('storage local cache status')).evictedBytes!==10)throw Error('cache ledger not durable');
         tx.setBlockSource({read:folder.readBlock,write:folder.writeBlock});
         if(await (await tx.readBlobRange('example',{start:0,end:10})).text()!=='persist me')throw Error('evicted bytes did not survive');
+        const nextId=crypto.randomUUID(),nextName='ClusterCode-'+nextId,nextDir=await root.getDirectoryHandle(nextName,{create:true});
+        const nextMarker=await (await nextDir.getFileHandle('mount.json',{create:true})).createWritable();
+        await nextMarker.write(JSON.stringify({schemaVersion:1,id:nextId,owner:scope}));await nextMarker.close();
+        await tx.setMount(id,{id:nextId,binding:crypto.randomUUID(),owner:scope,directory:nextName,handle:root},{binding});
+        if(await (await tx.readBlobRange('example',{start:0,end:10})).text()!=='persist me')throw Error('same authorized parent old repository read failed');
+
         if((await cli('storage local cache capacity 1B')).capacity!==1|| (await cli('storage local cache capacity auto')).capacity!==null)throw Error('capacity did not persist');
         return true;
       }finally{folder.close();tx.close();}
