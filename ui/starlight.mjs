@@ -72,6 +72,8 @@ export function palette(pref) {
     scrim: light ? 'rgba(0,0,0,.28)' : 'rgba(0,0,0,.45)',
     hover: css(hover), pressed: css(pressed), line: css(mix(base, ink, .22)),
     muted: css(muted), accent: css(accent), 'accent-rgb': accent.join(','),
+    'storage-local': css(safeMix(ink,hsl(204,60,light?28:77),.85,raised)),
+    'storage-browser': css(safeMix(ink,hsl(270,52,light?30:72),.85,raised)),
     // Floating menus and modal dialogs are distinct elevations, not overlays
     // of translucent tints. Every gradient occupies a non-overlapping band.
     menu: css(surface(2)), dialog: css(surface(3)),

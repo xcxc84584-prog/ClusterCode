@@ -44,6 +44,7 @@ Object.entries({
   work: 'M3 7h18v14H3z M8 7V3h8v4M3 12h18M10 11v3h4v-3',
   image: 'M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1',
   document: 'M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8m-8 4h8',
+  'document-plus': 'M5 3h9l5 5v13H5z M14 3v6h5 M9 14h6m-3-3v6',
   bookmark: 'M6 3h12v18l-6-4-6 4z',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   check: 'M4 12l5 5L20 6',

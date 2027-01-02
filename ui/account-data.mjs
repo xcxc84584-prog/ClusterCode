@@ -34,6 +34,17 @@ export function tokenCsv(rows){
   return '\ufeff'+[['time','model','input_tokens','output_tokens','cached_tokens'],...rows.map(r=>[r.time,r.model,r.input,r.output,r.cached])].map(r=>r.map(csvField).join(',')).join('\r\n');
 }
 
+// Independent ratios share the same 0–100 scale; never sum unlike capacities.
+export function storageUsageRatio(used,limit){
+  return Number.isFinite(used)&&used>=0&&Number.isFinite(limit)&&limit>0?used/limit:null;
+}
+export function storageUsageSegments(local,browser){
+  const clamp=ratio=>ratio===null?0:Math.min(100,Math.max(0,ratio*100));
+  const a=clamp(local),b=clamp(browser),min=Math.min(a,b),max=Math.max(a,b);
+  if(a===b)return max?[{kind:'both',width:max}]:[];
+  return [{kind:a<b?'local':'browser',width:min},{kind:a<b?'browser':'local',width:max-min}].filter(s=>s.width>0);
+}
+
 // A UI-only injection point for a future account-scoped read model. Production
 // currently supplies no snapshot; missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
@@ -41,7 +52,7 @@ export function tokenCsv(rows){
 export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,readLocal=()=>null}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
   let visible=false,active='permission',start='',end='',billOpen=false,principal=null,snapshot=null;
-  let previousFocus=null,rows=null,storageOpen=false,mountBusy=null,usageEpoch=0,usageModel=null,recoveryDialog=null,catalogResult=null,usageDetailsOpen=false;
+  let previousFocus=null,rows=null,storageOpen=false,mountBusy=null,usageEpoch=0,usageModel=null,recoveryDialog=null,catalogResult=null,usageDetailsOpen=false,capacityBusy=null;
   const el=id=>host.querySelector('#'+id);
   const number=n=>new Intl.NumberFormat(locale()).format(n);
   const percent=n=>new Intl.NumberFormat(locale(),{style:'percent',maximumFractionDigits:2}).format(n);
@@ -121,12 +132,13 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     result.hidden=!catalogResult;result.textContent=catalogResult?t(catalogResult.label)+(catalogResult.detail?' · '+catalogResult.detail:''):'';
 
   }
-  function storageRing(label,used,limit){
-    const valid=Number.isFinite(used)&&used>=0,known=valid&&Number.isFinite(limit)&&limit>0,ratio=known?used/limit:null;
-    const shown=ratio===null?'—':percent(ratio),amount=bytes(used),capacity=bytes(limit);
-    const progress=ratio===null?0:Math.min(100,ratio*100);
-    const aria=known?' role="progressbar" aria-label="'+esc(label)+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+progress+'" aria-valuetext="'+esc(shown+' · '+amount+' / '+capacity)+'"':' role="img" aria-label="'+esc(label+' · '+amount+' / '+capacity)+'"';
-    return '<div class="account-storage-stat"><div class="account-storage-ring"'+aria+'><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="ring-track" cx="50" cy="50" r="44" fill="none" stroke-width="5.5"/><circle class="ring-value" cx="50" cy="50" r="44" fill="none" stroke-width="5.5" pathLength="100" stroke-dasharray="'+progress+' 100" transform="rotate(-90 50 50)"/></svg><div class="account-ring-center" aria-hidden="true"><strong>'+esc(shown)+'</strong><span>'+esc(amount)+'</span></div></div><strong class="account-ring-label">'+esc(label)+'</strong><div class="small account-ring-amount">'+esc(amount+' / '+capacity)+'</div></div>';
+  function storageTrack(local,browser){
+    const labels=[['local',t('localCacheLimitLabel'),local],['browser',t('localBrowserStorage'),browser]];
+    const description=labels.map(([,label,ratio])=>label+': '+(ratio===null?t('accountNoData'):percent(ratio))).join(' · ');
+    const segments=storageUsageSegments(local,browser);
+    return '<div class="account-storage-scale"><div class="account-storage-dual" role="img" aria-label="'+esc(description)+'">'+
+      segments.map(({kind,width})=>'<span class="account-storage-segment '+kind+'" style="width:'+width+'%" aria-hidden="true"></span>').join('')+'</div>'+
+      '<div class="account-storage-legend">'+labels.map(([kind,label])=>'<span><i class="'+kind+'" aria-hidden="true"></i>'+esc(label)+'</span>').join('')+'</div></div>';
   }
   async function refreshLocalUsage(){
     const model=readLocal(),epoch=++usageEpoch;if(!visible||active!=='usage'||!model)return;
@@ -134,14 +146,19 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
       const target=el('account-local-usage'),details=el('account-usage-details');if(details)usageDetailsOpen=details.open;
       const total=value.account?.blobBytes+value.account?.encodedValueBytes,parts=Number.isFinite(total)&&total>=0?byteParts(total):['—',''];
       const c=value.cache,cap=c?.capacity??null;
+      const local=storageUsageRatio(c?.localBytes,cap),browser=storageUsageRatio(value.usage,value.quota);
+      const ratioText=ratio=>ratio===null?'—':percent(ratio);
+      const saving=capacityBusy===model;
       const prior=el('account-cache-capacity'),focused=prior===document.activeElement&&!prior?.disabled;
       const draft=focused?prior.value:null;
-      const setting=c?'<form class="account-cache-limit" data-cache-form><label class="small" for="account-cache-capacity">'+esc(t('localCapacitySetting'))+'</label><div class="row"><input id="account-cache-capacity" type="number" min="0.001" step="any" placeholder="'+esc(t('localCacheAuto'))+'" value="'+esc(cap===null?'':String(cap/1e6))+'">'+UI.iconButton('save',t('save'),{extra:'data-cache-save'}).replace('type="button"','type="submit"')+'</div></form>':'<div class="small">'+esc(t('accountNoData'))+'</div>';
-      const rows=[[t('localPayloadUsage'),bytes(total)],[t('localOriginQuota'),bytes(value.usage)+' / '+bytes(value.quota)],[t('localCacheUsed'),bytes(c?.localBytes)],[t('localCacheEvicted'),bytes(c?.evictedBytes)],[t('localBackupBytes'),bytes(value.backup?.bytes)]];
-      target.innerHTML='<div class="account-local-summary"><div class="account-local-logical"><span class="small">'+esc(t('localPayloadUsage'))+'</span><strong class="account-number">'+esc(parts[0])+' <span class="account-number-unit">'+esc(parts[1])+'</span></strong></div>'+setting+'</div>'+
-       '<div class="account-storage-rings">'+storageRing(t('localBrowserStorage'),value.usage,value.quota)+storageRing(t('localCacheLimitLabel'),c?.localBytes,cap)+'</div>'+
-       '<details id="account-usage-details" class="account-usage-details"'+(usageDetailsOpen?' open':'')+'><summary>'+icon('toc')+'<strong>'+esc(t('localUsageDetails'))+'</strong>'+icon('down')+'</summary><dl>'+rows.map(([label,amount])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(amount)+'</dd></div>').join('')+'</dl></details>'+
-       '<div data-cache-error class="small account-cache-error" role="status">'+esc(c?.lastEviction?.status==='blocked'?c.lastEviction.code:'')+'</div>';
+      const setting=c?'<form class="account-cache-limit" data-cache-form><label class="small" for="account-cache-capacity">'+esc(t('localCapacitySetting'))+'</label><div class="row"><input id="account-cache-capacity" type="number" min="0.001" step="any" placeholder="'+esc(t('localCacheAuto'))+'" value="'+esc(cap===null?'':String(cap/1e6))+'"'+(saving?' disabled':'')+'>'+UI.iconButton('save',t('save'),{extra:'data-cache-save'+(saving?' disabled':'')}).replace('type="button"','type="submit"')+'</div></form>':'<div class="small">'+esc(t('accountNoData'))+'</div>';
+      const rows=[[t('localPayloadUsage'),bytes(total)],
+        [t('localCacheLimitLabel'),bytes(c?.localBytes)+' / '+bytes(cap)+' · '+ratioText(local)],
+        [t('localOriginQuota'),bytes(value.usage)+' / '+bytes(value.quota)+' · '+ratioText(browser)],
+        [t('localCacheUsed'),bytes(c?.localBytes)],[t('localCacheEvicted'),bytes(c?.evictedBytes)],[t('localBackupBytes'),bytes(value.backup?.bytes)]];
+      target.innerHTML='<div class="account-local-summary"><div class="account-local-logical"><span class="small">'+esc(t('localPayloadUsage'))+'</span><strong class="account-number">'+esc(parts[0])+' <span class="account-number-unit">'+esc(parts[1])+'</span></strong></div></div>'+storageTrack(local,browser)+
+       '<details id="account-usage-details" class="account-usage-details"'+(usageDetailsOpen?' open':'')+'><summary>'+icon('toc')+'<strong>'+esc(t('localUsageDetails'))+'</strong>'+icon('down')+'</summary>'+setting+'<dl>'+rows.map(([label,amount])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(amount)+'</dd></div>').join('')+'</dl></details>'+
+       '<div data-cache-error class="small account-cache-error" role="status">'+esc(saving?t('loading'):c?.lastEviction?.status==='blocked'?c.lastEviction.code:'')+'</div>';
       if(focused&&el('account-cache-capacity')){const input=el('account-cache-capacity');input.value=draft;input.focus({preventScroll:true});}
     }catch{if(visible&&epoch===usageEpoch&&active==='usage')el('account-local-usage').textContent=t('accountNoData');}
   }
@@ -223,8 +240,19 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   host.addEventListener('submit',async e=>{
     const form=e.target.closest('[data-cache-form]');if(!form)return;e.preventDefault();
     const model=readLocal(),input=form.querySelector('input'),button=form.querySelector('[data-cache-save]'),raw=input.value.trim(),cap=raw===''?null:Math.round(Number(raw)*1e6);
-    if(!model||cap!==null&&(!Number.isSafeInteger(cap)||cap<1))return;button.disabled=input.disabled=true;
-    try{await model.cache.capacity(cap);if(model===readLocal())await refreshLocalUsage();}catch(error){const status=host.querySelector('[data-cache-error]');if(status)status.textContent=error.code??error.message??error.name;}finally{button.disabled=input.disabled=false;}
+    if(!model||capacityBusy===model||cap!==null&&(!Number.isSafeInteger(cap)||cap<1))return;
+    capacityBusy=model;button.disabled=input.disabled=true;
+    const status=host.querySelector('[data-cache-error]');if(status)status.textContent=t('loading');
+    let failure=null;
+    try{await model.cache.capacity(cap);}
+    catch(error){failure=error.code??error.message??error.name;}
+    finally{
+      if(capacityBusy===model)capacityBusy=null;
+      if(model===readLocal()&&visible&&active==='usage'){
+        await refreshLocalUsage();
+        const current=host.querySelector('[data-cache-error]');if(failure&&current)current.textContent=failure;
+      }
+    }
   });
   host.addEventListener('change',e=>{
     if(!['account-start','account-end'].includes(e.target.id))return;
