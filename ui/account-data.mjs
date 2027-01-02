@@ -123,7 +123,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     const key={unmounted:'mountUnmounted',mounted:'mountMounted',checking:'backupCatalogWorking',unsupported:'mountUnsupported','permission-required':'mountPending',unavailable:'mountUnavailable','catalog-required':'rebuildBackupCatalog'}[value?.status]??'accountNoData';
     const lost=!value?.mountId&&['MOUNT_IDENTITY_MISMATCH','MOUNT_DATA_MISSING','NotFoundError','TypeMismatchError'].includes(value?.code);const label=t(lost?'mountDamagedDetached':key)+(value?.name?' · '+value.name:'');status.textContent=label;status.title=label;
     const recover=value?.status==='permission-required',bound=!!value?.mountId,action=t(bound?'rebindFolder':'mountFolder');
-    const job=model?.storageSync?.status(),running=job?.status==='running',busy=mountBusy===model||running;
+    const job=model?.storageSync?.status(),running=job?.status==='running',busy=!!model&&(mountBusy===model||running);
     const binding=value?.binding??value?.mountId??null;
     if(actionModel!==model||actionBinding!==binding||recover){actionsOpen=false;pendingAction=null;actionModel=model;actionBinding=binding;}
     if(running){actionsOpen=false;pendingAction=null;}
@@ -131,7 +131,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     button.disabled=busy||!value||['loading','unsupported'].includes(value.status);
     const toggle=el('account-folder-toggle'),line=host.querySelector('.account-folder-line'),strip=host.querySelector('.account-folder-strip'),base=host.querySelector('.account-folder-base');
     const opLabel=t(recover?'recoverFolder':'storageActions');toggle.title=opLabel;toggle.setAttribute('aria-label',opLabel);toggle.innerHTML=icon(recover?'reset':'more');
-    toggle.disabled=busy||!value||value.status==='loading';toggle.setAttribute('aria-expanded',String(actionsOpen));
+    toggle.disabled=busy;toggle.setAttribute('aria-expanded',String(actionsOpen));
     line.classList.toggle('expanded',actionsOpen&&bound&&!recover);strip.inert=!(actionsOpen&&bound&&!recover);strip.setAttribute('aria-hidden',String(strip.inert));base.inert=!strip.inert;
     for(const b of strip.querySelectorAll('[data-storage-op]')){const selected=pendingAction===b.dataset.storageOp;b.disabled=busy||value?.status!=='mounted';b.classList.toggle('active',selected);b.setAttribute('aria-pressed',String(selected));}
     if(value?.status!=='permission-required')closeRecovery();
