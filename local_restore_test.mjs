@@ -100,3 +100,92 @@ test('latest-only Fold reconstructs current main and SUB after IndexedDB loss wi
   assert.ok((await fresh.get('memberVersions',a.head)).metadataOnly);
  }finally{await recovery.close();await writer.close();fresh.close();}
 });
+
+// A real IDB database with a deterministic external directory-handle adapter.
+// Native browser coverage runs the same workflow through the account-data UI.
+test('lost IndexedDB reuses parent UUID, rebuilds latest Full+Diff in background, and reads physical Data only on demand',async()=>{
+ const {createChatStorage}=await import('./client/model/chat-storage.mjs');
+ const scope='fold-disaster-'+crypto.randomUUID(),dbName='cluster-code.local.v1.'+encodeURIComponent(scope);
+ let reads=0;
+ const missing=()=>new DOMException('missing','NotFoundError');
+ function dir(name){
+  const dirs=new Map(),files=new Map();
+  return {kind:'directory',name,dirs,files,queryPermission:async()=> 'granted',
+   async *values(){yield* dirs.values();},
+   async *entries(){for(const entry of dirs)yield entry;for(const [name] of files)yield [name,{kind:'file',name}];},
+   async getDirectoryHandle(n,{create=false}={}){if(!dirs.has(n)){if(!create)throw missing();dirs.set(n,dir(n));}return dirs.get(n);},
+   async getFileHandle(n,{create=false}={}){if(!files.has(n)){if(!create)throw missing();files.set(n,new Blob([]));}return {
+    getFile:async()=>{if(n.endsWith('.bin'))reads++;if(!files.has(n))throw missing();return files.get(n);},
+    createWritable:async()=>{let data;return {write:async b=>{data=b instanceof Blob?b:new Blob([b]);},close:async()=>files.set(n,data),abort:async()=>{}};}
+   };},
+   async removeEntry(n){dirs.delete(n);files.delete(n);}
+  };
+ }
+ const root=dir('external parent'),originalPicker=globalThis.showDirectoryPicker;
+ globalThis.showDirectoryPicker=async()=>root;
+ // fake-indexeddb cannot clone functions in the handle mock. Persist every
+ // authority field in real IDB and attach the external handle at its boundary.
+ async function openTrans(scope){
+  const it=await openIndexTrans(scope),getMount=it.getMount,setMount=it.setMount;
+  it.getMount=async()=>{const row=await getMount();return row&&{...row,handle:root};};
+  it.setMount=(expected,row,opts)=>setMount(expected,row?{...row,handle:null}:null,opts);
+  return it;
+ }
+ let model=await createChatStorage(scope,{openTrans});
+ let mount,full,diff;
+ try{
+  mount=await model.folder.mount();
+  const room='room-'+crypto.randomUUID();
+  model.agent(room,{id:room,name:'test'});
+  model.room(room,'first',{id:'first',text:'before',persistOrder:0,files:[]});
+  await model.flush();
+  assert.equal((await model.storageSync.run('verify')).integrity,'UNBACKED');
+  full=(await model.storageSync.run('sync',{confirm:true})).backup;
+  const raw=new Blob(['attachment data'.repeat(100000)],{type:'text/plain'});
+  model.room(room,'second',{id:'second',text:'test',persistOrder:1,files:[{id:'file',name:'data.txt',file:raw,size:raw.size,type:raw.type}]});
+  const doc='cluster/local/documents/large.md';
+  await model.documents.create(doc,'managed content '.repeat(100000));
+  await model.flush();diff=(await model.storageSync.run('sync',{confirm:true})).backup;
+  assert.equal(diff.kind,'DIFF');assert.equal(diff.base,full.id);
+  await model.close();model=null;
+  await new Promise((ok,no)=>{const r=indexedDB.deleteDatabase(dbName);r.onsuccess=ok;r.onerror=no;r.onblocked=()=>no(Error('blocked'));});
+  model=await createChatStorage(scope,{openTrans});
+  assert.equal((await model.hydrateIndex()).agents.length,0);
+  reads=0;const remount=await model.folder.mount();assert.equal(remount.mountId,mount.mountId);assert.equal(root.dirs.size,1);assert.equal(remount.status,'catalog-required');
+  const progress=[],result=await model.recoverMounted({onProgress:p=>progress.push(p)}).catch(async e=>{console.error(JSON.stringify(await model.backup.tasks()));throw e;});
+  assert.equal(result.status,'RESTORED');assert.equal(result.backupId,diff.id);
+  assert.ok(progress.some(p=>p.phase==='catalog'&&p.done===2));assert.ok(progress.some(p=>p.phase==='restore'&&p.done===p.total));
+  assert.equal(reads,0,'catalog and recovery must not open physical .bin files');
+  const index=await model.hydrateIndex();assert.equal(index.agents[0].id,room);
+  const hydrated=await model.hydrateRoomWindow(room,{lazyBlobs:true});assert.deepEqual(hydrated.messages.get(room).map(m=>m.text),['before','test']);
+  assert.equal(reads,0,'room window must not read attachment data');
+  const file=hydrated.messages.get(room)[1].files[0];assert.ok(file.lazyBlobKey);
+  const pointer=await openTrans(scope);try{
+   const manifest=await pointer.blobManifest(file.lazyBlobKey),key=[...(await import('./client/data/block-tree.mjs')).pieces(manifest.root)][0].head.key;
+   const repository=root.dirs.get('ClusterCode-'+mount.mountId),data=repository.dirs.get('backups').dirs.get('diff').dirs.get(diff.id).dirs.get('blocks').files;
+   const filename=key+'.bin',original=data.get(filename);assert.ok(original);
+   data.set(filename,new Blob([new Uint8Array(original.size)]));
+   await assert.rejects(model.loadAttachmentBlob(file),/HASH_MISMATCH|MISSING_BACKUP_DATA/);
+   data.set(filename,original);
+  }finally{pointer.close();}
+
+  const blob=await model.loadAttachmentBlob(file);assert.equal(await blob.text(),await raw.text());assert.ok(reads>0);
+  const before=reads;assert.equal((await model.documents.readWindow(doc,undefined,{start:0,end:30})).text,'managed content managed conten');assert.ok(reads>before);
+  const tx=await openTrans(scope);try{
+   const deferred=(await tx.entries('blockMeta')).map(x=>x[1]).filter(r=>r.location?.pool==='backup');
+   assert.ok(deferred.length);for(const row of deferred)assert.equal((await tx.rawBlock(row.key)).data,undefined);
+   // A later full backup cannot allow retention to delete the only physical
+   // blocks referenced by the restored catalog.
+   await model.backup.create('FULL');
+   await assert.rejects(tx.beginBackupDelete(full.id,{mountId:mount.mountId}),{code:'BACKUP_LIVE_REFERENCE'});
+   await model.storageSync.run('move',{confirm:true});
+   assert.equal((await tx.entries('blockMeta')).map(x=>x[1]).filter(r=>r.location?.pool==='backup').length,0);
+   await model.folder.unmount();
+   const emptyId=crypto.randomUUID(),empty=await root.getDirectoryHandle('ClusterCode-'+emptyId,{create:true});
+   empty.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id:emptyId,owner:scope})]));
+   assert.equal((await model.folder.mount()).mountId,mount.mountId);
+   assert.equal(root.dirs.size,2,'existing empty duplicate must not cause a third repository');
+
+  }finally{tx.close();}
+ }finally{await model?.close();if(originalPicker===undefined)delete globalThis.showDirectoryPicker;else globalThis.showDirectoryPicker=originalPicker;}
+});

@@ -368,7 +368,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
     const wanted=new Set(target.members.map(m=>m.id));for(const [other,f] of await it.entries('managedFiles'))if(other!==key&&(f.id===target.id||f.members.some(m=>wanted.has(m.id))))throw fail('RESTORE_ID_CONFLICT');
     const result=file??{id:target.id,main:target.main,members:[]};delete result.deletedAt;delete result.deleteMarker;
     const refs=prepared.refs;
-    for(const row of refs.values()){if(!await it.has('values',row.value))ctx.values.push([row.value,row.data]);if(row.importNeeded)ctx.importTrees.push({key:row.key,manifest:row.manifest,blocks:row.blocks});}
+    for(const row of refs.values()){if(!await it.has('values',row.value))ctx.values.push([row.value,row.data]);if(row.importNeeded)ctx.importTrees.push({key:row.key,manifest:row.manifest,blocks:row.blocks,lazyBackup:row.lazyBackup});}
     for(const desired of target.members){
      let m=result.members.find(x=>x.id===desired.id),v=desired.version;
      const ref=refs.get(v.value);if(!ref)throw fail('MISSING_BACKUP_DATA');
@@ -383,7 +383,7 @@ export function createLocalFiles(it,{session=id(),clock=Date.now,notify=()=>{},o
       if(!history.length){v=await newVersion(desired.id,v.value,null,ctx.now);ctx.versions.push(v);}
       else{for(const h of history)ctx.versions.push(h);}
       m=newMember(desired.createdAt,v.id,history.length||desired.sourceVersion?.value===v.value?desired.source:null,desired.id);if(desired.deletedAt)m.deletedAt=desired.deletedAt;if(history.length){m.boundary=desired.boundary??undefined;m.snapshots=desired.snapshots??[];m.meter=desired.meter??undefined;}
-      result.members.push(m);countCommit(ctx,m,v,measureDelta(undefined,ref.manifest),ref);
+      result.members.push(m);if(!progress.task.lazy)countCommit(ctx,m,v,measureDelta(undefined,ref.manifest),ref);
      }
      if(desired.sourceVersion&&!await it.has('memberVersions',desired.sourceVersion.id)&&!ctx.versions.some(x=>x.id===desired.sourceVersion.id))ctx.versions.push(desired.sourceVersion);
      m.lease=null;m.request=null;

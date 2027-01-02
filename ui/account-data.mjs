@@ -49,10 +49,10 @@ export function storageUsageSegments(local,browser){
 // currently supplies no snapshot; missing data is never reported as a zero balance.
 // Snapshot: {identityId, cloudStorage?:{usedBytes,totalBytes}, remainingTokens?,
 // tokenRecords?:[{time: ISO string,model,input,output,cached}]}.
-export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,readLocal=()=>null,progress=null}){
+export function createAccountDataUI({t,locale,identity,authState,readData=()=>null,readLocal=()=>null,progress=null,onRecoveryBusy=()=>{},onRestored=async()=>{}}){
   const host=$('#accountDataPage'),toolbar=$('#toolbarHost'),shell=$('.shell');
   let visible=false,active='permission',start='',end='',billOpen=false,principal=null,snapshot=null;
-  let previousFocus=null,rows=null,storageOpen=false,mountBusy=null,usageEpoch=0,usageModel=null,recoveryDialog=null,catalogResult=null,usageDetailsOpen=false,capacityBusy=null;
+  let previousFocus=null,rows=null,storageOpen=false,mountBusy=null,usageEpoch=0,usageModel=null,recoveryDialog=null,catalogResult=null,recoveryProgress=null,usageDetailsOpen=false,capacityBusy=null;
   let actionsOpen=false,pendingAction=null,actionModel=null,actionBinding=null;
   const storageActions=[['verify','shield','storageVerify'],['sync','folder-sync','storageSync'],['move','folder-transfer','storageMove']];
   const el=id=>host.querySelector('#'+id);
@@ -142,11 +142,16 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     if(catalogResult?.model!==model)catalogResult=null;
     result.hidden=!catalogResult;result.textContent=catalogResult?t(catalogResult.label)+(catalogResult.detail?' · '+catalogResult.detail:''):'';
     const feedback=el('account-folder-feedback'),notice=el('account-folder-notice');
-    if(running){
+    if(recoveryProgress?.model===model){
+      const {phase,done,total}=recoveryProgress,label=t(phase==='restore'?'backupDataRestoring':'backupCatalogWorking');
+      const measured=Number.isFinite(done)&&Number.isFinite(total)&&total>0;
+      feedback.innerHTML='<div class="row account-sync-status"><span class="grow">'+esc(label)+'</span>'+(measured?'<span>'+esc(done)+' / '+esc(total)+'</span>':'')+'</div><progress class="account-sync-progress" max="'+(measured?total:100)+'" '+(measured?'value="'+done+'"':'')+' aria-label="'+esc(label)+'"></progress>';
+    }else if(running){
       const label=t(storageActions.find(([op])=>op===job.op)?.[2]??'storageActions')+' · '+t(({prepare:'storagePrepare',write:'storageWrite',verify:'storageValidate',evict:'storageEvict'})[job.phase]??'storagePrepare');
       const measured=Number.isFinite(job.done)&&Number.isFinite(job.total)&&job.total>0,ratio=measured?Math.min(1,job.done/job.total):null;
       feedback.innerHTML='<div class="row account-sync-status"><span class="grow">'+esc(label)+'</span>'+(measured?'<span>'+esc(percent(ratio))+'</span>':'')+'</div><progress class="account-sync-progress" max="100" '+(measured?'value="'+ratio*100+'"':'')+' aria-label="'+esc(label)+'"></progress>';
     }else if(pendingAction)feedback.textContent=t(pendingAction==='sync'?'storageConfirmSync':'storageConfirmMove');
+    else if(job?.status==='complete'&&job.op==='verify')feedback.textContent=t('backupVerifiedOnly');
     else if(job?.status==='complete')feedback.textContent=t(storageActions.find(([op])=>op===job.op)?.[2]??'storageActions')+' · '+t('storageComplete')+(Number.isFinite(job.freed)?' · '+bytes(job.freed):'')+(job.liveCode?' · '+t('storageAuditIncomplete')+' · '+job.liveCode:'');
     else if(job?.status==='partial')feedback.textContent=t('storagePartial')+' · '+t('storageMissingBlocks')+': '+(job.missing??0)+(job.liveCode?' · '+t('storagePendingWork')+': '+(job.pendingWork??0)+' · '+job.liveCode:'');
     else if(job?.status==='unbacked')feedback.textContent=t('storageUnbacked');
@@ -190,9 +195,38 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     }catch{if(visible&&epoch===usageEpoch&&active==='usage')el('account-local-usage').textContent=t('accountNoData');}
     finally{job?.finish?.();}
   }
+  async function restoreMounted(model){
+    onRecoveryBusy(model,true);
+    let job=progress?.start(t('backupCatalogWorking')),phase;
+    try{
+      const value=await model.recoverMounted({onProgress:p=>{
+        if(model!==readLocal())return;
+        if(phase!==p.phase){job?.finish();phase=p.phase;job=progress?.start(t(phase==='restore'?'backupDataRestoring':'backupCatalogWorking'));}
+        recoveryProgress={model,...p};job?.update(p.done,p.total);refreshMount();
+      }});
+      if(model!==readLocal())return;
+      if(value.status==='RESTORED')await onRestored(model);
+      catalogResult={model,label:value.status==='RESTORED'?'backupDataRestored':value.status==='UNBACKED'?'storageUnbacked':value.status==='LOCAL_PRESERVED'?'backupLocalPreserved':'backupCatalogReady'};
+    }finally{job?.finish();if(recoveryProgress?.model===model)recoveryProgress=null;onRecoveryBusy(model,false);}
+  }
+  function mountError(model,error){
+    const code=error.code??error.name;
+    catalogResult={model,label:code==='MOUNT_SELECTION_REQUIRED'?'backupSelectRepository':'mountActionFailed',detail:code};
+  }
+  async function resumeMountRecovery(model=readLocal()){
+    if(!model||model!==readLocal()||mountBusy===model||model.folder.status().status!=='catalog-required')return;
+    mountBusy=model;refreshMount();
+    try{await restoreMounted(model);}catch(error){mountError(model,error);}
+    finally{if(mountBusy===model)mountBusy=null;refreshMount();}
+  }
   async function mountAction(model=readLocal(),recover=false){
     if(!model||model!==readLocal()||mountBusy===model||model.storageSync?.status().status==='running')return;actionsOpen=false;pendingAction=null;mountBusy=model;refreshMount();
-    try{catalogResult=null;const next=await (recover?model.folder.recover():model.folder.mount());if(next.status==='catalog-required'){const value=await model.backup.rebuildCatalog();catalogResult={model,label:value.failed.length?'backupCatalogFailed':'backupCatalogReady',detail:String(value.failed.length||value.valid)};}}catch(error){catalogResult={model,label:'mountActionFailed',detail:error.code??error.name};}finally{if(mountBusy===model)mountBusy=null;refreshMount();}
+    try{
+      catalogResult=null;
+      const next=await (recover?model.folder.recover():model.folder.mount());
+      if(next.status==='catalog-required')await restoreMounted(model);
+    }catch(error){mountError(model,error);}
+    finally{if(mountBusy===model)mountBusy=null;refreshMount();}
   }
   async function unmountAction(){
     const model=readLocal();if(!model||mountBusy===model)return;
@@ -205,6 +239,7 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
     catalogResult={model,label:'backupCatalogWorking'};refreshMount();
     try{
       if(!model.folder.status().mountId){const status=await model.folder.adopt();if(!['mounted','catalog-required'].includes(status?.status)){catalogResult=null;return;}}
+      if(model.folder.status().status==='catalog-required'){await restoreMounted(model);return;}
       const value=await model.backup.rebuildCatalog();if(model!==readLocal())return;
       const failures=Array.isArray(value.failed)?value.failed.length:Number(value.failed??0);
       catalogResult={model,label:failures?'backupCatalogFailed':'backupCatalogReady',detail:String(failures||value.valid||0)};
@@ -297,5 +332,5 @@ export function createAccountDataUI({t,locale,identity,authState,readData=()=>nu
   });
   window.addEventListener('popstate',syncRoute);
   window.addEventListener('hashchange',syncRoute);
-  return {open,back,syncRoute,refresh,refreshMount,refreshLocalUsage,offerRecovery,closeRecovery,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;storageOpen=el('account-local-folder').open;usageDetailsOpen=el('account-usage-details')?.open??usageDetailsOpen;markup();refresh();}}};
+  return {open,back,syncRoute,refresh,refreshMount,refreshLocalUsage,offerRecovery,closeRecovery,resumeMountRecovery,isOpen:()=>visible,localize(){if(visible){billOpen=el('account-bill').open;storageOpen=el('account-local-folder').open;usageDetailsOpen=el('account-usage-details')?.open??usageDetailsOpen;markup();refresh();}}};
 }

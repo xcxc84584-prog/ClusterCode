@@ -394,6 +394,9 @@ with sync_playwright() as pw:
     expect(mount).to_be_enabled()
     assert folder_page.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs');const tx=await openIndexTrans('static-preview');try{return !(await tx.getMount());}finally{tx.close();}}""")
     mount.click()
+    expect(folder_page.locator("#account-catalog-result")).to_contain_text("MOUNT_IDENTITY_MISMATCH")
+    folder_page.evaluate("window.testFolderName='repository-c'")
+    mount.click()
     expect(mount).to_be_enabled()
     folder_page.locator("#account-folder-toggle").click()
     expect(detach).to_be_visible()
@@ -468,7 +471,7 @@ with sync_playwright() as pw:
     assert folder_page.evaluate("""async()=>{const {createLocalStorageModel}=await import('./client/model/local-storage.mjs');const m=await createLocalStorageModel('static-preview');try{const cache=await m.cache.status();const backups=await m.backup.list();return cache.evictedBytes>0&&backups.some(b=>b.kind==='FULL'&&b.status==='VALID')&&(await m.documents.readWindow('cluster/local/documents/sync-ui.md')).text==='sync sample';}finally{await m.close();}}""")
     toggle.click()
     strip.locator('[data-storage-op="verify"]').click()
-    expect(folder_page.locator("#account-folder-feedback")).to_contain_text("驗證 · 完成",timeout=30000)
+    expect(folder_page.locator("#account-folder-feedback")).to_contain_text("既有備份驗證完成",timeout=30000)
     # Exercise the actual CLI entry point with persistent IndexedDB and physical
     # OPFS handles. A confirmed eviction must finish before the model closes.
     assert folder_page.evaluate("""async()=>{
@@ -591,6 +594,57 @@ with sync_playwright() as pw:
       if(await online.hasOfflineSnapshot())throw Error('logout must clear offline snapshot');
       return true;
     }""")
+    # Disaster recovery through the real UI. Delete IDB only: OPFS stands in
+    # for a user-owned external Fold, which survives browser website reset.
+    disaster_context=browser.new_context(viewport={"width":390,"height":800})
+    disaster=disaster_context.new_page()
+    disaster.add_init_script("""(() => {
+      window.showDirectoryPicker=async()=>{const root=await navigator.storage.getDirectory();return root.getDirectoryHandle('disaster-fold',{create:true});};
+      Object.defineProperty(FileSystemDirectoryHandle.prototype,'queryPermission',{configurable:true,value:async()=> 'granted'});
+      Object.defineProperty(FileSystemDirectoryHandle.prototype,'requestPermission',{configurable:true,value:async()=> 'granted'});
+    })()""")
+    disaster.goto(url+"#account-data")
+    expect(disaster.locator("#globalLoader")).not_to_be_visible()
+    disaster.locator("#account-local-folder summary").click()
+    disaster.locator("#account-folder-button").click()
+    expect(disaster.locator("#account-folder-status")).to_contain_text("已掛載")
+    disaster.locator('[data-account-action="back"]').click()
+    disaster.locator("#files").set_input_files({"name":"test.txt","mimeType":"text/plain","buffer":b"deferred attachment data"*100000})
+    disaster.locator("#draft").fill("test-disaster-restore")
+    disaster.locator('[data-act="submit"]').click()
+    expect(disaster.locator("#messageList")).to_contain_text("test-disaster-restore")
+    for _ in range(100):
+        ready=disaster.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs');const model=await createChatStorage('static-preview');try{return (await model.hydrateIndex()).agents.length>0;}finally{await model.close();}}""")
+        if ready: break
+        disaster.wait_for_timeout(40)
+    assert ready
+    disaster.evaluate("location.hash='account-data'")
+    expect(disaster.locator("#account-local-folder summary")).to_be_visible()
+    if not disaster.locator("#account-local-folder").evaluate("e=>e.open"):
+        disaster.locator("#account-local-folder summary").click()
+    disaster.locator("#account-folder-toggle").click()
+    disaster.locator('[data-storage-op="verify"]').click()
+    expect(disaster.locator("#account-folder-feedback")).to_contain_text("未建立備份")
+    disaster.locator("#account-folder-toggle").click()
+    disaster.locator('[data-storage-op="sync"]').click()
+    disaster.locator('[data-storage-op="sync"]').click()
+    expect(disaster.locator("#account-folder-feedback")).to_contain_text("完成",timeout=30000)
+    original=disaster.evaluate("""async()=>{const root=await navigator.storage.getDirectory(),parent=await root.getDirectoryHandle('disaster-fold'),names=[];for await(const child of parent.values())names.push(child.name);return names;}""")
+    assert len(original)==1,original
+    disaster.goto(url+"diagnosis/")
+    disaster.evaluate("""()=>new Promise((ok,no)=>{const q=indexedDB.deleteDatabase('cluster-code.local.v1.static-preview');q.onsuccess=ok;q.onerror=()=>no(q.error);q.onblocked=()=>no(Error('IDB deletion blocked'));})""")
+    disaster.goto(url+"#account-data")
+    expect(disaster.locator("#globalLoader")).not_to_be_visible()
+    disaster.locator("#account-local-folder summary").click()
+    disaster.locator("#account-folder-button").click()
+    expect(disaster.locator("#account-catalog-result")).to_contain_text("恢復完成",timeout=30000)
+    assert disaster.evaluate("""async original=>{const root=await navigator.storage.getDirectory(),parent=await root.getDirectoryHandle('disaster-fold'),names=[];for await(const child of parent.values())names.push(child.name);return JSON.stringify(names)===JSON.stringify(original);}""",original)
+    disaster.locator('[data-account-action="back"]').click()
+    expect(disaster.locator("#messageList")).to_contain_text("test-disaster-restore")
+    assert disaster.evaluate("""async()=>{const {openIndexTrans}=await import('./client/data/index-trans.mjs'),tx=await openIndexTrans('static-preview');try{const rows=(await tx.entries('blockMeta')).map(x=>x[1]).filter(r=>r.location?.pool==='backup');if(!rows.length)throw Error('no deferred payloads');for(const row of rows)if((await tx.rawBlock(row.key)).data!==undefined)throw Error('eager payload import');return true;}finally{tx.close();}}""")
+    # The existing attachment viewer/load entry retrieves bytes only on demand.
+    assert disaster.evaluate("""async()=>{const {createChatStorage}=await import('./client/model/chat-storage.mjs'),m=await createChatStorage('static-preview');try{await m.folder.check();const h=await m.hydrate();const msg=[...h.messages.values()].flat().find(x=>x.text==='test-disaster-restore');return msg.files[0].file.size===2400000&&(await msg.files[0].file.text()).startsWith('deferred attachment data');}finally{await m.close();}}""")
+    disaster_context.close()
     # F10 real Chromium E2E: concurrent progress jobs keep #workspaceProgress visible until all finish.
     assert page.evaluate("""async()=>{
       const {createInlineProgress}=await import('./ui/progress.mjs');

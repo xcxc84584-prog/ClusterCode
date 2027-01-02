@@ -4,7 +4,7 @@ import {documentRef} from '../data/document-range.mjs';
 import {pieces,verifyBlockTree,checkTreeKey,readBlockTree} from '../data/block-tree.mjs';
 import {sha256,blobDigest} from '../data/stream.mjs';
 import {localPath} from '../data/block-tree.mjs';
-import {prepareLegacyBackup,validateLegacyBackup,verifyLegacyBlobIds} from '../data/legacy-capture.mjs';
+import {prepareLegacyBackup,validateLegacyBackup,verifyLegacyBlobIds,legacyBlocks} from '../data/legacy-capture.mjs';
 import {createRestoreJobs} from './local-restore.mjs';
 import {backupDue} from '../data/delta-meter.mjs';
 
@@ -59,7 +59,7 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
   metaCache.set(cacheKey,{status:record.status,body,localBlocksMap});
   return {pool,body,localBlocksMap};
  }
- async function validate(body,pool,base,onBlock=async()=>{},{verifiedBlocks=null,concurrency=2}={}){
+ async function validate(body,pool,base,onBlock=async()=>{},{verifiedBlocks=null,concurrency=2,metadataOnly=false}={}){
   // Validate the fixed manifests, version records and independent physical data,
   // never fall back to the live IndexedDB or LRF pool.
   if(![1,2,3].includes(body.schemaVersion)||!['FULL','DIFF'].includes(body.kind)||body.kind==='FULL'&&body.base!==null||!Number.isSafeInteger(body.time)||!/^\d+$/.test(body.counter)||!Array.isArray(body.localBlocks)||!Array.isArray(body.values)||!Array.isArray(body.docs)||!Array.isArray(body.dirty))throw fail('INVALID_BACKUP_MANIFEST');
@@ -98,18 +98,19 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
    await onBlock();const isLocal=local.has(row.key),source=isLocal?local:baseData,found=source.get(row.key);
    if(missing.has(row.key)){if(found||!exact(missing.get(row.key),row))throw fail('INVALID_BACKUP_MANIFEST');return;}
    if(!exact(found,row))throw fail('MISSING_BACKUP_DATA');
+   if(metadataOnly)return;
    if(verifiedBlocks&&(isLocal?verifiedBlocks.local?.has(row.key):verifiedBlocks.base?.has(row.key))){verifiedThisPass.add(row.key);return;}
    await verifyData(await retryBlockIO(()=>(isLocal?pool:base.pool).read(row.key)),row);
    verifiedThisPass.add(row.key);
   });
   const baseEntry={body,pool,localBlocksMap:local},baseObj=base?{...base,localBlocksMap:base.localBlocksMap??baseData}:null;
-  for(const ref of body.values)if(!ref.key.startsWith('tree:')&&!requiredBlocks([ref]).some(r=>missing.has(r.key))){
+  for(const ref of body.values)if(!metadataOnly&&!ref.key.startsWith('tree:')&&!requiredBlocks([ref]).some(r=>missing.has(r.key))){
    if(verifiedBlocks&&requiredBlocks([ref]).every(r=>verifiedThisPass.has(r.key)))continue;
    const refByKey=new Map(requiredBlocks([ref]).map(row=>[row.key,row]));
    const data=await readBlockTree(ref.manifest,async key=>{await onBlock();return physicalBlock(refByKey.get(key),baseEntry,baseObj);});
    if(await blobDigest(data)!==ref.key)throw fail('HASH_MISMATCH');
   }
-  if(body.legacy&&!missing.size&&!verifiedBlocks)await verifyLegacyBlobIds(body.legacy,async row=>{await onBlock();return physicalBlock(row,baseEntry,baseObj);});
+  if(!metadataOnly&&body.legacy&&!missing.size&&!verifiedBlocks)await verifyLegacyBlobIds(body.legacy,async row=>{await onBlock();return physicalBlock(row,baseEntry,baseObj);});
   return {blocks:required.length,files:body.docs.length,missing:[...missing.values()],available:required.length-missing.size,corruptMeta:body.corruptMeta??[]};
  }
  async function create(kind='FULL',{includeDirty=false,automatic=false,onProgress=()=>{},expectedMount,latestOnly,concurrency}={}){
@@ -184,9 +185,9 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
   }finally{await it.pinBackupRead(ids,token,{release:true}).catch(()=>{});}
  }
  async function verify(id){return withBackup(id,async(entry,base,touch)=>({id,integrity:coverage(entry.body)==='PARTIAL'?'PARTIAL':'PASS',...await validate(entry.body,entry.pool,base,touch)}));}
- async function previewRestore(id){
+ async function previewRestore(id,{metadataOnly=false}={}){
   return withBackup(id,async(entry,base,touch)=>{
-   if(coverage(entry.body)==='PARTIAL')throw fail('BACKUP_INCOMPLETE');await validate(entry.body,entry.pool,base,touch);
+   if(coverage(entry.body)==='PARTIAL')throw fail('BACKUP_INCOMPLETE');await validate(entry.body,entry.pool,base,touch,{metadataOnly});
    const currentRows=await it.managedOverview(),current=new Map(currentRows.map(row=>[row.path,row])),target=new Map(entry.body.docs.map(row=>[row.path,row]));
    const added=[],removed=[],changed=[],unchanged=[];
    for(const [path,f] of target){const c=current.get(path);if(!c){added.push(path);continue;}
@@ -232,6 +233,7 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
   const found=own??base?.localBlocksMap?.get(row.key)??base?.body.localBlocks.find(x=>x.key===row.key);
   if(!found||found.hash!==row.hash||found.size!==row.size||!from)throw fail('MISSING_BACKUP_DATA');const data=await retryBlockIO(()=>from.pool.read(row.key));await verifyData(data,row);return data;
  }
+ async function readReferencedBlock(row){return withBackup(row.location.backupId,(entry,base)=>physicalBlock(row,entry,base));}
  async function recoverBlock(row){
   const candidates=it.findBackupsForBlock?await it.findBackupsForBlock(row.key):(await it.listBackups()).filter(x=>['VALID','PARTIAL'].includes(x.status)).sort((a,b)=>b.time-a.time);
   for(const b of candidates)try{
@@ -256,19 +258,21 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
  // Rebuild a lost IDB catalog exclusively from owner-matched, independently
  // verified physical manifests, Fulls first, then Diffs. Invalid directories
  // are reported and never published as valid or used for retention.
- async function rebuildCatalog(){
+ async function rebuildCatalog({finish=true,metadataOnly=false,onProgress=()=>{}}={}){
   ensure();if(!folder.listBackups)throw fail('CATALOG_UNAVAILABLE');const expected=await mountState(),records=[],failed=[],entries=new Map();
-  for(const entry of (await folder.listBackups()).sort((a,b)=>(a.kind==='FULL'?0:1)-(b.kind==='FULL'?0:1))){
+  const physical=(await folder.listBackups()).sort((a,b)=>(a.kind==='FULL'?0:1)-(b.kind==='FULL'?0:1));let done=0;
+  for(const entry of physical){
    try{const pool=await folder.openBackup(entry.kind,entry.id),json=await pool.read('manifest.json'),m=JSON.parse(await json.text()),body=m.body;
     if(body.owner!==it.scope||body.id!==entry.id||body.kind!==entry.kind||await sha256(JSON.stringify(body))!==m.hash)throw fail('BACKUP_OWNER_OR_HASH_MISMATCH');
-    const base=body.base?entries.get(body.base):null;await validate(body,pool,base);entries.set(entry.id,{body,pool});
+    const base=body.base?entries.get(body.base):null;await validate(body,pool,base,undefined,{metadataOnly});entries.set(entry.id,{body,pool});
     const localBlockKeys=body.localBlocks.map(r=>r.key);
     const missingKeys=new Set((body.missing??[]).map(r=>r.key));
-    const availableBlocks=requiredBlocks(body.values,body.legacy?.blocks??[]).filter(r=>!missingKeys.has(r.key)).map(r=>r.key);
-    records.push({id:entry.id,kind:entry.kind,base:body.base,time:body.time,counter:body.counter,scope:body.scope,hash:m.hash,status:coverage(body),missing:body.missing??[],corruptMeta:body.corruptMeta??[],affectedPaths:body.affectedPaths??[],mountId:pool.mountId,files:body.docs.length,dirtyCount:body.dirty.length,pins:[],availableBlocks,localBlockKeys,bytes:body.localBlocks.reduce((n,r)=>n+r.size,0)+json.size});
+    const availableBlocks=requiredBlocks(body.values,legacyBlocks(body.legacy)).filter(r=>!missingKeys.has(r.key)).map(r=>r.key);
+    records.push({id:entry.id,kind:entry.kind,base:body.base,time:body.time,counter:body.counter,scope:body.scope,hash:m.hash,status:coverage(body),dataVerification:metadataOnly?'DEFERRED':'VERIFIED',missing:body.missing??[],corruptMeta:body.corruptMeta??[],affectedPaths:body.affectedPaths??[],mountId:pool.mountId,files:body.docs.length,dirtyCount:body.dirty.length,pins:[],availableBlocks,localBlockKeys,bytes:body.localBlocks.reduce((n,r)=>n+r.size,0)+json.size});
    }catch(e){failed.push({id:entry.id,code:e.code??e.message});}
+   onProgress({done:++done,total:physical.length});
   }
-  const imported=await it.importBackupCatalog(records);if(!failed.length)await folder.finishCatalog?.(expected);return {imported,valid:records.filter(r=>r.status==='VALID').length,partial:records.filter(r=>r.status==='PARTIAL').length,failed};
+  const imported=await it.importBackupCatalog(records);if(finish&&!failed.length)await folder.finishCatalog?.(expected);return {imported,valid:records.filter(r=>r.status==='VALID').length,partial:records.filter(r=>r.status==='PARTIAL').length,failed};
  }
  const jobs=createRestoreJobs(it,{withBackup,validate,physicalBlock,previewRestore,restoreFiles,restoreLegacy,onEvent});
  async function remove(id){
@@ -356,5 +360,5 @@ export function createLocalBackup(it,folder,{onEvent=()=>{},restoreDocument,rest
   return {due:backupDue(meter),meter,mountId:id,valid:records.filter(b=>b.status==='VALID').length,partial:records.filter(b=>b.status==='PARTIAL').length,failed:failedRecs.length,deleting:deletingRecs.length,orphanDirs:orphans.length,validBytes,partialBytes,failedBytes,orphanBytes,reclaimableBytes:failedBytes+orphanBytes+supersededPartialBytes,bytes,retention:settings,overLimit:settings.bytes!==null&&bytes>settings.bytes,scope:'fold-local'};
  }
  async function auto(){if(closed||active||folder.status().status!=='mounted')return;const state=await status(),due=state.due;if(due&&!active&&!(await it.listBackups()).some(b=>b.mountId===state.mountId&&b.status==='PARTIAL'&&b.counter===state.meter.committed))return create(due,{automatic:true});}
- return {create,verify,previewRestore,extract,restore:jobs.restore,tasks:jobs.tasks,retry:jobs.retry,cancel:jobs.cancel,resume:jobs.resume,rebuildCatalog,recoverBlock,recoverManifest,recoverMemberVersion,recoverValue,status,auto,remove,cleanup,retention:settings=>it.backupRetention(settings),list:()=>it.listBackups(),info:id=>it.getBackup(id),async close(){closed=true;metaCache.clear();await jobs.close();await active?.catch(()=>{});}};
+ return {create,verify,previewRestore,extract,restore:jobs.restore,tasks:jobs.tasks,retry:jobs.retry,cancel:jobs.cancel,resume:jobs.resume,rebuildCatalog,readReferencedBlock,recoverBlock,recoverManifest,recoverMemberVersion,recoverValue,status,auto,remove,cleanup,retention:settings=>it.backupRetention(settings),list:()=>it.listBackups(),info:id=>it.getBackup(id),async close(){closed=true;metaCache.clear();await jobs.close();await active?.catch(()=>{});}};
 }

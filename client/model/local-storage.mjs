@@ -39,10 +39,10 @@ async function concurrentChangedKeys(headHash,baseHash,load){
 }
 export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},onMountChange=()=>{},onSyncChange=()=>{},fileSession,resumeSession=false,clock}={}){
  const it=await openTrans(scope);
- let syncJob,syncState={status:'idle'},syncBinding,syncClosing=false;
- const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{if(!syncJob&&syncState.status!=='running'&&syncBinding!==undefined&&(state.binding??null)!==syncBinding){syncState={status:'idle'};syncBinding=undefined;}onMountChange(state);if(state.status==='mounted'&&syncState.status!=='running'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
- it.setBlockSource?.({read:folder.readBlock,write:folder.writeBlock,recover:row=>backup.recoverBlock(row)});
- const backup=createLocalBackup(it,folder,{policy,onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',previous:old,head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
+ let recoveryJob,syncJob,syncState={status:'idle'},syncBinding,syncClosing=false;
+ const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{if(!syncJob&&syncState.status!=='running'&&syncBinding!==undefined&&(state.binding??null)!==syncBinding){syncState={status:'idle'};syncBinding=undefined;}onMountChange(state);if(state.status==='mounted'&&syncState.status!=='running'&&!recoveryJob){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
+ it.setBlockSource?.({read:row=>row.location?.pool==='backup'?backup.readReferencedBlock(row):folder.readBlock(row),write:folder.writeBlock,recover:row=>backup.recoverBlock(row)});
+ const backup=createLocalBackup(it,folder,{policy,onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession&&!recoveryJob)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',previous:old,head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
  const cache={status:()=>it.cacheStatus(),capacity:value=>it.setCapacity(value),evict:bytes=>it.evict(bytes),cleanIdle:(days,options)=>it.cleanIdle(days,options),async enforce(){const state=await it.cacheStatus();if(state.capacity!==null&&state.localBytes>state.capacity)try{await it.evict(state.localBytes-state.capacity);}catch{}return it.cacheStatus();}};
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
  let base=initial.meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;
@@ -59,7 +59,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  };
  const announce=(meta,previous,scopes)=>channel?.postMessage({kind:'head',...(previous!==undefined?{previous}:{}),head:meta.head,generation:meta.generation+1,...(scopes?.length?{scopes}:{})});
  const resumed=resumeSession&&!fileSession?await resumeDocumentSession(scope):null;
- const documents=createLocalFiles(it,{session:fileSession??resumed?.session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}});
+ const documents=createLocalFiles(it,{session:fileSession??resumed?.session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession&&!recoveryJob)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}});
  const recovery=createLocalRecovery(it,folder,backup,documents,{onEvent});
  function status(next,e){state=next;try{onStatus({state,pending:pending.size+writing,code:e?.code??e?.name,...(e?.branch?{branch:e.branch,rooms:e.rooms}:{})});}catch{}}
  const event=(name,start,outcome='ok')=>{try{onEvent(name,{outcome,durationMs:Date.now()-start});}catch{}};
@@ -318,6 +318,44 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
    }catch(e){updateSync({status:'failed',op,code:typeof e.code==='string'?e.code:e.name??'ERROR',sourceId:e.sourceId});throw e;}
   })().finally(()=>{syncJob=null;});return syncJob;
  }};
- if(resumeSession)queueMicrotask(()=>{void backup.resume().catch(()=>{});});
- return {folder,cache,backup,storageSync,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,recoveryEvidence:{status:()=>it.recoveryEvidenceStatus?.(),clean:opts=>it.cleanRecoveryEvidence?.(opts)},cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,readKeysPage:opts=>it.readKeysPage(opts),readRawValues:(keys,opts)=>it.readRawValues(keys,opts),readBlob:key=>it.get('blobs',key),listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{syncClosing=true;await syncJob?.catch(()=>{});await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
+ // Catalog reconstruction is separate from user data publication; the existing
+ // restore job's CAS prevents replacing any data written since its preview.
+ async function recoverMounted({onProgress=()=>{}}={}){
+  if(recoveryJob)return recoveryJob;
+  recoveryJob=(async()=>{
+   const mount=await folder.check();
+   if(mount.status!=='catalog-required')return {status:'NOT_REQUIRED'};
+   const expected={mountId:mount.mountId,binding:mount.binding};
+   const progress=(phase,p={})=>onProgress({phase,...p});
+   progress('catalog');
+   const local=await it.state({metadataOnly:true}),pristine=local.meta.generation===0&&!pending.size&&!drain&&!(await it.keys('managedFiles')).length;
+   const catalog=await backup.rebuildCatalog({finish:false,metadataOnly:true,onProgress:p=>progress('catalog',p)});
+   if(catalog.failed.length)throw error('BACKUP_CATALOG_INVALID');
+   const records=(await backup.list()).filter(b=>b.mountId===mount.mountId&&['VALID','PARTIAL'].includes(b.status)).sort((a,b)=>b.time-a.time||b.id.localeCompare(a.id));
+   const existing=(await backup.tasks()).find(t=>t.lazy&&records.some(b=>b.id===t.backupId)&&t.status!=='CANCELLED');
+   if(existing){
+    if(existing.manualRetryRequired)throw error('BACKUP_RESTORE_PENDING');
+    progress('restore',{done:existing.items.filter(i=>i.status==='COMPLETE').length,total:existing.items.length});
+    const task=existing.status==='COMPLETE'?existing:await backup.retry(existing.id,{onProgress:p=>progress('restore',p)});
+    if(task.status!=='COMPLETE')throw error('BACKUP_RESTORE_PENDING');
+    await folder.finishCatalog(expected);return {status:'RESTORED',backupId:task.backupId,catalog};
+   }
+   if(!pristine){await folder.finishCatalog(expected);return {status:'LOCAL_PRESERVED',catalog};}
+   if(!records.length){await folder.finishCatalog(expected);return {status:'UNBACKED',catalog};}
+   if(records[0].status!=='VALID')throw error('BACKUP_INCOMPLETE');
+   // Recheck the local authority before requesting a restore, including writes
+   // staged in this tab while the background catalog was being rebuilt.
+   if((await it.state({metadataOnly:true})).meta.generation!==0||pending.size||drain)throw error('STALE_RESTORE_PLAN');
+   const plan=await backup.previewRestore(records[0].id,{metadataOnly:true});
+   if(plan.expected.length||plan.legacyChanges?.removed.length||plan.legacyChanges?.changed.length||plan.legacyChanges?.unchanged?.length||(await it.state({metadataOnly:true})).meta.generation!==0||pending.size||drain)throw error('STALE_RESTORE_PLAN');
+   progress('restore');
+   const task=await backup.restore(records[0].id,{plan,lazy:true,onProgress:p=>progress('restore',p)});
+   if(task.status!=='COMPLETE')throw error('BACKUP_RESTORE_PENDING');
+   await folder.finishCatalog(expected);return {status:'RESTORED',backupId:task.backupId,catalog};
+  })().finally(()=>{recoveryJob=null;});
+  return recoveryJob;
+ }
+ if(resumeSession)queueMicrotask(async()=>{try{if((await it.getMount())?.needsCatalog)return;await backup.resume();}catch{}});
+
+ return {folder,cache,backup,recoverMounted,storageSync,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,recoveryEvidence:{status:()=>it.recoveryEvidenceStatus?.(),clean:opts=>it.cleanRecoveryEvidence?.(opts)},cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,readKeysPage:opts=>it.readKeysPage(opts),readRawValues:(keys,opts)=>it.readRawValues(keys,opts),readBlob:key=>it.get('blobs',key),listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{syncClosing=true;await recoveryJob?.catch(()=>{});await syncJob?.catch(()=>{});await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
 }

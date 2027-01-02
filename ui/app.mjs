@@ -436,7 +436,7 @@ export function mountApp({
     lastAuthPhase=phase;
     attachTelemetry();accountData.refresh();if(bootSettled&&!storageBridge.getModel()&&auth.getIdentity())void storageBridge.initializeStorage();
   }});
-  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readLocal:()=>storageBridge.getModel(),progress:inlineProgress});
+  const accountData=createAccountDataUI({t,locale:()=>lang,identity:auth.getIdentity,authState:auth.state,readData:readAccountData,readLocal:()=>storageBridge.getModel(),progress:inlineProgress,onRecoveryBusy:(m,b)=>storageBridge.setRecoveryBusy(m,b),onRestored:m=>storageBridge.refreshRestored(m)});
   storageBridge=createStorageBridge({
     persist,authEnabled,t,getLang:()=>lang,logger,globalConfig,inlineProgress,auth,accountData,
     getAgents:()=>agents,getRooms:()=>rooms,getAgentId:()=>agentId,getWork:()=>work,

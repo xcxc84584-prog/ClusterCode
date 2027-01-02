@@ -177,7 +177,17 @@ const storageActionWords={
  hi:['कार्रवाई','सत्यापित करें','सिंक','स्थानांतरण','लंबित डेटा और कार्य को माउंट किए गए फ़ोल्डर में सहेजें। पुष्टि के लिए फिर दबाएँ।','पूर्ण बैकअप सत्यापित करके IndexedDB से प्रबंधित ब्लॉक स्थानांतरित करें; इंडेक्स, इतिहास और लंबित कार्य सुरक्षित रखें। पुष्टि के लिए फिर दबाएँ।','तैयारी','डेटा पढ़ना / लिखना','अखंडता सत्यापन','IndexedDB स्थान खाली करना','पूर्ण','कार्रवाई विफल','फ़ोल्डर प्रबंधन','कुछ डेटा पुराने संग्रह में है। उसका मूल फ़ोल्डर चुनें या पुराना संग्रह फिर जोड़ें।','पुराने संग्रह का डेटा क्षतिग्रस्त है; उसे रखें और सत्यापित बैकअप से बहाल करें।','माउंट जाँच जारी है; फिर प्रयास करें','नया माउंट तैयार है; पुराने डेटा की पुनर्प्राप्ति बाकी है','आंशिक बैकअप सत्यापित','लंबित ब्लॉक','कोई बैकअप नहीं','डेटा की जाँच बाकी है','असहेजा कार्य']
 };
 export const locales = Object.keys(langs);
+const disasterKeys=['backupDataRestoring','backupDataRestored','backupLocalPreserved','backupSelectRepository','backupVerifiedOnly'];
+const disasterWords={
+ 'zh-TW':['正在背景重建備份資料…','目錄恢復完成（資料按需驗證與載入）','備份目錄已重建，保留本機現有資料','發現多個存儲庫，請直接選擇要恢復的 ClusterCode 子資料夾','既有備份驗證完成（未寫入最新資料）'],
+ en:['Rebuilding backup data in background…','Catalog restored (data verified and loaded on demand)','Catalog rebuilt; existing local data preserved','Multiple repositories found. Select the ClusterCode subfolder to restore.','Existing backup verified; no new data written.'],
+ fr:['Reconstruction des données en arrière-plan…','Restauration terminée (pièces jointes à la demande)','Catalogue reconstruit ; données locales conservées','Plusieurs dépôts trouvés. Sélectionnez le sous-dossier ClusterCode à restaurer.','Sauvegarde vérifiée ; aucune nouvelle donnée écrite.'],
+ ja:['バックグラウンドで復元中…','復元完了（添付は必要時に読み込み）','カタログを再構築し、ローカルデータを保持しました','複数の保管庫があります。復元する ClusterCode サブフォルダーを選択してください。','既存バックアップの検証完了（新規データは未書き込み）'],
+ es:['Reconstruyendo datos en segundo plano…','Restaurado (adjuntos bajo demanda)','Catálogo reconstruido; datos locales conservados','Hay varios repositorios. Selecciona la subcarpeta ClusterCode que deseas restaurar.','Copia verificada; no se escribieron datos nuevos.'],
+ hi:['बैकअप डेटा पृष्ठभूमि में बहाल हो रहा है…','बहाली पूरी (अटैचमेंट ज़रूरत पर लोड होंगे)','सूची फिर बनी; मौजूदा स्थानीय डेटा सुरक्षित है','कई संग्रह मिले। बहाली के लिए ClusterCode उपफ़ोल्डर चुनें।','मौजूदा बैकअप सत्यापित; नया डेटा नहीं लिखा गया।']
+};
 const groups=[
+ [disasterWords,disasterKeys],
  [historyWords,historyKeys],[cardWords,cardKeys],[chatToolWords,chatToolKeys],
  [agentNameWords,['renameAgent','agentName']],[extraWords,extraKeys],[attachmentWords,attachmentKeys],[viewerWords,viewerKeys],[accountWords,accountKeys],[localFolderWords,localFolderKeys],[recoveryWords,recoveryKeys],[documentWords,documentKeys],[rangeWords,rangeKeys],[cacheWords,cacheKeys],[branchWords,branchKeys],[storageActionWords,storageActionKeys]
 ];
