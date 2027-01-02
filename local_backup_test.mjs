@@ -56,3 +56,31 @@ test('retention deletes only superseded groups and old Diff, protects newest Ful
   assert.equal((await backup.verify(f2.id)).integrity,'PASS');
  }finally{await backup.close();tx.close();await model.close();}
 });
+
+test('local storage verify, sync and transfer are background jobs with verified durable data and no eviction after backup failure',async()=>{
+ const scope='sync-'+crypto.randomUUID(),tx=await openIndexTrans(scope),id=crypto.randomUUID(),binding=crypto.randomUUID(),name='ClusterCode-'+id;
+ let permission='granted',failWrite=false;const progress=[];
+ function dir(label){const dirs=new Map(),files=new Map();return {kind:'directory',name:label,dirs,files,queryPermission:async()=>permission,
+  async getDirectoryHandle(n,{create=false}={}){if(!dirs.has(n)){if(!create)throw new DOMException('missing','NotFoundError');dirs.set(n,dir(n));}return dirs.get(n);},
+  async getFileHandle(n,{create=false}={}){if(!files.has(n)){if(!create)throw new DOMException('missing','NotFoundError');files.set(n,new Blob([]));}return {getFile:async()=>files.get(n),createWritable:async()=>{let bytes;return {write:async data=>{if(failWrite)throw Error('DISK_FULL');bytes=data instanceof Blob?data:new Blob([data]);},close:async()=>files.set(n,bytes),abort:async()=>{}};}};}
+ };}
+ const root=dir('root'),app=await root.getDirectoryHandle(name,{create:true});app.files.set('mount.json',new Blob([JSON.stringify({schemaVersion:1,id,owner:scope})]));
+ await tx.setMount(null,{id,binding,owner:scope,directory:name});
+ const model=await createLocalStorageModel(scope,{openTrans:async()=>{const db=await openIndexTrans(scope);return {...db,getMount:async()=>{const value=await db.getMount();return value?{...value,handle:root}:null;}};},onSyncChange:s=>progress.push(s)});
+ const path='cluster/local/documents/sync.txt';
+ try{
+  const doc=await model.documents.create(path,'original');
+  const w=await model.documents.readWindow(path,doc.member);await model.documents.stageWindow(path,doc.member,doc.epoch,w,'pending');
+  const initial=await model.cache.status();assert.equal(initial.evictedBytes,0);
+  failWrite=true;assert.throws(()=>model.storageSync.run('move'),{code:'CONFIRM_REQUIRED'});await assert.rejects(model.storageSync.run('move',{confirm:true}),/DISK_FULL/);assert.equal((await model.cache.status()).evictedBytes,0);
+  failWrite=false;const first=model.storageSync.run('sync',{confirm:true});assert.throws(()=>model.storageSync.run('move',{confirm:true}),{code:'STORAGE_BUSY'});const full=(await first).backup;assert.equal(full.kind,'FULL');assert.equal(full.dirtyCount,1);assert.equal((await model.cache.status()).evictedBytes,0);
+  const diff=(await model.storageSync.run('sync',{confirm:true})).backup;assert.equal(diff.kind,'DIFF');assert.equal(diff.base,full.id);
+  const result=await model.storageSync.run('move',{confirm:true});assert.equal(result.backup.kind,'FULL');assert.ok(result.relocated.freed>0);assert.equal((await model.cache.status()).candidates,0);
+  assert.equal((await model.documents.readWindow(path,doc.member)).text,'pending');
+  assert.equal((await model.documents.readWindow(path,doc.member,{working:false})).text,'original');
+  assert.equal((await model.storageSync.run('verify')).integrity,'PASS');
+  assert.ok(progress.some(s=>s.phase==='write'&&s.done===s.total));assert.ok(progress.some(s=>s.phase==='evict'&&s.done>0));
+  assert.equal(model.storageSync.status().status,'complete');
+  permission='denied';await assert.rejects(model.storageSync.run('sync',{confirm:true}),/MOUNT_REQUIRED|MOUNT_PERMISSION_REQUIRED/);assert.equal(model.storageSync.status().status,'failed');
+ }finally{tx.close();await model.close();}
+});

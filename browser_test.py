@@ -1059,8 +1059,10 @@ def verify_account_data(browser):
         assert not folder.evaluate("el=>el.open")
         folder.locator("summary").click()
         expect(page.locator("#account-folder-status")).to_be_visible()
-        assert folder.locator("button:visible").count()==2  # mount + recover existing local backup; disconnected button hidden
+        assert folder.locator("button:visible").count()==2  # mount and operations only
+        folder.locator("#account-folder-toggle").click()
         expect(folder.locator("#account-catalog-button")).to_be_visible()
+        folder.locator("#account-folder-toggle").click()
         assert folder.evaluate("el=>el.scrollWidth<=el.clientWidth")
         folder.locator("summary").click()
         assert page.locator("#toolbarHost").evaluate("el=>el.inert")

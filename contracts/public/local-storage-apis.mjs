@@ -24,6 +24,8 @@ export const apiContracts=[
  spec('storage.local.document.copy','documents.copyTo','Stream a fixed member version into a sink',{path:'string',member:'string?',version:'string?',sink:'WritableStream or writer'},'bytes',{transport:'stream'}),
  spec('storage.local.document.commit','documents.commit','Commit an owned member working revision',{path:'string',member:'string?',epoch:'integer',revision:'string'},'member version'),
  spec('storage.local.meter','documents.meter','Read account-local logical delta counters and thresholds',{},'delta meter'),
+ spec('storage.local.sync.status','storageSync.status','Read progress of the current local storage operation',{},'operation status'),
+ spec('storage.local.sync.run','storageSync.run','Verify or back up local data; confirmed transfer relocates verified blocks only',{op:'verify|sync|move',confirm:'boolean'},'operation result'),
  spec('storage.local.cache.status','cache.status','Read actual split-block residency and configured capacity',{},'cache status'),
  spec('storage.local.cache.capacity','cache.capacity','Configure a local split-block byte limit',{capacity:'integer|null'},'cache status'),
  spec('storage.local.backup.create','backup.create','Write and independently verify a fixed local Full or Diff',{kind:'FULL|DIFF',options:'includeDirty?'},'backup record'),

@@ -11,11 +11,12 @@ import {localStorageDefaults as defaults} from '../../contracts/public/local-sto
 const error=code=>Object.assign(Error(code),{code});
 const safeBranch=()=> 'branch-'+crypto.randomUUID();
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
-export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},onMountChange=()=>{},fileSession,resumeSession=false,clock}={}){
+export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},onMountChange=()=>{},onSyncChange=()=>{},fileSession,resumeSession=false,clock}={}){
  const it=await openTrans(scope);
- const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{onMountChange(state);if(state.status==='mounted'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
+ let syncJob,syncState={status:'idle'},syncClosing=false;
+ const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{onMountChange(state);if(state.status==='mounted'&&syncState.status!=='running'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
  it.setBlockSource?.({read:folder.readBlock,write:folder.writeBlock});
- const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
+ const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
  const cache={status:()=>it.cacheStatus(),capacity:value=>it.setCapacity(value),evict:bytes=>it.evict(bytes),cleanIdle:(days,options)=>it.cleanIdle(days,options),async enforce(){const state=await it.cacheStatus();if(state.capacity!==null&&state.localBytes>state.capacity)try{await it.evict(state.localBytes-state.capacity);}catch{}return it.cacheStatus();}};
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
  let base=initial.meta.head,pending=new Map(),timer,drain,closed=false,state='SAVED',retries=0,writing=0;
@@ -31,7 +32,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  };
  const announce=meta=>channel?.postMessage({kind:'head',head:meta.head,generation:meta.generation+1});
  const resumed=resumeSession&&!fileSession?await resumeDocumentSession(scope):null;
- const documents=createLocalFiles(it,{session:fileSession??resumed?.session,clock,onCommitted:()=>{void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}});
+ const documents=createLocalFiles(it,{session:fileSession??resumed?.session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}});
  const recovery=createLocalRecovery(it,folder,backup,documents,{onEvent});
  function status(next,e){state=next;try{onStatus({state,pending:pending.size+writing,code:e?.code??e?.name});}catch{}}
  const event=(name,start,outcome='ok')=>{try{onEvent(name,{outcome,durationMs:Date.now()-start});}catch{}};
@@ -92,7 +93,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     cleanup=await planCheckpoint(next,target,[node],values,blobs);
     event('version.snapshot',started);
    }
-   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],legacyDelta:delta,...cleanup});base=node.hash;announce(next);event('storage.commit',started);void backup.auto().catch(()=>{});return;}
+   try{await it.apply(meta.generation,{meta:next,changes:difference(refs,target).map(c=>[c.key,c.after]),values:[...values],blobs:[...blobs],versions:[node],legacyDelta:delta,...cleanup});base=node.hash;announce(next);event('storage.commit',started);if(syncState.status!=='running')void backup.auto().catch(()=>{});return;}
    catch(e){if(e.code!=='REVISION_CONFLICT'||attempt===3)throw e;}
   }
  }
@@ -226,6 +227,38 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   })().finally(()=>{maintenance=null;});return maintenance;
  }
  async function usage({signal}={}){signal?.throwIfAborted();const account=await it.measure({signal}),estimate=await globalThis.navigator?.storage?.estimate?.();signal?.throwIfAborted();const percent=estimate?.quota?100*estimate.usage/estimate.quota:null;return {usage:estimate?.usage??null,quota:estimate?.quota??null,percent,warning:percent!==null&&percent>=policy().localStorageWarningPercent,source:'browser-origin-estimate',cache:await cache.status(),backup:await backup.status(),account:{...account,source:'logical-payload-bytes-excludes-index-and-engine-overhead'},state};}
+ // User-triggered local storage operations share the existing model and stay
+ // alive when the account page is hidden. No cloud request or UI-owned timer.
+ const progressMark=s=>s.total>0?Math.floor(100*s.done/s.total):null;
+ const updateSync=next=>{const prior=syncState;syncState=next;if(prior.status===next.status&&prior.phase===next.phase&&progressMark(prior)===progressMark(next))return;try{onSyncChange({...next});}catch{}};
+ const storageSync={status:()=>({...syncState}),run(op,{confirm=false}={}){
+  if(syncClosing||closed)throw error('STORAGE_CLOSED');
+  if(syncJob)throw error('STORAGE_BUSY');
+  if(!['verify','sync','move'].includes(op))throw error('INVALID_OPERATION');
+  if(op!=='verify'&&!confirm)throw error('CONFIRM_REQUIRED');
+  const phase=(name,progress={})=>updateSync({status:'running',op,phase:name,...progress});
+  phase('prepare');
+  syncJob=(async()=>{
+   try{
+    const mount=await folder.check();if(mount.status!=='mounted')throw error(mount.code??'MOUNT_REQUIRED');
+    const expectedMount={id:mount.mountId,binding:mount.binding??null};
+    const assertMount=async()=>{const current=await it.getMount();if(current?.id!==expectedMount.id||(current?.binding??null)!==expectedMount.binding)throw error('MOUNT_CHANGED');};
+    await assertMount();await flush();await assertMount();
+    if(op==='verify'){
+     phase('verify');await verify();const records=(await backup.list()).filter(b=>b.status==='VALID'&&b.mountId===mount.mountId);
+     for(let i=0;i<records.length;i++){await assertMount();await backup.verify(records[i].id);phase('verify',{done:i+1,total:records.length});}
+     await assertMount();updateSync({status:'complete',op});return {integrity:'PASS',backups:records.length};
+    }
+    const hasFull=(await backup.list()).some(b=>b.status==='VALID'&&b.kind==='FULL'&&b.mountId===mount.mountId);
+    const kind=op==='move'||!hasFull?'FULL':'DIFF',plan=op==='move'?await it.planTransfer():null;
+    const result=await backup.create(kind,{includeDirty:true,expectedMount,onProgress:p=>phase(p.phase,p)});
+    await assertMount();
+    let relocated=null;
+    if(op==='move'){phase('evict');relocated=await it.transferResident(expectedMount,plan,p=>phase('evict',p));await assertMount();}
+    updateSync({status:'complete',op,freed:relocated?.freed,backupId:result.id});return {backup:result,relocated};
+   }catch(e){updateSync({status:'failed',op,code:typeof e.code==='string'?e.code:e.name??'ERROR'});throw e;}
+  })().finally(()=>{syncJob=null;});return syncJob;
+ }};
  if(resumeSession)queueMicrotask(()=>{void backup.resume().catch(()=>{});});
- return {folder,cache,backup,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
+ return {folder,cache,backup,storageSync,documents,migrateRecords:options=>it.migrateRecords?.(options),recovery,cleanupOrphans,maintain,stage,stageDeletes,flush,readAll,readIndex,listPaths,inspect,list,files,restore,branch,verify,usage,status:()=>({state,pending:pending.size+writing}),retry:()=>{retries=0;return flush();},close:async()=>{syncClosing=true;await syncJob?.catch(()=>{});await maintenance?.catch(()=>{});await backup.close();folder.close();await documents.close();await flush();closed=true;resumed?.close();channel?.close();it.close();}};
 }
