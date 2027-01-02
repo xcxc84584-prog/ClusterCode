@@ -173,6 +173,25 @@ export function openIndexTrans(scope,{indexedDB=globalThis.indexedDB}={}){
   setBlockSource:source=>{blockSource=source;},cacheStatus,setCapacity,cleanIdle,evict,
   async planTransfer(){return ordered(await ledger()).map(({key,size})=>({key,size}));},
   async transferResident(expectedMount,plan,onProgress){const keys=new Set(plan.map(r=>r.key)),total=plan.reduce((n,r)=>n+r.size,0);onProgress?.({done:0,total});return evict(total,{expectedMount,onProgress,condition:r=>keys.has(r.key),allowExhausted:true});},
+  // Transfer already-evicted immutable data too. The original physical
+  // copy is never deleted; publish the new location only after verified IO.
+  async planExternalTransfer(mountId){return (await ledger()).filter(r=>r.location&&r.location.mountId!==mountId).map(({key,size,hash,location})=>({key,size,hash,location}));},
+  async transferExternal(expectedMount,plan,onProgress=()=>{}){
+   let done=0,moved=0;const total=plan.reduce((n,r)=>n+r.size,0);onProgress({done,total});
+   for(const row of plan){
+    const data=await loadBlock(row.key,{touch:false});if(!(data instanceof Blob)||data.size!==row.size||await sha256(await data.arrayBuffer())!==row.hash)throw fail('HASH_MISMATCH');
+    const location=await blockSource.write(row,data);
+    if(location.mountId!==expectedMount.id||(location.binding??null)!==expectedMount.binding)throw fail('MOUNT_CHANGED');
+    const published=await transact(['blockMeta','metadata'],'readwrite',async s=>{
+     const mount=await request(s('metadata').get('local-folder'));if(mount?.id!==expectedMount.id||(mount?.binding??null)!==expectedMount.binding)throw fail('MOUNT_CHANGED');
+     const os=s('blockMeta'),current=await request(os.get(row.key));
+     if(current?.hash!==row.hash||current.size!==row.size||current.location?.mountId!==row.location.mountId)return false;
+     const {binding:_,...physical}=location;os.put({...current,location:physical},row.key);return true;
+    });
+    if(published)moved+=row.size;done+=row.size;onProgress({done,total});
+   }
+   return {moved,total};
+  },
   getMount:()=>get('metadata','local-folder'),
   getMountFault:()=>get('metadata','local-folder-fault'),
   async mountRefs(id){return transact(['blockMeta','backups'],'readonly',async s=>({

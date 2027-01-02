@@ -13,9 +13,16 @@ const safeBranch=()=> 'branch-'+crypto.randomUUID();
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
 export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatus=()=>{},onEvent=()=>{},openTrans=openIndexTrans,onExternalChange=()=>{},onMountChange=()=>{},onSyncChange=()=>{},fileSession,resumeSession=false,clock}={}){
  const it=await openTrans(scope);
- let syncJob,syncState={status:'idle'},syncClosing=false;
- const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{onMountChange(state);if(state.status==='mounted'&&syncState.status!=='running'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
- it.setBlockSource?.({read:folder.readBlock,write:folder.writeBlock});
+ let syncJob,syncState={status:'idle'},syncBinding,syncClosing=false;
+ const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{if(!syncJob&&syncState.status!=='running'&&syncBinding!==undefined&&(state.binding??null)!==syncBinding){syncState={status:'idle'};syncBinding=undefined;}onMountChange(state);if(state.status==='mounted'&&syncState.status!=='running'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
+ it.setBlockSource?.({async read(row){
+  try{return await folder.readBlock(row);}catch(e){
+   if(!['MOUNT_SOURCE_REQUIRED','MOUNT_SOURCE_DAMAGED'].includes(e.code))throw e;
+   // The active repository may already contain the same block in a verified
+   // backup. Reuse that exact copy instead of requiring an obsolete source.
+   try{return await backup.recoverBlock(row);}catch{throw e;}
+  }
+ },write:folder.writeBlock});
  const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
  const cache={status:()=>it.cacheStatus(),capacity:value=>it.setCapacity(value),evict:bytes=>it.evict(bytes),cleanIdle:(days,options)=>it.cleanIdle(days,options),async enforce(){const state=await it.cacheStatus();if(state.capacity!==null&&state.localBytes>state.capacity)try{await it.evict(state.localBytes-state.capacity);}catch{}return it.cacheStatus();}};
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
@@ -241,7 +248,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
   syncJob=(async()=>{
    try{
     const mount=await folder.check();if(mount.status!=='mounted')throw error(mount.code??({checking:'MOUNT_BUSY','permission-required':'MOUNT_PERMISSION_REQUIRED','catalog-required':'BACKUP_CATALOG_REQUIRED',unavailable:'MOUNT_UNAVAILABLE',unsupported:'MOUNT_UNSUPPORTED'}[mount.status]??'MOUNT_REQUIRED'));
-    const expectedMount={id:mount.mountId,binding:mount.binding??null};
+    const expectedMount={id:mount.mountId,binding:mount.binding??null};syncBinding=expectedMount.binding;
     const assertMount=async()=>{const current=await it.getMount();if(current?.id!==expectedMount.id||(current?.binding??null)!==expectedMount.binding)throw error('MOUNT_CHANGED');};
     await assertMount();await flush();await assertMount();
     if(op==='verify'){
@@ -250,12 +257,12 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
      await assertMount();updateSync({status:'complete',op});return {integrity:'PASS',backups:records.length};
     }
     const hasFull=(await backup.list()).some(b=>b.status==='VALID'&&b.kind==='FULL'&&b.mountId===mount.mountId);
-    const kind=op==='move'||!hasFull?'FULL':'DIFF',plan=op==='move'?await it.planTransfer():null;
+    const kind=op==='move'||!hasFull?'FULL':'DIFF',plan=op==='move'?await it.planTransfer():null,external=op==='move'?await it.planExternalTransfer(expectedMount.id):null;
     const result=await backup.create(kind,{includeDirty:true,expectedMount,onProgress:p=>phase(p.phase,p)});
     await assertMount();
-    let relocated=null;
-    if(op==='move'){phase('evict');relocated=await it.transferResident(expectedMount,plan,p=>phase('evict',p));await assertMount();}
-    updateSync({status:'complete',op,freed:relocated?.freed,backupId:result.id});return {backup:result,relocated};
+    let relocated=null,rebound=null;
+    if(op==='move'){phase('write');rebound=await it.transferExternal(expectedMount,external,p=>phase('write',p));await assertMount();phase('evict');relocated=await it.transferResident(expectedMount,plan,p=>phase('evict',p));await assertMount();}
+    updateSync({status:'complete',op,freed:relocated?.freed,backupId:result.id});return {backup:result,relocated,rebound};
    }catch(e){updateSync({status:'failed',op,code:typeof e.code==='string'?e.code:e.name??'ERROR',sourceId:e.sourceId});throw e;}
   })().finally(()=>{syncJob=null;});return syncJob;
  }};

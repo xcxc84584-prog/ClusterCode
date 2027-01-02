@@ -66,7 +66,7 @@ test('replacing the active folder never deletes detached files, rejects foreign 
  cancel=true;assert.equal((await model.mount()).mountId,old.id);cancel=false;
  selected=second;await model.mount();const replacement=record;assert.notEqual(replacement.id,old.id);
  assert.equal(await app.dirs.get('blocks').files.get(row.key+'.bin').text(),'preserve');
- await assert.rejects(model.readBlock({...row,location:{mountId:loc.mountId}}),{code:'MOUNT_SOURCE_REQUIRED'});assert.equal(record.id,replacement.id);
+ assert.equal(await (await model.readBlock({...row,location:{mountId:loc.mountId}})).text(),'preserve');assert.equal(record.id,replacement.id);
  await model.unmount();assert.equal(record,null);assert.equal(model.status().mountId,null);assert.ok(second.dirs.has(replacement.directory));
  selected=app;await model.adopt();assert.equal(record.id,old.id);assert.notEqual(record.binding,old.binding);await model.finishCatalog();
  assert.equal(await (await model.readBlock({...row,location:{mountId:old.id}})).text(),'preserve');
@@ -170,7 +170,8 @@ test('reselecting the same parent preserves mount identity and old owned blocks 
   old.files.set('mount.json',oldMarker);old.dirs.get('blocks').files.set(row.key+'.bin',new Blob(['tampered']));
   await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_DAMAGED',sourceId:oldId});assert.equal(record.id,activeId);
   old.dirs.get('blocks').files.set(row.key+'.bin',data);
-  selected=other;await folder.mount();await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldId});assert.equal(folder.status().status,'mounted');
+  selected=other;await folder.mount();assert.equal(await (await folder.readBlock(persisted)).text(),'old data');assert.equal(folder.status().status,'mounted');
+  const newId=record.id;await folder.unmount();await folder.mount();assert.notEqual(record.id,newId);await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldId});
   selected=parent;await folder.mount();assert.equal(await(await folder.readBlock(persisted)).text(),'old data');
   await folder.unmount();await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_REQUIRED'});
  }finally{folder.close();}
