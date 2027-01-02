@@ -143,8 +143,8 @@ export function createVersionCLI(scope,options={}){
     if(op==='cache'){
      if(mode==='status'&&!args.length||mode==='lrf'&&args.length===1&&args[0]==='status')return await local.cache.status();
      if(mode==='capacity'&&args.length===0)return await local.cache.status();
-     if(mode==='capacity'&&args.length===1){if(args[0].toLowerCase()==='auto')return local.cache.capacity(null);const n=/^(\d+)(B|KB|MB|GB)?$/i.exec(args[0]);if(!n)throw Error('INVALID_CAPACITY');const scale={B:1,KB:1e3,MB:1e6,GB:1e9}[n[2]?.toUpperCase()??'B'];return local.cache.capacity(Number(n[1])*scale);}
-     if(mode==='clean'&&(args.length===1||args.length===2&&args[1]==='-Confirm')){const n=/^(\d+(?:\.\d+)?)day$/i.exec(args[0]);if(!n)throw Error('Only idle-day cleanup is currently implemented');return local.cache.cleanIdle(Number(n[1]),{preview:args[1]!=='-Confirm'});}
+     if(mode==='capacity'&&args.length===1){if(args[0].toLowerCase()==='auto')return await local.cache.capacity(null);const n=/^(\d+)(B|KB|MB|GB)?$/i.exec(args[0]);if(!n)throw Error('INVALID_CAPACITY');const scale={B:1,KB:1e3,MB:1e6,GB:1e9}[n[2]?.toUpperCase()??'B'];return await local.cache.capacity(Number(n[1])*scale);}
+     if(mode==='clean'&&(args.length===1||args.length===2&&args[1]==='-Confirm')){const n=/^(\d+(?:\.\d+)?)day$/i.exec(args[0]);if(!n)throw Error('Only idle-day cleanup is currently implemented');return await local.cache.cleanIdle(Number(n[1]),{preview:args[1]!=='-Confirm'});}
      throw Error('INVALID_CACHE_COMMAND');
     }
     if(['document','file','identity','version','info','read','write','commit','pending','meter','threshold','snapshot'].includes(op))return await managedCommand(local.documents,op,mode,args,signal);

@@ -106,3 +106,39 @@ test('a stalled filesystem probe never prevents explicit unbind or resurrects a 
  assert.equal(folder.status().status,'checking');assert.equal((await folder.unmount()).status,'unmounted');
  resolveProbe('granted');await checking;assert.equal(record,null);assert.equal(folder.status().status,'unmounted');folder.close();
 });
+
+test('Diagnosis cache commands keep their IndexedDB connection alive through preview, eviction and capacity changes',async()=>{
+ const {createVersionCLI}=await import('./client/model/version-cli.mjs');
+ const owner='cli-cache-'+crypto.randomUUID(),pool=new Map();
+ let opened=0,closed=0;
+ const source={
+  async write(row,data){await wait();pool.set(row.key,data);return {mountId:'test',pool:'blocks'};},
+  async read(row){await wait();return pool.get(row.key);}
+ };
+ const cli=createVersionCLI(()=>owner,{openTrans:async scope=>{
+  const tx=await openIndexTrans(scope);opened++;tx.setBlockSource(source);
+  // Keep the physical pool deterministic; all IDB transactions use the real
+  // IndexedDB adapter and the CLI's per-command model/close lifecycle.
+  return {...tx,setBlockSource:()=>{},close:()=>{closed++;tx.close();}};
+ }});
+ const tx=await openIndexTrans(owner);
+ try{
+  const add=async(key,text)=>{const {meta}=await tx.state();await tx.apply(meta.generation,{meta,blobs:[[key,new Blob([text],{type:'text/plain'})]]});await wait();};
+  await add('one','one');await add('two','second');
+  const before=await cli('storage local cache clean 0day');
+  assert.equal(before.preview,true);assert.equal(before.bytes,9);assert.equal(pool.size,0);
+  const removed=await cli('storage local cache clean 0day -Confirm');
+  assert.equal(removed.status,'complete');assert.equal(removed.freed,9);assert.equal(pool.size,2);
+  const status=await cli('storage local cache status');
+  assert.equal(status.evictedBytes,9);
+  tx.setBlockSource(source);
+  assert.equal(await (await tx.readBlobRange('one',{start:0,end:3})).text(),'one');
+  assert.equal(await (await tx.readBlobRange('two',{start:0,end:6})).text(),'second');
+  await add('three','third');
+  const capacity=await cli('storage local cache capacity 1B');
+  assert.equal(capacity.capacity,1);assert.equal(capacity.evictedBytes,14);
+  assert.equal((await cli('storage local cache capacity auto')).capacity,null);
+  assert.equal(await (await tx.readBlobRange('three',{start:0,end:5})).text(),'third');
+  assert.equal(opened,closed);
+ }finally{tx.close();}
+});
