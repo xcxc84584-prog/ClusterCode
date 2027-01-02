@@ -15,14 +15,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  const it=await openTrans(scope);
  let syncJob,syncState={status:'idle'},syncBinding,syncClosing=false;
  const folder=createLocalFolder(it,{onBindingChange:()=>channel?.postMessage({kind:'mount-change'}),onChange:state=>{if(!syncJob&&syncState.status!=='running'&&syncBinding!==undefined&&(state.binding??null)!==syncBinding){syncState={status:'idle'};syncBinding=undefined;}onMountChange(state);if(state.status==='mounted'&&syncState.status!=='running'){void cache.enforce().catch(()=>{});void backup.auto().catch(()=>{});void backup.resume().catch(()=>{});}}});
- it.setBlockSource?.({async read(row){
-  try{return await folder.readBlock(row);}catch(e){
-   if(!['MOUNT_SOURCE_REQUIRED','MOUNT_SOURCE_DAMAGED'].includes(e.code))throw e;
-   // The active repository may already contain the same block in a verified
-   // backup. Reuse that exact copy instead of requiring an obsolete source.
-   try{return await backup.recoverBlock(row);}catch{throw e;}
-  }
- },write:folder.writeBlock});
+ it.setBlockSource?.({read:folder.readBlock,write:folder.writeBlock,recover:row=>backup.recoverBlock(row)});
  const backup=createLocalBackup(it,folder,{onEvent:(name,details)=>onEvent(name,details),restoreDocument:(path,blob,options)=>documents.create(path,blob,options),restoreFiles:session=>createLocalFiles(it,{session,clock,onCommitted:()=>{if(syncState.status!=='running')void backup.auto().catch(()=>{});},notify:path=>{channel?.postMessage({kind:'managed-change',path});if(resumeSession)void backup.resume().catch(()=>{});},onHead:(meta,oldHead)=>{if(base===oldHead&&!drain)base=meta.head;channel?.postMessage({kind:'managed-head',previous:oldHead,head:meta.head,generation:meta.generation+1});}}),restoreLegacy:async(legacy,options)=>{const old=(await it.state({metadataOnly:true})).meta.head,result=await restoreLegacyBackup(it,legacy,options),{meta}=await it.state({metadataOnly:true});if(base===old&&!pending.size&&!drain)base=meta.head;if(meta.head!==old){const change={kind:'head',head:meta.head,generation:meta.generation};channel?.postMessage(change);try{onExternalChange(change);}catch{}}return result;}});
  const cache={status:()=>it.cacheStatus(),capacity:value=>it.setCapacity(value),evict:bytes=>it.evict(bytes),cleanIdle:(days,options)=>it.cleanIdle(days,options),async enforce(){const state=await it.cacheStatus();if(state.capacity!==null&&state.localBytes>state.capacity)try{await it.evict(state.localBytes-state.capacity);}catch{}return it.cacheStatus();}};
  let initial;try{initial=await it.state({metadataOnly:true});}catch(e){it.close();throw e;}
@@ -178,7 +171,7 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
  async function cleanupOrphans({confirm=false,allowAdopted=false,signal}={}){
   await flush();signal?.throwIfAborted();if((await it.getMount())?.needsCatalog)throw error('CATALOG_RECOVERY_REQUIRED');await documents.verify();
   const {meta,refs}=await it.state(),owned=await managedPaths(meta),roots=new Set(refs.values()),keep=new Set(),byVersion=new Map(await it.entries('memberVersions'));
-  function pin(version,member){const v=byVersion.get(version);if(!v||v.member!==member)throw error('CORRUPT_MEMBER_VERSION');keep.add(version);roots.add(v.value);return v;}
+  function pin(version,member){const v=byVersion.get(version);if(!v||v.member!==member)throw error('CORRUPT_MEMBER_VERSION');keep.add(version);if(!v.metadataOnly)roots.add(v.value);return v;}
   for(const [,f] of await it.entries('managedFiles'))for(const m of f.members){
    let cursor=m.head;const walked=new Set();while(cursor){signal?.throwIfAborted();if(walked.has(cursor))throw error('CORRUPT_MEMBER_VERSION');walked.add(cursor);const v=pin(cursor,m.id);if(cursor===m.boundary?.version)break;cursor=v.previous;}
    if(m.source)pin(m.source.version,m.source.member);
@@ -250,19 +243,20 @@ export async function createLocalStorageModel(scope,{policy=()=>defaults,onStatu
     const mount=await folder.check();if(mount.status!=='mounted')throw error(mount.code??({checking:'MOUNT_BUSY','permission-required':'MOUNT_PERMISSION_REQUIRED','catalog-required':'BACKUP_CATALOG_REQUIRED',unavailable:'MOUNT_UNAVAILABLE',unsupported:'MOUNT_UNSUPPORTED'}[mount.status]??'MOUNT_REQUIRED'));
     const expectedMount={id:mount.mountId,binding:mount.binding??null};syncBinding=expectedMount.binding;
     const assertMount=async()=>{const current=await it.getMount();if(current?.id!==expectedMount.id||(current?.binding??null)!==expectedMount.binding)throw error('MOUNT_CHANGED');};
-    await assertMount();await flush();await assertMount();
+    await assertMount();let flushCode;if(op!=='verify')try{await flush();}catch(e){flushCode=typeof e.code==='string'?e.code:e.message??e.name;}await assertMount();
     if(op==='verify'){
-     phase('verify');await verify();const records=(await backup.list()).filter(b=>b.status==='VALID'&&b.mountId===mount.mountId);
+     phase('verify');const records=(await backup.list()).filter(b=>['VALID','PARTIAL'].includes(b.status)&&b.mountId===mount.mountId);
      for(let i=0;i<records.length;i++){await assertMount();await backup.verify(records[i].id);phase('verify',{done:i+1,total:records.length});}
-     await assertMount();updateSync({status:'complete',op});return {integrity:'PASS',backups:records.length};
+     await assertMount();const partial=records.filter(b=>b.status==='PARTIAL');const integrity=!records.length?'UNBACKED':partial.length?'PARTIAL':'PASS';updateSync({status:integrity==='PASS'?'complete':integrity==='PARTIAL'?'partial':'unbacked',op,missing:partial.reduce((n,b)=>n+(b.missing?.length??0),0)});return {integrity,scope:'fold-local',backups:records.length};
     }
     const hasFull=(await backup.list()).some(b=>b.status==='VALID'&&b.kind==='FULL'&&b.mountId===mount.mountId);
-    const kind=op==='move'||!hasFull?'FULL':'DIFF',plan=op==='move'?await it.planTransfer():null,external=op==='move'?await it.planExternalTransfer(expectedMount.id):null;
+    const kind=op==='move'||!hasFull?'FULL':'DIFF';
     const result=await backup.create(kind,{includeDirty:true,expectedMount,onProgress:p=>phase(p.phase,p)});
     await assertMount();
     let relocated=null,rebound=null;
-    if(op==='move'){phase('write');rebound=await it.transferExternal(expectedMount,external,p=>phase('write',p));await assertMount();phase('evict');relocated=await it.transferResident(expectedMount,plan,p=>phase('evict',p));await assertMount();}
-    updateSync({status:'complete',op,freed:relocated?.freed,backupId:result.id});return {backup:result,relocated,rebound};
+    if(op==='move'&&result.status==='VALID'&&!flushCode){const keys=new Set(result.availableBlocks),plan=await it.planTransfer(keys),external=await it.planExternalTransfer(expectedMount.id,keys);
+      phase('write');rebound=await it.transferExternal(expectedMount,external,p=>phase('write',p));await assertMount();phase('evict');relocated=await it.transferResident(expectedMount,plan,p=>phase('evict',p));await assertMount();}
+    updateSync({status:result.status==='PARTIAL'||flushCode?'partial':'complete',op,missing:result.missing?.length??0,liveCode:flushCode,pendingWork:pending.size,freed:relocated?.freed,backupId:result.id});return {backup:result,relocated,rebound,pendingWork:pending.size,flushCode};
    }catch(e){updateSync({status:'failed',op,code:typeof e.code==='string'?e.code:e.name??'ERROR',sourceId:e.sourceId});throw e;}
   })().finally(()=>{syncJob=null;});return syncJob;
  }};

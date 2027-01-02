@@ -171,6 +171,7 @@ test('reselecting the same parent preserves mount identity and old owned blocks 
   await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_DAMAGED',sourceId:oldId});assert.equal(record.id,activeId);
   old.dirs.get('blocks').files.set(row.key+'.bin',data);
   selected=other;await folder.mount();assert.equal(await (await folder.readBlock(persisted)).text(),'old data');assert.equal(folder.status().status,'mounted');
+  const otherId=record.id;selected=parent;await folder.mount();assert.equal(record.id,activeId);assert.equal(await (await folder.readBlock(persisted)).text(),'old data');selected=other;await folder.mount();assert.equal(record.id,otherId);
   const newId=record.id;await folder.unmount();await folder.mount();assert.notEqual(record.id,newId);await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_SOURCE_REQUIRED',sourceId:oldId});
   selected=parent;await folder.mount();assert.equal(await(await folder.readBlock(persisted)).text(),'old data');
   await folder.unmount();await assert.rejects(folder.readBlock(persisted),{code:'MOUNT_REQUIRED'});

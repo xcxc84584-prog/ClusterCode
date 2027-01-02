@@ -16,7 +16,7 @@ export function createRestoreJobs(it,{withBackup,validate,physicalBlock,previewR
  async function touch(task){return update(task,{leaseUntil:Date.now()+600_000});}
  async function prepare(entry,base,file,touch,signal){
   const valueIds=new Set(),dirty=entry.body.dirty.filter(w=>w.path===file.path);
-  for(const m of file.members){valueIds.add(m.version.value);for(const v of m.history??[])valueIds.add(v.value);if(m.sourceVersion)valueIds.add(m.sourceVersion.value);}
+  for(const m of file.members){valueIds.add(m.version.value);for(const v of m.history??[])valueIds.add(v.value);if(m.sourceVersion&&!m.sourceVersion.metadataOnly)valueIds.add(m.sourceVersion.value);}
   for(const w of dirty){valueIds.add(w.value);valueIds.add(w.baseVersion.value);}
   const refs=new Map(),loaded=new Map();
   for(const v of entry.body.values){if(!valueIds.has(v.value))continue;const blocks=[];let importNeeded=true;

@@ -81,3 +81,22 @@ test('catalog adoption is user-picked, owner-bound and read-only until verified 
  await model.finishCatalog();assert.equal(model.status().status,'mounted');assert.equal(record.needsCatalog,false);model.close();
  const wrong=createLocalFolder({...adapter,scope:'different',getMount:async()=>null},{picker:()=>Promise.resolve(handle)});await assert.rejects(wrong.adopt(),{code:'MOUNT_OWNER_MISMATCH'});wrong.close();
 });
+
+test('latest-only Fold reconstructs current main and SUB after IndexedDB loss without inventing prior Data',async()=>{
+ const scope='latest-disaster-'+crypto.randomUUID(),mountId=crypto.randomUUID(),baseFolder=physicalFolder(),folder={...baseFolder,status:()=>({status:'mounted',mountId})};
+ // The fake directory's physical mount ID must agree with the published record.
+ folder.openBackup=async(...args)=>({...await baseFolder.openBackup(...args),mountId});
+ const tx=await openIndexTrans(scope),docs=createLocalFiles(tx),backup=factory(tx,folder);
+ const a=await docs.create(path('A'),'old source'),sub=await docs.createSub(path('A'),a.member);
+ await edit(docs,path('A'),a.member,a.epoch,'new main');await edit(docs,path('A'),sub.member,sub.epoch,'new sub');
+ const latest=await backup.create('FULL');assert.equal(latest.status,'VALID');assert.equal(latest.scope,'account-latest');
+ await backup.close();await docs.close();tx.close();await new Promise((ok,no)=>{const r=indexedDB.deleteDatabase('cluster-code.local.v1.'+encodeURIComponent(scope));r.onsuccess=ok;r.onerror=no;});
+ const fresh=await openIndexTrans(scope),writer=createLocalFiles(fresh),recovery=factory(fresh,folder);
+ try{
+  assert.equal((await recovery.rebuildCatalog()).valid,1);
+  const result=await recovery.restore(latest.id,{plan:await recovery.previewRestore(latest.id)});assert.equal(result.status,'COMPLETE',JSON.stringify(result));
+  assert.equal(await read(writer,path('A'),a.member),'new main');assert.equal(await read(writer,path('A'),sub.member),'new sub');
+  assert.equal((await writer.versions(path('A'),a.member)).length,1);assert.equal((await writer.verify()).files,1);
+  assert.ok((await fresh.get('memberVersions',a.head)).metadataOnly);
+ }finally{await recovery.close();await writer.close();fresh.close();}
+});
